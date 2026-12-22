@@ -677,8 +677,9 @@ pub(in crate::app) fn field_widget_id(
 /// it stands (read once a pane), the language and Campaign Evolved media they
 /// play from, and where their Play/Stop requests go. Only the players read it.
 pub(in crate::app) struct SoundContext<'a> {
-    /// Loose input documents available to the level's sound plan when
-    /// Show Unsaved Edits is enabled. Only pose dependencies are used.
+    /// The kit's open documents while Show Unsaved Edits is on. A level reads
+    /// the lighting tags among them in place of their files, and its sound
+    /// plan the tags that pose what sounds hang on.
     pub(in crate::app) pose_documents: Option<&'a std::collections::HashMap<String, crate::core::document::TagDocument>>,
     /// Current playback volume (linear: 1.0 is as recorded, up to the audio
     /// layer's limit of 10), for the sound-player slider.

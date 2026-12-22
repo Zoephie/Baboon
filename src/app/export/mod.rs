@@ -131,7 +131,7 @@ pub(super) fn extract_raw_tag(
     output: &Path,
 ) -> anyhow::Result<String> {
     let tag = read_entry(source, entry)?;
-    tag.write(output)?;
+    crate::core::fs_atomic::write_atomic(output, &tag.write_to_bytes()?)?;
     Ok(format!("Extracted raw tag {}", output.display()))
 }
 

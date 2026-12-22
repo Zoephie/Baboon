@@ -41,26 +41,33 @@
 //!   its picture from `object_view` (SW-1). One that came anyway (a caller
 //!   that does not check) says it is not on the new renderer.
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use blam_sim::scenario::scenario_zone_sets::BspSelection;
 use blam_sim::scenario::scenario_edit_sync::OdstPlacementRefresh;
 use blam_sim::scenario::scenario_zone_state::Level;
+use blam_sim::sound::sound_environment_definitions::ListenerCluster;
+use blam_sim::sound::sound_world::OwnerRef;
 use blam_sim::visibility::visibility_collection::CameraClusterState;
 use blam_tags::TagFile;
 use blam_tags::game::GameId;
 use blam_tags::game::GameFamily;
 use eframe::egui;
 
-use blam_render::render::views::render_view::LevelFrame;
-use blam_render::render::render_layer_filter::{AvailableLayers, LevelLayers, available_layers, layered_frame, visible_level_layered};
+use blam_render::render::views::render_view::{LevelFrame, LevelProblem, VIEW_KEEP_FRAMES};
+use blam_render::render::views::render_view_present::{GateReport, WarmLevel};
+use super::present::{LOADING_NOTE, draw_level_card};
+use blam_render::render::render_layer_filter::{AvailableLayers, LevelLayers, available_layers, filter_visible_layers, layered_frame, walk_level_layered, warm_level};
+use blam_render::render::render_visibility_publish::{ShownScene, publish_visible};
 use super::sidebar::{self, CardCx, LogLevel, PanelRequests, SidebarState};
 use super::state::{host, with_tab_state};
 use super::toolbar::{TOOLBAR_HEIGHT, ToolMode, draw_toolbar};
+use crate::app::audio::scene::{same_functions, send_nested, sound_values};
 use super::input::{Focus, HistoryStep, Intent, Platform, Probe};
 use super::readouts::{StripValues, draw_status_strip as draw_readouts};
-use super::viewport::{LevelInput, add_level_callback, level_input, level_response, size_px, view_rect};
+use super::viewport::{LevelInput, add_keep_callback, add_level_callback, level_input, level_response, level_view_id, size_px, view_rect};
 use blam_render::render::render_picking_placements::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, ScreenRect, Selection, box_select};
 use blam_sim::objects::object_placement::ObjectType;
@@ -69,9 +76,10 @@ use blam_sim::scenario::scenario_subjects::SubjectRef;
 use crate::app::model_preview::next::level::picking::pick_subject_in;
 use blam_render::render::render::{LevelClock, LevelMoment, advance_level, level_animates};
 use blam_render::render::render_debug_structure::DebugColour;
+use blam_render::render::render_scene::Scene;
 use blam_render::render::render_visibility::{VisibleLevel, camera_ray};
 use blam_sim::camera::flying_camera::FlyingCamera;
-use crate::app::model_preview::next::level::load::LevelJob;
+use crate::app::model_preview::next::level::load::{LevelJob, lighting_documents, with_lighting_documents};
 use blam_render::main::main_game::{LevelRequest, LoadedLevel};
 use blam_render::render::render_picking::{PickHit, pick_in};
 use blam_render::render::render_structure::{InstanceOrigin, LevelScene};
@@ -79,6 +87,8 @@ use crate::app::editor::FieldEditContext;
 
 /// How long a newly shown level keeps repainting while its pipelines build.
 const PIPELINE_SETTLE_SECONDS: f64 = 4.0;
+/// Resample the expensive warm walk at most this often during camera motion.
+const WARM_CAMERA_INTERVAL: f64 = 0.25;
 /// The height of the status strip under the level view.
 pub const STATUS_STRIP_HEIGHT: f32 = 22.0;
 /// How often an animating level repaints while the window has no focus.
@@ -86,8 +96,6 @@ const UNFOCUSED_REPAINT: std::time::Duration = std::time::Duration::from_millis(
 
 /// What a tab not yet on the new renderer shows.
 pub const NOT_YET_NOTE: &str = "This tag is not on the new renderer yet.";
-/// The loading card's title while a level's tags load.
-pub const LOADING_NOTE: &str = "Loading the level…";
 /// The note when the tag's kit is not a loose folder.
 pub const LOOSE_ONLY_NOTE: &str = "The level view reads loose editing kits only.";
 
@@ -124,7 +132,8 @@ pub fn scenario_path(display_path: &str) -> String {
 }
 
 /// When the walk's input last changed: the level, the camera, the toggle,
-/// the layers, the placement types the hierarchy hides (P1-D).
+/// the layers, the placement types the hierarchy hides (P1-D), and the
+/// live patch or drag scene used by the cull.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisibleKey {
     pub level: u64,
@@ -132,7 +141,139 @@ pub struct VisibleKey {
     pub size: [u32; 2],
     pub all_clusters: bool,
     pub layers: LevelLayers,
-    pub hidden: Vec<ObjectType>,
+    pub hidden: Arc<[ObjectType]>,
+    scene: Option<SceneRevision>,
+}
+
+impl VisibleKey {
+    /// Whether what a frame walked for `previous` found covered is still
+    /// covered: with a type hidden or a placement edited since, whatever
+    /// covered it may be gone.
+    fn still_covers(&self, previous: &Self) -> bool {
+        self.level == previous.level && self.hidden == previous.hidden && self.scene == previous.scene
+    }
+}
+
+/// Pin the scene's identity without retaining its mesh and instance data.
+#[derive(Debug, Clone)]
+struct SceneRevision(Weak<Scene>);
+
+impl PartialEq for SceneRevision {
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The hierarchy nodes the user hid and their placement types for this game.
+struct HiddenTypes {
+    game: GameId,
+    nodes: BTreeSet<&'static str>,
+    types: Arc<[ObjectType]>,
+}
+
+fn panel_caches_off() -> bool {
+    blam_render::render::render::frame_caches_off("campaign_panel")
+}
+
+fn hierarchy_hidden_types(
+    cache: &mut Option<HiddenTypes>, ctx: &egui::Context, key: &str, game: GameId,
+) -> Arc<[ObjectType]> {
+    use super::sidebar::hierarchy::{HierarchyState, hidden_types};
+    if panel_caches_off() {
+        return hidden_types(ctx, key, game).into();
+    }
+    with_tab_state::<HierarchyState, _>(ctx, key, |hierarchy| {
+        let hidden = cache.get_or_insert_with(|| HiddenTypes {
+            game,
+            nodes: hierarchy.hidden.clone(),
+            types: hierarchy.hidden_types(game).into(),
+        });
+        if hidden.game != game || hidden.nodes != hierarchy.hidden {
+            hidden.game = game;
+            hidden.nodes.clone_from(&hierarchy.hidden);
+            hidden.types = hierarchy.hidden_types(game).into();
+        }
+        Arc::clone(&hidden.types)
+    })
+}
+
+#[derive(PartialEq)]
+struct WarmKey {
+    level: u64,
+    colour: DebugColour,
+    size: [u32; 2],
+    fov_y: f32,
+    position: blam_tags::math::RealPoint3d,
+    yaw: f32,
+    pitch: f32,
+}
+
+impl WarmKey {
+    fn of(level: u64, colour: DebugColour, size: [u32; 2], camera: &FlyingCamera) -> Self {
+        Self { level, colour, size, fov_y: camera.fov_y, position: camera.position, yaw: camera.yaw, pitch: camera.pitch }
+    }
+
+    /// A new level, colouring or projection needs a walk immediately. The
+    /// layers do not matter: a hidden one is warmed with the rest.
+    /// Camera movement can keep using the previous warm sample briefly;
+    /// the main view still walks at its actual camera every frame.
+    fn refresh_in(&self, previous: &Self, elapsed: f64) -> Option<f64> {
+        if self == previous {
+            None
+        } else if self.level != previous.level || self.colour != previous.colour
+            || self.size != previous.size || self.fov_y != previous.fov_y
+        {
+            Some(0.0)
+        } else {
+            Some((WARM_CAMERA_INTERVAL - elapsed).max(0.0))
+        }
+    }
+}
+
+/// An explicit Zone set / BSP selection. Keep the candidate separate from
+/// the editor's current level until its first exposure-ready frame.
+struct ZoneSwitch {
+    selection: BspSelection,
+    selected_frame: u64,
+    selected_at: f64,
+    candidate: Option<Box<LevelViewInner>>,
+    /// The panes that drew the candidate in the current round
+    /// (`draw_zone_switch`).
+    drawn: Vec<egui::Id>,
+}
+
+/// What one pane's view of the tab's level keeps. A tab can show in several
+/// panes of different sizes, each with a renderer view of its own.
+#[derive(Default)]
+struct PaneView {
+    /// The level all this is about.
+    level: u64,
+    /// The egui frame it last drew in.
+    drawn: u64,
+    /// The level walked with every cluster and layer for a sampled camera:
+    /// drawn first while the view waits to be shown (POP-IN, `present`).
+    warm: Option<(WarmKey, f64, Arc<WarmLevel>)>,
+    /// What its last frame was walked for ([`VisibleKey::still_covers`]).
+    walked: Option<VisibleKey>,
+    /// The view's gate as its last frame left it (`present`).
+    gate: Arc<Mutex<GateReport>>,
+    /// What went wrong drawing the level, as the paint callback last wrote it
+    /// ([`LevelFrame::problems`](blam_render::render::views::render_view::LevelFrame::problems)).
+    problems: Arc<Mutex<Option<LevelProblem>>>,
+    /// The last problem logged, so each is logged once.
+    logged: Option<String>,
+    /// When its loading card went up (egui time).
+    waiting_since: Option<f64>,
+}
+
+impl PaneView {
+    fn report(&self) -> GateReport {
+        *self.gate.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn problem(&self) -> Option<LevelProblem> {
+        self.problems.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
 }
 
 /// The level view of one tab.
@@ -140,8 +281,18 @@ pub struct VisibleKey {
 pub struct LevelViewInner {
     pub job: Option<LevelJob>,
     pub loaded: Option<Arc<LoadedLevel>>,
+    zone_switch: Option<ZoneSwitch>,
+    /// Two render targets let the candidate build without replacing the
+    /// renderer's picture or gate for the last good level
+    /// ([`Self::render_view`]).
+    alternate_view: bool,
     pub error: Option<String>,
     pub started: bool,
+    /// When the load began: each pane's card counts on from it until its
+    /// first complete rendered frame.
+    loading_since: Option<f64>,
+    /// Read once from the open scenario while the worker loads its BSPs.
+    opening_label: Option<String>,
     pub colour: DebugColour,
     pub all_clusters: bool,
     /// The camera, and the level it was placed for.
@@ -149,6 +300,7 @@ pub struct LevelViewInner {
     pub cluster_state: CameraClusterState,
     /// The walk of the last frame drawn, and what it was walked for.
     pub visible: Option<(VisibleKey, Arc<VisibleLevel>)>,
+    hidden_types: Option<HiddenTypes>,
     pub picked: Option<PickHit>,
     /// When the loaded level was first shown (egui time), by level.
     shown_since: Option<(u64, f64)>,
@@ -166,29 +318,66 @@ pub struct LevelViewInner {
     pub live: crate::app::model_preview::next::editor::sync::LiveSync,
     /// What scene sound keeps for the tab (`publish_scene_sound`).
     pub scene_sound: ScenarioSoundState,
-    /// The level walked with every cluster, by level and layers: drawn
-    /// first while the view waits to be shown (POP-IN, `present`).
-    warm: Option<((u64, LevelLayers), Arc<blam_render::render::render_visibility::VisibleSet>)>,
-    /// The view's gate as its last frame left it, by level (`present`).
-    gate: (u64, Arc<Mutex<blam_render::render::views::render_view_present::GateReport>>),
-    /// What went wrong drawing the level, as the paint callback last wrote
-    /// it, by level ([`LevelFrame::problems`](blam_render::render::views::render_view::LevelFrame::problems)),
-    /// and the last problem logged, so each is logged once.
-    problems: (u64, Arc<Mutex<Option<String>>>),
-    logged_problem: Option<String>,
+    /// The panes the tab shows in, by their view's id (`level_view_id`).
+    panes: HashMap<egui::Id, PaneView>,
 }
 
 impl LevelViewInner {
-    /// The loaded level's gate as its last frame left it (`present`).
-    pub fn gate_report(&self) -> Option<blam_render::render::views::render_view_present::GateReport> {
+    /// Pane `id`'s view of level `level`, started again for another level.
+    fn pane(&mut self, id: egui::Id, level: u64, frame: u64) -> &mut PaneView {
+        if !self.panes.contains_key(&id) {
+            // Forget closed panes: the renderer let go of their views too.
+            self.panes.retain(|_, pane| pane.level == level && frame.saturating_sub(pane.drawn) <= VIEW_KEEP_FRAMES);
+        }
+        let pane = self.panes.entry(id).or_default();
+        if pane.level != level {
+            *pane = PaneView { level, ..Default::default() };
+        }
+        pane.drawn = frame;
+        pane
+    }
+
+    /// Pane `id`'s view of the loaded level, once it has drawn it.
+    fn loaded_pane(&self, id: egui::Id) -> Option<&PaneView> {
         let loaded = self.loaded.as_ref()?;
-        (self.gate.0 == loaded.id).then(|| *self.gate.1.lock().unwrap_or_else(PoisonError::into_inner))
+        self.panes.get(&id).filter(|pane| pane.level == loaded.id)
+    }
+
+    /// The renderer's view for pane `id`.
+    fn render_view(&self, id: egui::Id) -> egui::Id {
+        if self.alternate_view { id.with("alternate") } else { id }
+    }
+
+    /// The loaded level's gate as its last frame left it (`present`): of
+    /// the panes last drawn, one still waiting if any is.
+    #[cfg(test)]
+    pub fn gate_report(&self) -> Option<GateReport> {
+        let loaded = self.loaded.as_ref()?;
+        self.panes.values().filter(|pane| pane.level == loaded.id)
+            .map(|pane| (pane.drawn, pane.report()))
+            .max_by_key(|(drawn, report)| (*drawn, !report.shown))
+            .map(|(_, report)| report)
     }
 
     /// A fallback reload leaves the previous scene on the screen. Its
     /// block indices must never address the newer document's placements.
     pub(super) fn rows_ready(&self) -> bool {
-        self.job.is_none() && self.live.rows_current() && !self.live.has_queued_revisions()
+        !self.switching_zone() && self.job.is_none() && self.live.rows_current() && !self.live.has_queued_revisions()
+    }
+
+    pub(super) fn switching_zone(&self) -> bool {
+        self.zone_switch.is_some()
+    }
+
+    pub(super) fn requested_selection(&self) -> Option<BspSelection> {
+        self.zone_switch.as_ref().map(|switch| switch.selection)
+            .or_else(|| self.job.as_ref().and_then(|job| job.selection))
+    }
+
+    fn cancel_zone_switch(&mut self) {
+        self.zone_switch = None;
+        self.job = None;
+        self.live.load_failed(self.loaded.as_ref().map(|loaded| loaded.id));
     }
 
     fn suspend_picking(&mut self, ctx: &egui::Context, key: &str) {
@@ -206,12 +395,6 @@ impl LevelViewInner {
     }
 }
 
-/// Whether two function lists sent to the sound world are the same, NaN
-/// (an inactive function) equal to NaN.
-fn same_functions(a: &[(String, f32)], b: &[(String, f32)]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|((an, av), (bn, bv))| an == bn && av.to_bits() == bv.to_bits())
-}
-
 /// [`LevelViewInner`] shared, for egui memory.
 #[derive(Clone, Default)]
 pub struct LevelView(pub Arc<Mutex<LevelViewInner>>);
@@ -220,37 +403,68 @@ impl LevelViewInner {
     /// Start a load with the editor's copies of open resource tags.
     fn start_with(
         &mut self, ctx: &egui::Context, request: LevelRequest, creation: blam_sim::objects::object_placement::CreationOptions,
-        documents: Vec<(String, String, blam_tags::TagFile)>, refresh: Option<OdstPlacementRefresh>,
+        documents: Vec<(String, String, TagFile)>,
+        open_lighting: Option<&std::collections::HashMap<String, crate::core::document::TagDocument>>,
+        refresh: Option<OdstPlacementRefresh>,
     ) {
+        let lighting = lighting_documents(request.game, &request.tags_root, open_lighting);
+        if let Some(scenario) = &request.document {
+            self.live.lighting_load_started(request.game, scenario, &lighting);
+        }
         self.started = true;
-        self.job = Some(crate::app::model_preview::next::level::load::load_level_job_with_documents(ctx, request, creation, documents, refresh));
+        if let Some(switch) = &mut self.zone_switch {
+            switch.candidate = None;
+            switch.drawn.clear();
+        } else {
+            self.loading_since = Some(ctx.input(|input| input.time));
+            if self.loaded.is_none() {
+                self.opening_label = request.document.as_ref()
+                    .and_then(|tag| blam_sim::scenario::scenario::editor_initial_selection(tag, request.game))
+                    .map(|(selection, name)| selection_text(selection, &name));
+            }
+        }
+        self.job = Some(crate::app::model_preview::next::level::load::load_level_job_with_documents(ctx, request, creation, documents, lighting, refresh));
     }
 
-    /// Take a finished load: a new level resets the camera and the pick.
-    /// What finished, for the log.
-    fn poll(&mut self, ctx: &egui::Context, tag: &PanelTag<'_>) -> Option<Result<Arc<LoadedLevel>, String>> {
+    fn poll(&mut self) -> Option<Result<Arc<LoadedLevel>, String>> {
         let result = self.job.as_ref().and_then(LevelJob::poll)?;
         self.job = None;
-        match &result {
-            Ok(loaded) => {
-                use crate::app::model_preview::next::editor::edit::{remap_merged_subjects, subject_merges};
-                if let Some(previous) = &self.loaded
-                    && remap_merged_subjects(ctx, tag.key, subject_merges(previous), subject_merges(loaded))
-                {
-                    sidebar::log::push(ctx, tag.key, LogLevel::Warning, "The resource owners changed. The queued edit was cancelled.");
-                }
-                self.loaded = Some(Arc::clone(loaded));
-                self.error = None;
-                self.picked = None;
-                self.visible = None;
-                self.cluster_state = CameraClusterState::default();
-                // At the game's tick rate (Halo CE 30, the MCC games 60): the
-                // picture and the sound step on one tick count.
-                self.clock = tag.game.map_or_else(LevelClock::default, LevelClock::for_game);
-            }
-            Err(error) => self.error = Some(error.clone()),
-        }
+        self.opening_label = None;
         Some(result)
+    }
+
+    fn adopt(&mut self, ctx: &egui::Context, tag: &PanelTag<'_>, loaded: &Arc<LoadedLevel>) {
+        use crate::app::model_preview::next::editor::edit::{remap_merged_subjects, subject_merges};
+        if let Some(previous) = &self.loaded
+            && remap_merged_subjects(ctx, tag.key, subject_merges(previous), subject_merges(loaded))
+        {
+            sidebar::log::push(ctx, tag.key, LogLevel::Warning, "The resource owners changed. The queued edit was cancelled.");
+        }
+        self.loaded = Some(Arc::clone(loaded));
+        self.error = None;
+        self.picked = None;
+        self.visible = None;
+        self.cluster_state = CameraClusterState::default();
+        self.camera = carried_camera(self.camera, loaded.id);
+        // At the game's tick rate (Halo CE 30, the MCC games 60): the
+        // picture and the sound step on one tick count.
+        self.clock = tag.game.map_or_else(LevelClock::default, LevelClock::for_game);
+        if let Some((camera, clock)) = self.live.adopt_loaded(loaded) {
+            if let Some(camera) = camera {
+                self.camera = Some((loaded.id, camera));
+            }
+            self.clock = clock;
+            // The same level reloaded: its time carries on, marked a
+            // reload (a new epoch), and the scene's sound plan is read
+            // again and reconciled into the tab's world.
+            self.clock.discontinuity(blam_sim::game::world_clock::Discontinuity::Reload);
+            self.scene_sound.reloaded = true;
+        }
+    }
+
+    fn load_failed(&mut self, error: String) {
+        self.cancel_zone_switch();
+        self.error = Some(error);
     }
 }
 
@@ -323,6 +537,9 @@ fn draw_page(
     let rects = panel_rects(ui.ctx(), tag.key, page);
     let state = with_tab_state::<LevelView, _>(ui.ctx(), tag.key, |view| view.clone());
     let mut inner = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+    // The editor supplies the open document map here only when View > Show
+    // Unsaved Edits is enabled. Placement resource editing has its own scope.
+    let open_lighting = edit.as_ref().and_then(|edit| edit.sound.pose_documents);
     // The scenario's open resource tags (F15: the moves of the placements
     // they hold are written there): the view's stamp, sync and reloads read
     // them as they read the scenario's document.
@@ -359,6 +576,7 @@ fn draw_page(
                     request,
                     crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key),
                     documents,
+                    open_lighting,
                     None,
                 );
             }
@@ -369,10 +587,30 @@ fn draw_page(
             }
         }
     }
+    // Let the selection frame paint the card before snapshotting documents
+    // and starting the worker. The picker stays usable while either runs.
+    if let Some(switch) = &inner.zone_switch
+        && switch.candidate.is_none()
+        && inner.job.is_none()
+        && switch.selected_frame != ui.ctx().cumulative_frame_nr()
+    {
+        if let Some(request) = request(Some(switch.selection)) {
+            inner.live.load_started(stamp);
+            inner.start_with(
+                ui.ctx(), request, crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key),
+                crate::app::model_preview::next::editor::edit::load_documents(&merged_docs),
+                open_lighting, None,
+            );
+        } else {
+            inner.load_failed(LOOSE_ONLY_NOTE.to_owned());
+            sidebar::log::push(ui.ctx(), tag.key, LogLevel::Error, LOOSE_ONLY_NOTE);
+        }
+    }
     if let (Some(stamp), Some(edit)) = (stamp, edit.as_ref()) {
-        if inner.live.should_load_replacement(stamp) {
-            let selection = inner.job.as_ref().map(|job| job.selection)
-                .unwrap_or_else(|| inner.loaded.as_ref().and_then(|loaded| loaded.selection));
+        let deferred_switch = inner.zone_switch.as_ref().is_some_and(|switch| switch.selected_frame == ui.ctx().cumulative_frame_nr());
+        if !deferred_switch && inner.live.should_load_replacement(stamp) {
+            let selection = inner.requested_selection()
+                .or_else(|| inner.loaded.as_ref().and_then(|loaded| loaded.selection));
             if let Some(request) = request(selection) {
                 let documents = if request.game == GameId::Halo3Odst {
                     inner.live.initial_load_started(Some(stamp), Some(edit.document_revision), edit.open_tags, tag.tag, request.game)
@@ -382,7 +620,7 @@ fn draw_page(
                 };
                 inner.start_with(
                     ui.ctx(), request, crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key),
-                    documents, None,
+                    documents, open_lighting, None,
                 );
             }
         } else if !inner.live.document_replaced(stamp)
@@ -392,31 +630,32 @@ fn draw_page(
         }
     }
     let before_poll = inner.loaded.as_ref().map(|loaded| loaded.id);
-    if let Some(finished) = inner.poll(ui.ctx(), tag) {
-        match &finished {
-            Ok(loaded) => {
-                // A later load of this tab's scenario (another zone set or
-                // BSP) keeps the camera where the user left it; only the
-                // first load starts at the level's start camera.
-                inner.camera = carried_camera(inner.camera, loaded.id);
-                if let Some((camera, clock)) = inner.live.adopt_loaded(loaded) {
-                    if let Some(camera) = camera {
-                        inner.camera = Some((loaded.id, camera));
-                    }
-                    inner.clock = clock;
-                    // The same level reloaded: its time carries on, marked a
-                    // reload (a new epoch), and the scene's sound plan is read
-                    // again and reconciled into the tab's world.
-                    inner.clock.discontinuity(blam_sim::game::world_clock::Discontinuity::Reload);
-                    inner.scene_sound.reloaded = true;
+    if let Some(finished) = inner.poll() {
+        match finished {
+            Ok(loaded) if inner.switching_zone() => {
+                let candidate = Box::new(LevelViewInner {
+                    camera: carried_camera(inner.camera, loaded.id),
+                    clock: tag.game.map_or_else(LevelClock::default, LevelClock::for_game),
+                    loaded: Some(loaded),
+                    alternate_view: !inner.alternate_view,
+                    colour: inner.colour,
+                    layers: inner.layers,
+                    all_clusters: inner.all_clusters,
+                    paused: true,
+                    ..Default::default()
+                });
+                if let Some(switch) = &mut inner.zone_switch {
+                    switch.candidate = Some(candidate);
                 }
             }
-            Err(_) => {
-                let level = inner.loaded.as_ref().map(|loaded| loaded.id);
-                inner.live.load_failed(level);
+            finished => {
+                match &finished {
+                    Ok(loaded) => inner.adopt(ui.ctx(), tag, loaded),
+                    Err(error) => inner.load_failed(error.clone()),
+                }
+                log_load(ui.ctx(), tag.key, &finished);
             }
         }
-        log_load(ui.ctx(), tag.key, &finished);
     }
     // A new merge log defines the actual source ordinals. Fold in the
     // open resources again before comparing the worker and editor stamps.
@@ -433,6 +672,7 @@ fn draw_page(
     };
     // P3-C: follow the document (patch, or the fallback reload keeping the camera and selection).
     if let (Some(loaded), Some(stamp)) = (inner.loaded.clone(), stamp)
+        && !inner.switching_zone()
         && inner.job.is_none()
         && !inner.live.document_replaced(stamp)
     {
@@ -442,7 +682,8 @@ fn draw_page(
         let queued = inner.live.pop_revision();
         let stamp = queued.as_ref().map_or(stamp, |revision| revision.stamp);
         let provider = || {
-            let provider = crate::core::source::store::loose_tags(tag.tags_root?, tag.game?, tag.definitions_root?);
+            let (root, game, definitions) = (tag.tags_root?, tag.game?, tag.definitions_root?);
+            let provider = crate::core::source::store::loose_tags(root, game, definitions);
             let scenario = scenario_path(tag.display_path);
             if let Some(revision) = &queued {
                 return Some(revision.provider(provider, &scenario));
@@ -451,9 +692,16 @@ fn draw_page(
             for (group, path, document) in crate::app::model_preview::next::editor::edit::load_documents(&merged_docs) {
                 provider = provider.with_document(&group, &path, document);
             }
-            Some(provider)
+            Some(with_lighting_documents(provider, lighting_documents(game, root, open_lighting)))
         };
-        match inner.live.sync(&loaded, stamp, &creation, provider, builder.as_deref_mut()) {
+        let response = match inner.live.lighting_change(&loaded, stamp, tag.tag, open_lighting) {
+            Some(why) => {
+                inner.live.keep_reload_document(&loaded, provider);
+                SyncResponse::Reload { why: why.to_owned() }
+            }
+            None => inner.live.sync(&loaded, stamp, &creation, provider, builder.as_deref_mut()),
+        };
+        match response {
             SyncResponse::Patched { .. } => {
                 let index = inner.live.index(&loaded);
                 inner.placement_index = Some((loaded.id, index));
@@ -471,7 +719,7 @@ fn draw_page(
                     let clock = inner.clock;
                     let refresh = inner.live.placement_refresh(&loaded);
                     inner.live.begin_reload(loaded.id, stamp, camera, clock);
-                    inner.start_with(ui.ctx(), request, creation, documents, refresh);
+                    inner.start_with(ui.ctx(), request, creation, documents, open_lighting, refresh);
                     sidebar::log::push(ui.ctx(), tag.key, LogLevel::Info, format!("reloaded: {why}"));
                 }
             }
@@ -487,7 +735,7 @@ fn draw_page(
     }
     // The structure overlays' kit reads (P2-C): CE/H2 palettes and
     // pathfinding, each once per level, only when due.
-    if let Some(loaded) = inner.loaded.clone() {
+    if !inner.switching_zone() && let Some(loaded) = inner.loaded.clone() {
         crate::app::model_preview::next::overlay::structure::prime(ui.ctx(), tag.key, &loaded, || {
             let provider = crate::core::source::store::loose_tags(tag.tags_root?, tag.game?, tag.definitions_root?)
                 .with_document("scenario", &scenario_path(tag.display_path), tag.tag.clone());
@@ -499,14 +747,14 @@ fn draw_page(
     // take the edit context. None in a headless view.
     let scene_sound = edit.as_ref().and_then(|edit| {
         Some(ScenarioSoundCx {
-            kit: edit.kit?, focused: edit.sound.has_focus, language: edit.sound.language.map(str::to_owned),
+            kit: edit.kit?, focused: edit.sound.has_focus, language: edit.sound.language,
             pose_documents: edit.sound.pose_documents,
         })
     });
     // The toolbar and the cards draw before the view, so what they change
     // shows this frame, and a flyout's Esc is taken before the view hears it.
     let mut requests = PanelRequests::default();
-    let rows_ready = stamp.is_none() || inner.loaded.is_none() || inner.rows_ready();
+    let rows_ready = !inner.switching_zone() && (stamp.is_none() || inner.loaded.is_none() || inner.rows_ready());
     if !rows_ready && crate::app::model_preview::next::editor::edit::discard_stale_requests(ui.ctx(), tag.key) {
         sidebar::log::push(ui.ctx(), tag.key, LogLevel::Warning, "The placement rows changed. The queued edit was cancelled.");
     }
@@ -526,8 +774,37 @@ fn draw_page(
         draw_toolbar(ui, rects.toolbar, sidebar::REGISTRY, &mut cx);
         sidebar::draw_sidebar(ui, &rects.sidebar, sidebar::REGISTRY, &mut cx);
     }
-    sidebar::ai_objectives::draw_window(ui.ctx(), tag.key, tag.tag, tag.game, edit, objectives);
-    if let Some(selection) = requests.selection
+    if !inner.switching_zone() && requests.zone_switch.is_none() {
+        sidebar::ai_objectives::draw_window(ui.ctx(), tag.key, tag.tag, tag.game, edit, objectives);
+    }
+    if let Some(selection) = requests.zone_switch {
+        // Selecting the level that is still held cancels the pending switch,
+        // including when the candidate has already reached the renderer.
+        if inner.switching_zone() && inner.loaded.as_ref().is_some_and(|loaded| loaded.level.selection == selection) {
+            inner.cancel_zone_switch();
+        } else {
+            inner.job = None;
+            inner.zone_switch = Some(ZoneSwitch {
+                selection,
+                selected_frame: ui.ctx().cumulative_frame_nr(),
+                selected_at: ui.input(|input| input.time),
+                candidate: None,
+                drawn: Vec::new(),
+            });
+            inner.suspend_picking(ui.ctx(), tag.key);
+            with_tab_state::<sidebar::ai_objectives::AreaPicking, _>(ui.ctx(), tag.key, |picking| {
+                picking.armed = false;
+                picking.clicks.clear();
+            });
+            super::toolbar::cancel_edit_dialog(ui.ctx(), tag.key);
+            crate::app::model_preview::next::editor::edit::discard_stale_requests(ui.ctx(), tag.key);
+            inner.error = None;
+            if let Some(loaded) = &inner.loaded {
+                sidebar::log::push(ui.ctx(), tag.key, LogLevel::Info, format!("loading {}", selection_label(&loaded.level, selection)));
+            }
+            ui.ctx().request_repaint();
+        }
+    } else if let Some(selection) = requests.selection
         && let Some(request) = request(selection)
     {
         inner.live.load_started(stamp);
@@ -536,18 +813,24 @@ fn draw_page(
             request,
             crate::app::model_preview::next::overlay::creation_options(ui.ctx(), tag.key),
             crate::app::model_preview::next::editor::edit::load_documents(&merged_docs),
+            open_lighting,
             None,
         );
+    }
+    let (view, strip) = (rects.view, rects.strip);
+    if view.width() < 1.0 || view.height() < 1.0 {
+        return;
+    }
+    let was_switching = inner.switching_zone();
+    if draw_zone_switch(ui, view, tag, &mut inner) {
+        draw_status_strip(ui, strip, view, tag.key, tag.game, &inner, None);
+        return;
     }
     // The lighting and sound overlays' reads (P2-D): when a kind is on but
     // its card is closed, and after a reload.
     if let Some(loaded) = inner.loaded.clone() {
         crate::app::model_preview::next::overlay::lights::start_read(ui.ctx(), tag.key, &loaded, false, || request(None));
         crate::app::model_preview::next::overlay::sound::start_read(ui.ctx(), tag.key, &loaded, false, || request(None));
-    }
-    let (view, strip) = (rects.view, rects.strip);
-    if view.width() < 1.0 || view.height() < 1.0 {
-        return;
     }
     let Some(loaded) = inner.loaded.clone() else {
         // No scene behind the card while the level's tags load (POP-IN):
@@ -559,7 +842,8 @@ fn draw_page(
             }
             // No tag count yet: `predicted_tags` waits on tag prediction.
             None => {
-                super::present::draw_loading_card(ui, view, LOADING_NOTE, &blam_render::render::views::render_view_present::LoadingProgress::default());
+                let start = *inner.loading_since.get_or_insert_with(|| ui.input(|input| input.time));
+                draw_level_card(ui, view, inner.opening_label.as_deref().unwrap_or(tag.display_path), start, None);
             }
         }
         draw_status_strip(ui, strip, view, tag.key, tag.game, &inner, None);
@@ -573,18 +857,79 @@ fn draw_page(
             game: tag.game?,
         })
     });
-    draw_level_view(ui, view, tag, &loaded, &mut inner, rows_ready);
-    if let Some(scene_sound) = &scene_sound {
-        publish_scene_sound(ui.ctx(), tag, scene_sound, &loaded, &mut inner, &merged_docs);
+    let hidden = draw_level_view(ui, view, tag, &loaded, &mut inner, rows_ready, false);
+    if !was_switching && let Some(scene_sound) = &scene_sound {
+        publish_scene_sound(ui.ctx(), tag, scene_sound, &loaded, &mut inner, &merged_docs, hidden.as_deref());
     }
     draw_status_strip(ui, strip, view, tag.key, tag.game, &inner, Some(&loaded));
+}
+
+/// Draw an explicit switch over the whole viewport. The candidate's GPU
+/// callback runs under the card, including on the frame that opens its gate.
+///
+/// Every pane showing the tab draws the candidate into a view of its own
+/// size. The switch lands once all of those are whole, and is refused only
+/// when the renderer cannot draw the candidate at all: what a frame merely
+/// leaves out is logged after it lands, as for a level just opened.
+fn draw_zone_switch(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, inner: &mut LevelViewInner) -> bool {
+    let Some(mut switch) = inner.zone_switch.take() else { return false };
+    let pane = level_view_id(ui, tag.key);
+    let label = inner.loaded.as_ref().map(|loaded| selection_label(&loaded.level, switch.selection));
+    let label = label.as_deref().unwrap_or(tag.display_path);
+    if let Some(candidate) = &mut switch.candidate
+        && let Some(loaded) = candidate.loaded.clone()
+    {
+        let problem = switch.drawn.iter()
+            .filter_map(|id| candidate.loaded_pane(*id)?.problem())
+            .find(LevelProblem::is_fatal);
+        if let Some(problem) = problem {
+            let error = format!("{}: {}", selection_label(&loaded.level, switch.selection), problem.text());
+            inner.load_failed(error.clone());
+            log_load(ui.ctx(), tag.key, &Err(error));
+            ui.ctx().request_repaint();
+            return false;
+        }
+        // This pane's turn again: every pane still on screen has drawn since.
+        // One closed meanwhile is not waited for in the next round.
+        if switch.drawn.contains(&pane) {
+            if switch.drawn.iter().all(|id| candidate.loaded_pane(*id).is_some_and(|pane| pane.report().shown)) {
+                inner.adopt(ui.ctx(), tag, &loaded);
+                inner.alternate_view = candidate.alternate_view;
+                inner.panes = std::mem::take(&mut candidate.panes);
+                inner.camera = candidate.camera;
+                inner.cluster_state = std::mem::take(&mut candidate.cluster_state);
+                inner.visible = candidate.visible.take();
+                inner.placement_index = candidate.placement_index.take();
+                inner.available = candidate.available.take();
+                log_load(ui.ctx(), tag.key, &Ok(loaded));
+                ui.ctx().request_repaint();
+                return false;
+            }
+            switch.drawn.clear();
+        }
+        switch.drawn.push(pane);
+        let report = candidate.loaded_pane(pane).map(PaneView::report).unwrap_or_default();
+        draw_level_view(ui, rect, tag, &loaded, candidate, false, true);
+        draw_level_card(ui, rect, label, switch.selected_at, Some(report));
+    } else {
+        draw_level_card(ui, rect, label, switch.selected_at, None);
+    }
+    // The held level is not drawn, but its picture must be there the moment
+    // the switch is given up.
+    let frame = ui.ctx().cumulative_frame_nr();
+    if let Some(held) = inner.panes.get_mut(&pane) {
+        held.drawn = frame;
+    }
+    add_keep_callback(ui, rect, inner.render_view(pane).value());
+    inner.zone_switch = Some(switch);
+    true
 }
 
 /// What scene sound needs of the tab's editor.
 struct ScenarioSoundCx<'a> {
     kit: crate::app::kits::kit::KitId,
     focused: bool,
-    language: Option<String>,
+    language: Option<&'a str>,
     pose_documents: Option<&'a std::collections::HashMap<String, crate::core::document::TagDocument>>,
 }
 
@@ -678,9 +1023,9 @@ pub struct ScenarioSoundState {
     /// is sent again only when it changes).
     inputs_revision: Option<u64>,
     sent_functions: std::collections::HashMap<u32, Vec<(String, f32)>>,
-    /// The function values sent for answering ancestors by locator
-    /// (`OwnerInputs::ancestors`), each sent again only when it changes.
-    sent_ancestors: std::collections::HashMap<blam_sim::sound::sound_scene::OwnerLocator, Vec<(String, f32)>>,
+    /// The function values sent by locator (`OwnerInputs::nested`), each
+    /// sent again only when it changes.
+    sent_nested: std::collections::HashMap<blam_sim::sound::sound_scene::OwnerLocator, Vec<(String, f32)>>,
     /// `Level::objects` index → the object table's, by level.
     table_index: Option<(u64, std::collections::HashMap<u32, usize>)>,
     /// The live patch the deleted owners were last worked out from, and the
@@ -701,6 +1046,22 @@ pub struct ScenarioSoundState {
     /// ([`reach_unrefreshed_owners`]), with the level (`LoadedLevel::id`)
     /// they were built for.
     reach_activation: Option<(u64, blam_sim::sound::sound_world::ReachSapienActivation)>,
+    /// Reused while the listener stays in the same cluster. A change to the
+    /// live patch clears it when the moved owner poses are next supplied.
+    skipped_owners: Option<SkippedOwners>,
+}
+
+struct SkippedOwners {
+    level: u64,
+    cluster: ListenerCluster,
+    hidden: Vec<ObjectType>,
+    owners: Vec<OwnerRef>,
+}
+
+impl SkippedOwners {
+    fn matches(&self, level: u64, cluster: ListenerCluster, hidden: &[ObjectType]) -> bool {
+        self.level == level && self.cluster == cluster && self.hidden.as_slice() == hidden
+    }
 }
 
 /// Scene sound for the scenario tab (unified sound engine spec §10.1): ask
@@ -731,8 +1092,8 @@ pub struct ScenarioSoundState {
 /// (`scene::rest_functions_of`, `RestFunctionTable`): each root's
 /// functions at rest under its placement's inputs, as the other titles'
 /// `LevelObjects::function_at_rest` gives them (Halo 2
-/// `object_get_function_value` `0x86F2F0`), and each answering variant
-/// child's by locator ([`supply_rest_functions`]).
+/// `object_get_function_value` `0x86F2F0`), and each variant child's by
+/// locator ([`supply_rest_functions`]).
 ///
 /// A placement root that makes no sound (no owner in the plan) still
 /// carries its planned variant children: the plan's inputs address it by
@@ -760,7 +1121,7 @@ pub struct ScenarioSoundState {
 /// `Raining` flag (`0x8`, which switches footsteps to their rain materials,
 /// footfalls.md) of the atmosphere setting of the camera's cluster
 /// (`Halo3LevelAssembly::raining`, the setting `get_atmosphere_setting`
-/// gives the renderer); outside every cluster, or another game, none. The
+/// gives the renderer); with no camera cluster yet, or another game, none. The
 /// card's "Raining" override wins over it.
 ///
 /// [`ReachRainAudio`]: blam_sim::effects::rain_reach::ReachRainAudio
@@ -787,11 +1148,11 @@ pub struct ScenarioSoundState {
 /// occluders over the same travel (a preview override). The level plays no
 /// clip (`ClipMotion::None`); the card's animation audition plays a placed
 /// object's clip through its cues (`scene::AnimationAudition`).
-fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSoundCx, loaded: &Arc<LoadedLevel>, inner: &mut LevelViewInner, merged: &[crate::app::model_preview::next::editor::edit::MergedDocument<'_>]) {
+fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSoundCx<'_>, loaded: &Arc<LoadedLevel>, inner: &mut LevelViewInner, merged: &[crate::app::model_preview::next::editor::edit::MergedDocument<'_>], hidden: Option<&[ObjectType]>) {
     use crate::app::audio::scene::{self, ClipMotion, KitRoots, PlaybackKey, Replace, SceneTick, SceneTickSource};
     use blam_sim::game::world_clock::Discontinuity;
     use blam_sim::sound::sound_commands::ListenerState;
-    use blam_sim::sound::sound_world::{OwnerPose, OwnerRef};
+    use blam_sim::sound::sound_world::OwnerPose;
     if !scene::enabled(ctx) {
         inner.scene_sound = ScenarioSoundState::default();
         return;
@@ -799,8 +1160,11 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
     let (Some(game), Some(tags_root), Some(definitions_root)) = (tag.game, tag.tags_root, tag.definitions_root) else { return };
     let key = PlaybackKey { kit: cx.kit, key: tag.key.to_owned() };
     let rows_ready = inner.rows_ready();
-    if rows_ready && placement_rows_pending(ctx, tag.key) {
-        with_tab_state::<PendingRowEdits, _>(ctx, tag.key, |pending| pending.0.clear());
+    if rows_ready && with_tab_state::<PendingRowEdits, _>(ctx, tag.key, |pending| {
+        let had_edits = !pending.0.is_empty();
+        pending.0.clear();
+        had_edits
+    }) {
         ctx.request_repaint();
     }
     // The owners the editor deleted or replaced, once per live patch: each
@@ -816,6 +1180,7 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
             state.deleted_patch = None;
             state.patch = None;
             state.moved.clear();
+            state.skipped_owners = None;
             state.last_sequence = None;
             state.pending_reload = false;
         }
@@ -838,7 +1203,7 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
     // while the loaded level still addresses an intermediate set of
     // placements. Never build an audio plan by mixing the two versions.
     // The last accepted plan can still receive its own listener updates.
-    if rows_ready && let Some(stamp) = scene::wants_plan(ctx, &key, source, cx.language.as_deref()) {
+    if rows_ready && let Some(stamp) = scene::wants_plan(ctx, &key, source, cx.language) {
         let state = &mut inner.scene_sound;
         let replace = if state.level.is_none_or(|level| level == loaded.id) || state.reloaded { Replace::Reconcile } else { Replace::Fresh };
         if replace == Replace::Fresh {
@@ -853,7 +1218,7 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
         let mut documents = edits.snapshot();
         documents.extend(merged.iter().map(|doc| (doc.group.clone(), doc.path.clone(), Arc::new(doc.tag.clone()))));
         let job = scene::level_job(kit, Arc::clone(loaded), scenario_path(tag.display_path), tag.tag.clone(), documents, state.deleted.clone(), scene::owner_functions_of(ctx, &key), document);
-        scene::request_level_plan(ctx, key.clone(), stamp, replace, cx.language.clone(), job, history, (game == GameId::Halo2).then(|| edits.stamp(0)));
+        scene::request_level_plan(ctx, key.clone(), stamp, replace, cx.language.map(str::to_owned), job, history, (game == GameId::Halo2).then(|| edits.stamp(0)));
     }
     let state = &mut inner.scene_sound;
     state.pending_removed.extend(newly_deleted);
@@ -876,7 +1241,7 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
         weather: None,
         raining: None,
         owners: Vec::new(),
-        ancestor_functions: Vec::new(),
+        nested_functions: Vec::new(),
         removed: Vec::new(),
         skipped: Vec::new(),
         clip: ClipMotion::None,
@@ -921,13 +1286,14 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
     let listener_cluster = listener_cluster_for(&mut state.cluster, loaded.id, position, || blam_sim::sound::sound_environment_definitions::listener_cluster(&loaded.level, position));
     // Owners the live patch moved (or put back), once per patch.
     let patch = inner.live.patch(loaded).cloned();
-    let mut ancestor_functions: Vec<(blam_sim::sound::sound_scene::OwnerLocator, Vec<(String, f32)>)> = Vec::new();
+    let mut nested_functions: Vec<scene::NestedFunctions> = Vec::new();
     let mut owners: Vec<OwnerPose> = if fresh_plan || state.patch.as_ref().map(Arc::as_ptr) != patch.as_ref().map(Arc::as_ptr) {
         let poses = patched_poses(&loaded.level, patch.as_deref(), &mut state.moved)
             .into_iter()
             .map(|(owner, transform)| OwnerPose { owner: OwnerRef::LevelObject(owner), transform, markers: Vec::new(), functions: Vec::new(), node_zero: None, teleported: true, speed: None })
             .collect();
         state.patch = patch;
+        state.skipped_owners = None;
         poses
     } else {
         Vec::new()
@@ -938,8 +1304,9 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
         let revision = plan.revision;
         let time = step.to.0 as f32 / step.tick_rate.max(1.0);
         let patch = state.patch.clone();
+        let placed = |owner: u32| current_transform(&loaded.level, patch.as_deref(), owner);
         if let Some(table) = level_object_table(loaded) {
-            supply_owner_inputs(&loaded.level, table, loaded.id, patch.as_deref(), (inputs.as_slice(), revision), time, state, &mut owners, &mut ancestor_functions);
+            supply_owner_inputs(&placed, table, loaded.id, (inputs.as_slice(), revision), time, state, &mut owners, &mut nested_functions);
             // Halo 3 and ODST place a named marker the model lacks at node
             // zero (`OwnerPose::node_zero`, family-lifetimes.md: H3
             // "supplied node zero from the object's node array"); every
@@ -956,14 +1323,14 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
             // table the plan was read with (`scene::object_markers_of`).
             let fresh = state.inputs_revision != Some(revision);
             if let Some(ce) = loaded.scene.ce.as_ref() {
-                supply_ce_functions(&loaded.level, &ce.objects, patch.as_deref(), (inputs.as_slice(), revision), time, state, &mut owners);
+                supply_ce_functions(&placed, &ce.objects, (inputs.as_slice(), revision), time, state, &mut owners);
             }
-            // Halo 2: its roots' and answering children's functions at
-            // rest, from the definitions the plan's job read.
+            // Halo 2: its roots' and variant children's functions at rest,
+            // from the definitions the plan's job read.
             if game == GameId::Halo2
                 && let Some(table) = scene::rest_functions_of(ctx, &tick.key)
             {
-                supply_rest_functions(&loaded.level, &table, patch.as_deref(), inputs.as_slice(), fresh, time, state, &mut owners, &mut ancestor_functions);
+                supply_rest_functions(&placed, &table, inputs.as_slice(), fresh, time, state, &mut owners, &mut nested_functions);
             }
             if let Some(markers) = scene::object_markers_of(ctx, &tick.key) {
                 supply_table_markers(&loaded.level, &markers, patch.as_deref(), inputs.as_slice(), fresh, &mut owners);
@@ -999,13 +1366,7 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
     // Reach, Halo 3 and ODST: Sapien's camera-as-player activation and PVS
     // gate (sound_loops_halo3: game.cpp:3422; the H3/ODST walk matches Reach's).
     let skipped = if matches!(game, GameId::HaloReach | GameId::Halo3 | GameId::Halo3Odst) {
-        let hidden = super::sidebar::hierarchy::hidden_types(ctx, tag.key, loaded.level.scenario.game);
-        let mut skipped = hidden_owners(&loaded.level, &hidden);
-        let patch = state.patch.clone();
-        skipped.extend(reach_unrefreshed_owners(loaded, patch.as_deref(), listener_cluster, state));
-        skipped.sort_unstable();
-        skipped.dedup();
-        skipped.into_iter().map(OwnerRef::LevelObject).collect()
+        skipped_sound_owners(ctx, tag.key, loaded, listener_cluster, hidden, state)
     } else {
         Vec::new()
     };
@@ -1015,10 +1376,44 @@ fn publish_scene_sound(ctx: &egui::Context, tag: &PanelTag<'_>, cx: &ScenarioSou
     tick.weather = weather;
     tick.raining = raining;
     tick.owners = owners;
-    tick.ancestor_functions = ancestor_functions;
+    tick.nested_functions = nested_functions;
     tick.removed = removed;
     tick.skipped = skipped;
     scene::publish(ctx, tick);
+}
+
+fn skipped_sound_owners(
+    ctx: &egui::Context, key: &str, loaded: &LoadedLevel, cluster: ListenerCluster,
+    hidden: Option<&[ObjectType]>, state: &mut ScenarioSoundState,
+) -> Vec<OwnerRef> {
+    let caches_off = panel_caches_off();
+    let queried;
+    let hidden = if let Some(hidden) = hidden.filter(|_| !caches_off) {
+        hidden
+    } else {
+        queried = super::sidebar::hierarchy::hidden_types(ctx, key, loaded.level.scenario.game);
+        &queried
+    };
+    if !caches_off && let Some(cached) = &state.skipped_owners
+        && cached.matches(loaded.id, cluster, hidden)
+    {
+        return cached.owners.clone();
+    }
+
+    let mut skipped = hidden_owners(&loaded.level, hidden);
+    // The activation gate has no answer in either case. In particular, a
+    // single-BSP load never needs to build the zone-set activation inputs.
+    if caches_off || (loaded.level.portals.zone_set_pvs.is_some() && cluster.resolved) {
+        let patch = state.patch.clone();
+        skipped.extend(reach_unrefreshed_owners(loaded, patch.as_deref(), cluster, state));
+    }
+    skipped.sort_unstable();
+    skipped.dedup();
+    let owners: Vec<_> = skipped.into_iter().map(OwnerRef::LevelObject).collect();
+    if !caches_off {
+        state.skipped_owners = Some(SkippedOwners { level: loaded.id, cluster, hidden: hidden.to_vec(), owners: owners.clone() });
+    }
+    owners
 }
 
 use crate::core::document::ContentStamp;
@@ -1155,7 +1550,8 @@ fn hidden_of_kinds(kinds: impl Iterator<Item = Option<ObjectType>>, hidden: &[Ob
 
 /// Whether it rains in the listener's cluster of an ODST level: its
 /// atmosphere setting's `Raining` flag (`Halo3LevelAssembly::raining`).
-/// `None` outside every cluster or without the level's assembly.
+/// `None` before the listener was in any cluster, or without the level's
+/// assembly.
 fn odst_raining(loaded: &LoadedLevel, cluster: blam_sim::sound::sound_environment_definitions::ListenerCluster) -> Option<bool> {
     let (bsp, cluster) = cluster.bsp_cluster?;
     let bsp = blam_sim::scenario::scenario_constants::BspIndex::try_from(bsp).ok()?;
@@ -1165,7 +1561,8 @@ fn odst_raining(loaded: &LoadedLevel, cluster: blam_sim::sound::sound_environmen
 
 /// One listener cluster lookup: the level (`LoadedLevel::id`, new on every
 /// load, a zone set switch among them) and position it was made for, and
-/// its answer.
+/// the cluster the listener has then: the answer, or the last cluster of
+/// this level it was in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ClusterQuery {
     level: u64,
@@ -1183,6 +1580,10 @@ struct ClusterQuery {
 /// listener request changed, even with the same BSP mask; audit g4:293).
 /// The lookup runs on this thread against the level it is handed, so no
 /// answer can arrive for a level or position other than the one asked.
+///
+/// A camera that leaves the map keeps the cluster it left, as every title's
+/// observer does ([`ListenerCluster::observe`]), so the objects Sapien
+/// refreshes, ODST's rain and the sound world all go by the same cluster.
 fn listener_cluster_for(
     cache: &mut Option<ClusterQuery>,
     level: u64,
@@ -1192,7 +1593,8 @@ fn listener_cluster_for(
     match cache {
         Some(query) if query.level == level && query.position == position => query.cluster,
         _ => {
-            let cluster = lookup();
+            let mut cluster = cache.filter(|query| query.level == level).map(|query| query.cluster).unwrap_or_default();
+            cluster.observe(lookup());
             *cache = Some(ClusterQuery { level, position, cluster });
             cluster
         }
@@ -1335,22 +1737,22 @@ fn object_markers_local(table: &blam_sim::objects::object_placement::LevelObject
 /// Fill in the plan's per-owner inputs ([`crate::app::audio::scene::owner_inputs`]):
 /// markers posed where the owner stands now, for the owners in `owners`
 /// (moved this step) and for every owner when the plan changed; function
-/// values at rest at `time` seconds, whenever one changed. The variant
-/// children that answer their own children's names (owners or not: a
-/// silent turret between a vehicle and its light) get theirs into
-/// `ancestors` by locator, evaluated on the child object the table made
-/// for that slot path ([`variant_child_object`]), whenever one changed.
+/// values as they are `time` seconds on the level's clock, whenever one
+/// changed. The variant children's (owners or not: a silent turret between
+/// a vehicle and its light answers the light) go into `nested` by locator,
+/// evaluated on the child object the table made for that slot path
+/// ([`variant_child_object`]), whenever one changed. `placed`: where a
+/// level object stands now ([`current_transform`]).
 #[allow(clippy::too_many_arguments)]
 fn supply_owner_inputs(
-    level: &Level,
+    placed: &dyn Fn(u32) -> Option<[f32; 12]>,
     table: &blam_sim::objects::object_placement::LevelObjects,
     level_id: u64,
-    patch: Option<&crate::app::model_preview::next::editor::sync::LivePatch>,
     (inputs, revision): (&[crate::app::audio::scene::OwnerInputs], u64),
     time: f32,
     state: &mut ScenarioSoundState,
     owners: &mut Vec<blam_sim::sound::sound_world::OwnerPose>,
-    ancestors: &mut Vec<(blam_sim::sound::sound_scene::OwnerLocator, Vec<(String, f32)>)>,
+    nested: &mut Vec<crate::app::audio::scene::NestedFunctions>,
 ) {
     use blam_sim::sound::sound_world::{OwnerPose, OwnerRef};
     use blam_tags::math::matrix_math::compose;
@@ -1358,7 +1760,7 @@ fn supply_owner_inputs(
     if fresh {
         state.inputs_revision = Some(revision);
         state.sent_functions.clear();
-        state.sent_ancestors.clear();
+        state.sent_nested.clear();
     }
     if state.table_index.as_ref().is_none_or(|(id, _)| *id != level_id) {
         let map = table.objects.iter().enumerate().filter(|(_, object)| object.created != u32::MAX).map(|(index, object)| (object.created, index)).collect();
@@ -1368,29 +1770,19 @@ fn supply_owner_inputs(
     for wanted in inputs {
         let Some(owner) = wanted.level_object else { continue };
         let Some(&index) = index_of.get(&owner) else { continue };
-        // Its answering variant children, by locator (owners or not).
-        for ancestor in &wanted.ancestors {
-            let Some(child) = variant_child_object(table, index, &ancestor.slots) else { continue };
-            let values = rest_function_values(table, child, &ancestor.functions, time);
-            if state.sent_ancestors.get(&ancestor.locator).is_some_and(|sent| same_functions(sent, &values)) {
-                continue;
-            }
-            state.sent_ancestors.insert(ancestor.locator.clone(), values.clone());
-            ancestors.push((ancestor.locator.clone(), values));
+        // Its variant children, by locator (owners or not).
+        for child in &wanted.nested {
+            let Some(object) = variant_child_object(table, index, &child.slots) else { continue };
+            let values = sound_values(&child.functions, |name| table.function_at(object, name, time));
+            send_nested(&mut state.sent_nested, &child.locator, values, nested);
         }
         let moved = owners.iter().position(|pose| pose.owner == OwnerRef::LevelObject(owner));
-        // An inactive function goes as NaN (the sound world's "inactive"):
-        // the game's loop gate is the function's active bit, not its value
-        // (Ares `game_sound.cpp:4158`, `object_get_function_value`'s
-        // result; a built-in is active only above 0, `objects.cpp`
-        // `object_compute_function_value`: guardian's lifts' `phantom_power`
-        // at rest is 0 and off, so `gaurdian_lift_up` stays silent).
-        let functions = rest_function_values(table, index, &wanted.functions, time);
+        let functions = sound_values(&wanted.functions, |name| table.function_at(index, name, time));
         let functions_changed = !state.sent_functions.get(&owner).is_some_and(|sent| same_functions(sent, &functions));
         if !(fresh || moved.is_some() || functions_changed) {
             continue;
         }
-        let Some(transform) = current_transform(level, patch, owner) else { continue };
+        let Some(transform) = placed(owner) else { continue };
         let markers = if wanted.markers && (fresh || moved.is_some()) {
             object_markers_local(table, index).into_iter().map(|(name, local)| (name, compose(&transform, &local))).collect()
         } else {
@@ -1405,23 +1797,6 @@ fn supply_owner_inputs(
             None => owners.push(OwnerPose { owner: OwnerRef::LevelObject(owner), transform, markers, functions, node_zero: None, teleported: fresh, speed: None }),
         }
     }
-}
-
-/// Object `index`'s `names` at rest at `time` seconds
-/// (`LevelObjects::function_at_rest`), an inactive one as NaN (the sound
-/// world's "inactive"): the game's loop gate is the function's active bit,
-/// not its value (Ares `game_sound.cpp:4158`, `object_get_function_value`'s
-/// result; a built-in is active only above 0, `objects.cpp`
-/// `object_compute_function_value`: guardian's lifts' `phantom_power` at
-/// rest is 0 and off, so `gaurdian_lift_up` stays silent).
-fn rest_function_values(table: &blam_sim::objects::object_placement::LevelObjects, index: usize, names: &[String], time: f32) -> Vec<(String, f32)> {
-    names
-        .iter()
-        .map(|name| {
-            let (value, active) = table.function_at_rest(index, name, time);
-            (name.clone(), if active { value } else { f32::NAN })
-        })
-        .collect()
 }
 
 /// The object the table made for the variant child at `slots` under root
@@ -1441,15 +1816,13 @@ fn variant_child_object(table: &blam_sim::objects::object_placement::LevelObject
 
 /// Fill in Halo CE level objects' function values
 /// ([`crate::app::audio::scene::owner_inputs`]'s names are CE outputs,
-/// `a out` … `d out`): each object's outputs at `time` seconds as its draw
-/// works them out (`CeObjectValues::object_functions` at the scene time,
-/// else its fixed outputs), sent whenever one changed. The magnitude goes
-/// whatever its active bit (`producer-state.md`, CE `0x803500`).
-#[allow(clippy::too_many_arguments)]
+/// `a out` … `d out`). Use the draw's object clock, retaining the active
+/// bits the sound record checks (`0x87B0C0`). With no evaluator the sound
+/// plan already holds the object's rest values. `placed` as in
+/// [`supply_owner_inputs`].
 fn supply_ce_functions(
-    level: &Level,
+    placed: &dyn Fn(u32) -> Option<[f32; 12]>,
     objects: &blam_render::render::render_objects_halo1::CeLevelObjects,
-    patch: Option<&crate::app::model_preview::next::editor::sync::LivePatch>,
     (inputs, revision): (&[crate::app::audio::scene::OwnerInputs], u64),
     time: f32,
     state: &mut ScenarioSoundState,
@@ -1466,16 +1839,16 @@ fn supply_ce_functions(
         if wanted.functions.is_empty() {
             continue;
         }
-        let Some(values) = objects.values.get(owner as usize) else { continue };
-        let outputs = values.object_functions.as_ref().map_or(values.outputs, |functions| functions.outputs(time));
-        let functions = crate::app::audio::scene::ce_function_values(&wanted.functions, outputs);
+        let Some(evaluator) = objects.values.get(owner as usize).and_then(|values| values.object_functions.as_ref()) else { continue };
+        let (outputs, active) = evaluator.outputs_active(time);
+        let functions = crate::app::audio::scene::ce_function_values_active(&wanted.functions, outputs, active);
         if state.sent_functions.get(&owner).is_some_and(|sent| same_functions(sent, &functions)) {
             continue;
         }
         match owners.iter().position(|pose| pose.owner == OwnerRef::LevelObject(owner)) {
             Some(at) => owners[at].functions.clone_from(&functions),
             None => {
-                let Some(transform) = current_transform(level, patch, owner) else { continue };
+                let Some(transform) = placed(owner) else { continue };
                 owners.push(OwnerPose { owner: OwnerRef::LevelObject(owner), transform, markers: Vec::new(), functions: functions.clone(), node_zero: None, teleported: fresh, speed: None });
             }
         }
@@ -1488,38 +1861,32 @@ fn supply_ce_functions(
 /// ([`crate::app::audio::scene::RestFunctionTable`]): each root's names at
 /// rest at `time` seconds (`RestObject::values`, the walk of
 /// `LevelObjects::function_at_rest`; an inactive one as NaN), sent
-/// whenever one changed, and each answering variant child's by locator
-/// (`ancestors`, `SoundWorld::set_ancestor_functions`); a silent root's
-/// answers (no slots) are its own object's. `fresh`: a new plan's inputs,
-/// so everything goes again.
+/// whenever one changed, and each variant child's by locator (`nested`,
+/// `SoundWorld::set_object_functions`); a silent root's answers are its
+/// own object's. `fresh`: a new plan's inputs, so everything goes again.
+/// `placed` as in [`supply_owner_inputs`].
 #[allow(clippy::too_many_arguments)]
 fn supply_rest_functions(
-    level: &Level,
+    placed: &dyn Fn(u32) -> Option<[f32; 12]>,
     table: &crate::app::audio::scene::RestFunctionTable,
-    patch: Option<&crate::app::model_preview::next::editor::sync::LivePatch>,
     inputs: &[crate::app::audio::scene::OwnerInputs],
     fresh: bool,
     time: f32,
     state: &mut ScenarioSoundState,
     owners: &mut Vec<blam_sim::sound::sound_world::OwnerPose>,
-    ancestors: &mut Vec<(blam_sim::sound::sound_scene::OwnerLocator, Vec<(String, f32)>)>,
+    nested: &mut Vec<crate::app::audio::scene::NestedFunctions>,
 ) {
     use blam_sim::sound::sound_world::{OwnerPose, OwnerRef};
     if fresh {
         state.sent_functions.clear();
-        state.sent_ancestors.clear();
+        state.sent_nested.clear();
     }
     for wanted in inputs {
         let Some(owner) = wanted.level_object else { continue };
-        for ancestor in &wanted.ancestors {
-            let rest = if ancestor.slots.is_empty() { table.roots.get(&owner) } else { table.ancestors.get(&ancestor.locator) };
-            let Some(rest) = rest else { continue };
-            let values = rest.values(&ancestor.functions, time);
-            if state.sent_ancestors.get(&ancestor.locator).is_some_and(|sent| same_functions(sent, &values)) {
-                continue;
+        for child in &wanted.nested {
+            if let Some(values) = table.level_values(owner, child, time) {
+                send_nested(&mut state.sent_nested, &child.locator, values, nested);
             }
-            state.sent_ancestors.insert(ancestor.locator.clone(), values.clone());
-            ancestors.push((ancestor.locator.clone(), values));
         }
         if wanted.functions.is_empty() {
             continue;
@@ -1532,7 +1899,7 @@ fn supply_rest_functions(
         match owners.iter().position(|pose| pose.owner == OwnerRef::LevelObject(owner)) {
             Some(at) => owners[at].functions.clone_from(&functions),
             None => {
-                let Some(transform) = current_transform(level, patch, owner) else { continue };
+                let Some(transform) = placed(owner) else { continue };
                 owners.push(OwnerPose { owner: OwnerRef::LevelObject(owner), transform, markers: Vec::new(), functions: functions.clone(), node_zero: None, teleported: fresh, speed: None });
             }
         }
@@ -1646,8 +2013,7 @@ pub struct PanelRects {
 
 /// Lays `page` out for `tab_key`'s sidebar state.
 pub fn panel_rects(ctx: &egui::Context, tab_key: &str, page: egui::Rect) -> PanelRects {
-    let state = with_tab_state::<SidebarState, _>(ctx, tab_key, |state| state.clone());
-    page_rects(&state, page)
+    with_tab_state::<SidebarState, _>(ctx, tab_key, |state| page_rects(state, page))
 }
 
 /// Lays `page` out for a sidebar in `state`.
@@ -1675,7 +2041,7 @@ fn log_load(ctx: &egui::Context, tab_key: &str, finished: &Result<Arc<LoadedLeve
                 format!(
                     "loaded {} ({}) in {} ms",
                     level.scenario.path,
-                    selection_label(level, loaded.selection),
+                    selection_label(level, level.selection),
                     loaded.elapsed.as_millis()
                 ),
             );
@@ -1714,7 +2080,9 @@ pub fn draw_status_strip(
             painter.text(
                 rect.left_center() + egui::vec2(6.0, 0.0),
                 egui::Align2::LEFT_CENTER,
-                "Right-drag, Option/Alt+drag or hold Space to look; W/A/S/D to move; ? lists every binding.",
+                if inner.switching_zone() { LOADING_NOTE } else {
+                    "Right-drag, Option/Alt+drag or hold Space to look; W/A/S/D to move; ? lists every binding."
+                },
                 egui::FontId::proportional(12.0),
                 ui.visuals().weak_text_color(),
             );
@@ -1733,9 +2101,7 @@ pub fn draw_status_strip(
         .map(|structure| structure.path.rsplit('\\').next().unwrap_or(&structure.path).to_owned());
     let size = size_px(ui, view_rect(ui.ctx(), key, view));
     let selected = with_tab_state::<EditorTabState, _>(ui.ctx(), key, |editor| editor.selection.len());
-    let problem = (inner.problems.0 == loaded.map_or(0, |loaded| loaded.id))
-        .then(|| inner.problems.1.lock().unwrap_or_else(PoisonError::into_inner).clone())
-        .flatten();
+    let problem = inner.loaded_pane(level_view_id(ui, key)).and_then(PaneView::problem);
     let values = StripValues {
         game,
         camera: &camera,
@@ -1743,7 +2109,7 @@ pub fn draw_status_strip(
         camera_bsp: bsp.as_deref(),
         selected: Some(selected),
         note: note.as_deref(),
-        problem: problem.as_deref(),
+        problem: problem.as_ref().map(LevelProblem::text),
     };
     draw_readouts(ui, rect.shrink2(egui::vec2(0.0, 1.0)), key, &values);
 }
@@ -1753,26 +2119,20 @@ fn centre_note(ui: &egui::Ui, rect: egui::Rect, text: &str, colour: egui::Color3
 }
 
 /// The name of a zone-set or BSP choice.
-pub fn selection_label(level: &Level, selection: Option<BspSelection>) -> String {
-    match selection {
-        None => "Initial (Sapien)".to_owned(),
-        Some(BspSelection::ZoneSet(i)) => match level.scenario.zone_sets.get(usize::from(i)) {
-            Some(set) if !set.name.is_empty() => format!("Zone set {i}: {}", set.name),
-            _ => format!("Zone set {i}"),
-        },
-        Some(BspSelection::SingleBsp(i)) => {
-            let name = level
-                .scenario
-                .bsps
-                .get(usize::from(i))
-                .and_then(|bsp| bsp.structure.as_ref())
-                .map(|structure| structure.path.rsplit('\\').next().unwrap_or(&structure.path).to_owned());
-            match name {
-                Some(name) => format!("BSP {i}: {name}"),
-                None => format!("BSP {i}"),
-            }
-        }
+pub fn selection_label(level: &Level, selection: BspSelection) -> String {
+    selection_text(selection, selection.name(&level.scenario).unwrap_or_default())
+}
+
+fn selection_text(selection: BspSelection, name: &str) -> String {
+    let mut label = match selection {
+        BspSelection::ZoneSet(i) => format!("Zone set {i}"),
+        BspSelection::SingleBsp(i) => format!("BSP {i}"),
+    };
+    if !name.is_empty() {
+        label.push_str(": ");
+        label.push_str(name);
     }
+    label
 }
 
 /// What a pick names, for the panel.
@@ -1824,14 +2184,20 @@ fn shown_area_kinds(ctx: &egui::Context, key: &str) -> Vec<blam_sim::scenario::s
     })
 }
 
-fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, loaded: &Arc<LoadedLevel>, inner: &mut LevelViewInner, rows_ready: bool) {
+fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, loaded: &Arc<LoadedLevel>, inner: &mut LevelViewInner, rows_ready: bool, covered: bool) -> Option<Arc<[ObjectType]>> {
     let (key, game, document) = (tag.key, tag.game, tag.tag);
-    // Adoption precedes presentation: the old picture is held until the
-    // first complete frame with the new pick indices actually appeared.
-    let picking = rows_ready && inner.job.is_none() && inner.gate_report().is_some_and(|report| report.shown);
+    let pane_id = level_view_id(ui, key);
+    // An editor refresh can adopt before presentation; its pick indices
+    // cannot be used until the new picture has actually appeared.
+    let picking = !covered && rows_ready && inner.job.is_none() && inner.loaded_pane(pane_id).is_some_and(|pane| pane.report().shown);
     // Lock aspect ratio (C5, View menu): the view keeps 16:9 inside its rect.
     let rect = view_rect(ui.ctx(), key, rect);
-    let response = level_response(ui, rect, key);
+    let response = if covered {
+        ui.interact(rect, pane_id, egui::Sense::hover())
+    } else {
+        level_response(ui, rect, key)
+    };
+    let render_view = inner.render_view(pane_id);
     let size = size_px(ui, rect);
     let mut camera = match inner.camera {
         Some((id, camera)) if id == loaded.id => camera,
@@ -1845,31 +2211,42 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, load
     if inner.placement_index.as_ref().is_none_or(|(id, _)| *id != loaded.id) {
         inner.placement_index = Some((loaded.id, Arc::new(PlacementIndex::build(&loaded.level, &loaded.scene))));
     }
-    let Some(index) = inner.placement_index.as_ref().map(|(_, index)| Arc::clone(index)) else { return };
+    let index = inner.placement_index.as_ref().map(|(_, index)| Arc::clone(index))?;
     // What the view draws: the live patch and the drag's overrides (P3-C), else the level's own.
+    let had_overrides = inner.live.has_overrides();
     let drawn_scene = inner.live.frame_scene(loaded);
-    let scene: &blam_render::render::render_scene::Scene = drawn_scene.as_deref().unwrap_or(&loaded.scene.scene);
-    let live_subjects = inner.live.subjects(loaded);
+    let scene = drawn_scene.as_deref().unwrap_or(&loaded.scene.scene);
+    let live_subjects = if covered { None } else { inner.live.subjects(loaded) };
     let gizmo_ctx = ui.ctx().clone();
+    let caches_off = blam_render::render::render::frame_caches_off("campaign_ui");
     let editor_for_frame = || if rows_ready {
-        with_tab_state::<EditorTabState, _>(&gizmo_ctx, key, |editor| editor.clone())
+        with_tab_state::<EditorTabState, _>(&gizmo_ctx, key, |editor| {
+            if caches_off {
+                let editor = editor.clone();
+                (editor.selection, editor.hover, editor.lock_selection)
+            } else {
+                (editor.selection.clone(), editor.hover, editor.lock_selection)
+            }
+        })
     } else {
-        EditorTabState::default()
+        (Selection::new(), None, false)
     };
-    let editor = editor_for_frame();
+    let (selection, hover, lock_selection) = editor_for_frame();
     // The overlays (P2), built before the input so their markers are click and band candidates.
-    let markers_frame = crate::app::model_preview::next::overlay::frame_overlay(
+    let markers_frame = (!covered).then(|| crate::app::model_preview::next::overlay::frame_overlay(
         ui.ctx(),
         key,
         Some(document),
         loaded,
         &index,
-        &editor,
+        &selection,
+        hover,
         &camera.view(size),
         live_subjects.clone(),
-    );
-    let markers = markers_frame.out.markers.as_slice();
-    let focus = Focus::of_boxes(editor.selection.iter().filter_map(|subject| crate::app::model_preview::next::editor::subject_box(&index, scene, markers, subject)));
+        true,
+    ));
+    let markers = markers_frame.as_ref().map_or(&[][..], |frame| frame.out.markers.as_slice());
+    let focus = Focus::of_boxes(selection.iter().filter_map(|subject| crate::app::model_preview::next::editor::subject_box(&index, scene, markers, subject)));
     // A ray from the pointer hits what the last walk drew; the instance
     // list is made only when a ray is cast (a click, a pointer move).
     let walked = inner.visible.as_ref().map(|(_, visible)| Arc::clone(visible));
@@ -1895,7 +2272,8 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, load
         probe: &mut probe,
         menu_items: if picking { Some(&mut edit_items) } else { None },
     };
-    let output = level_input(ui, &response, rect, &mut camera, &mut input);
+    let output = if covered { Default::default() } else { level_input(ui, &response, rect, &mut camera, &mut input) };
+    let selection_may_change = picking && !output.intents.is_empty();
     // What the input asks of the selection (P1-C's model, through its history).
     let view = camera.view(size);
     // The gizmo and the placement tools (P3-D) take their intents first.
@@ -1905,8 +2283,13 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, load
         use crate::app::model_preview::next::host::gizmo;
         let family = loaded.level.scenario.family;
         let collision = gizmo::level_collision(&loaded.level);
-        let snap = gizmo::snap_targets(loaded, markers);
         let live = std::cell::RefCell::new(&mut inner.live);
+        let snap = std::cell::LazyCell::new(|| {
+            gizmo::snap_targets(loaded, scene, live.borrow().patch(loaded).map(Arc::as_ref), markers)
+        });
+        if caches_off {
+            std::cell::LazyCell::force(&snap);
+        }
         let transform_of = |s: &SubjectRef| -> Option<gizmo::SubjectTransform> {
             live.borrow_mut()
                 .pose_of(loaded, s)
@@ -1927,12 +2310,12 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, load
             camera: &camera,
             size,
             rect,
-            selection: &editor.selection,
-            lock_selection: editor.lock_selection,
+            selection: &selection,
+            lock_selection,
             transform_of: &transform_of,
             collision: &collision,
             pick: &mut gizmo_pick,
-            snap: &snap,
+            snap: &|| &snap,
             keyboard,
         };
         for intent in output.intents {
@@ -1994,10 +2377,13 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, load
         gizmo::frame(&mut gizmo_cx, &mut gizmo_out);
         gizmo::overlay_lines(&gizmo_cx)
     } else {
-        inner.suspend_picking(ui.ctx(), key);
+        if !covered {
+            inner.suspend_picking(ui.ctx(), key);
+        }
         Default::default()
     };
     // The drag's preview (P3-C's overrides).
+    let scene_may_change = !gizmo_out.is_empty() || (!picking && had_overrides);
     for out in gizmo_out {
         match out {
             crate::app::model_preview::next::host::gizmo::GizmoOutput::Preview(edits) => {
@@ -2012,6 +2398,10 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, load
             crate::app::model_preview::next::host::gizmo::GizmoOutput::Settled => inner.live.settle_overrides(),
         }
     }
+    // Input used the previous pose. Use the resulting scene for the
+    // overlays, visibility and rendering, including when a drag clears.
+    let drawn_scene = if scene_may_change { inner.live.frame_scene(loaded) } else { drawn_scene };
+    let scene = drawn_scene.as_deref().unwrap_or(&loaded.scene.scene);
     // The executor's pipelines build on workers and nothing on this thread
     // hears when they are done, so a new level repaints for a few seconds.
     let now = ui.input(|input| input.time);
@@ -2030,40 +2420,44 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, load
     if now - since < PIPELINE_SETTLE_SECONDS {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
-    // The selection's boxes (P1-C's overlay stage), from the selection as
-    // the intents above left it.
-    let editor = editor_for_frame();
-    let frame_overlay =
-        crate::app::model_preview::next::overlay::frame_overlay(ui.ctx(), key, Some(document), loaded, &index, &editor, &camera.view(size), live_subjects);
-    let mut overlay = crate::app::model_preview::next::overlay::compose(
-        &frame_overlay,
-        &selection_overlay(&index, scene, &editor.selection, editor.hover, &frame_overlay.out.markers, false),
-    );
-    overlay.on_top.extend(&gizmo_lines);
-    let overlay = Arc::new(overlay);
+    // Only routed intents can change the editor selection here. The per-frame
+    // gizmo work updates its own hover and queues edits for a later flush.
+    let (selection, hover) = if selection_may_change || caches_off || panel_caches_off() {
+        let (selection, hover, _) = editor_for_frame();
+        (selection, hover)
+    } else {
+        (selection, hover)
+    };
+    let frame_overlay = (!covered).then(|| crate::app::model_preview::next::overlay::frame_overlay(
+        ui.ctx(), key, Some(document), loaded, &index, &selection, hover, &view, live_subjects, false,
+    ));
+    let overlay = frame_overlay.as_ref().map_or_else(Arc::default, |frame_overlay| {
+        let mut overlay = crate::app::model_preview::next::overlay::compose(
+            frame_overlay,
+            &selection_overlay(&index, scene, &selection, hover, &frame_overlay.out.markers, false),
+        );
+        overlay.on_top.extend(&gizmo_lines);
+        Arc::new(overlay)
+    });
     // The placement types the hierarchy hides (P1-D): a toggle re-walks.
-    let hidden = super::sidebar::hierarchy::hidden_types(ui.ctx(), key, loaded.level.scenario.game);
+    let hidden = hierarchy_hidden_types(&mut inner.hidden_types, ui.ctx(), key, loaded.level.scenario.game);
     inner.camera = Some((loaded.id, camera));
     let tab_key = key;
     // POP-IN: the view is shown once a frame of it leaves nothing out;
     // until then its loading card, and every cluster's draws asked for.
-    if inner.gate.0 != loaded.id {
-        inner.gate = (loaded.id, Arc::default());
-    }
-    let gate = Arc::clone(&inner.gate.1);
-    let report = *gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if inner.problems.0 != loaded.id {
-        inner.problems = (loaded.id, Arc::default());
-        inner.logged_problem = None;
-    }
-    let problems = Arc::clone(&inner.problems.1);
-    // A new problem goes to the tab's log once; the strip shows the latest.
-    let problem = problems.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-    if problem.is_some() && problem != inner.logged_problem {
-        if let Some(text) = &problem {
+    let frame_nr = ui.ctx().cumulative_frame_nr();
+    let pane = inner.pane(pane_id, loaded.id, frame_nr);
+    let (gate, problems) = (Arc::clone(&pane.gate), Arc::clone(&pane.problems));
+    let (report, problem) = (pane.report(), pane.problem());
+    // A new problem goes to the tab's log once, whichever panes met it; the
+    // strip shows the latest. A level still under a switch's card logs its
+    // own once it lands.
+    if !covered && let Some(problem) = problem {
+        let text = problem.text();
+        if !inner.panes.values().any(|pane| pane.level == loaded.id && pane.logged.as_deref() == Some(text)) {
             sidebar::log::push(ui.ctx(), key, LogLevel::Error, format!("the level is not fully drawn: {text}"));
+            inner.pane(pane_id, loaded.id, frame_nr).logged = Some(text.to_owned());
         }
-        inner.logged_problem = problem;
     }
     // The warm walk sets the level's per-view state (its camera fx, sky
     // and fog) from every cluster; the view's own walk must then set it
@@ -2071,29 +2465,50 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, load
     // the view is warmed again with its walk unchanged (a lost GPU device
     // replaced: the new device's view is not shown yet), it is walked again.
     let mut warmed = false;
+    let (colour, loading_since) = (inner.colour, inner.loading_since.unwrap_or(now));
+    if report.shown {
+        inner.loading_since = None;
+    }
+    let pane = inner.pane(pane_id, loaded.id, frame_nr);
     let warm = if report.shown {
-        inner.warm = None;
+        pane.warm = None;
+        pane.waiting_since = None;
         None
     } else {
-        let warm_key = (loaded.id, inner.layers);
-        if inner.warm.as_ref().is_none_or(|(k, _)| *k != warm_key) {
-            let mut state = CameraClusterState::default();
-            let all = visible_level_layered(&loaded.level, &loaded.scene, &camera, size, true, &mut state, inner.layers);
-            inner.warm = Some((warm_key, Arc::new(all.visible)));
+        let warm_key = WarmKey::of(loaded.id, colour, size, &camera);
+        let refresh_in = match &pane.warm {
+            Some((previous, sampled_at, _)) => warm_key.refresh_in(previous, now - sampled_at),
+            None => Some(0.0),
+        };
+        if refresh_in == Some(0.0) {
+            let all = warm_level(&loaded.level, &loaded.scene, colour, &camera, size);
+            pane.warm = Some((warm_key, now, Arc::new(all)));
             warmed = true;
+        } else if let Some(delay) = refresh_in {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(delay));
         }
-        inner.warm.as_ref().map(|(_, set)| Arc::clone(set))
+        pane.warm.as_ref().map(|(_, _, all)| Arc::clone(all))
     };
-    if !report.shown {
+    if !covered && !report.shown {
         // Under the view: its picture covers it once shown. The rings
         // repaint the panel while they turn.
-        super::present::draw_loading_card(ui, rect, super::present::BUILDING_NOTE, &report.progress());
+        let start = *pane.waiting_since.get_or_insert(loading_since);
+        draw_level_card(ui, rect, &selection_label(&loaded.level, loaded.level.selection), start, Some(report));
     }
-    let key = VisibleKey { level: loaded.id, camera, size, all_clusters: inner.all_clusters, layers: inner.layers, hidden };
-    if warmed || inner.visible.as_ref().is_none_or(|(k, _)| *k != key) || inner.live.has_overrides() {
-        let mut visible = visible_level_layered(&loaded.level, &loaded.scene, &camera, size, inner.all_clusters, &mut inner.cluster_state, inner.layers);
-        inner.live.fix_visible(loaded, &mut visible, &camera.view(size), inner.all_clusters, inner.layers);
-        super::sidebar::hierarchy::retain_shown(&mut visible.visible, &key.hidden, |i| scene.instances.get(i as usize).and_then(|instance| index.subject_of_pick(instance.pick)));
+    let key = VisibleKey {
+        level: loaded.id, camera, size, all_clusters: inner.all_clusters, layers: inner.layers,
+        hidden: Arc::clone(&hidden), scene: drawn_scene.as_ref().map(|scene| SceneRevision(Arc::downgrade(scene))),
+    };
+    if warmed || inner.visible.as_ref().is_none_or(|(k, _)| *k != key) {
+        let mut visible = walk_level_layered(&loaded.level, &loaded.scene, &camera, size, inner.all_clusters, &mut inner.cluster_state, inner.layers);
+        inner.live.fix_visible(loaded, &mut visible, &view, inner.all_clusters);
+        // The walk published the level as it loaded. With objects hidden or
+        // edited, everything the frame draws reads the corrected set.
+        if !key.hidden.is_empty() || drawn_scene.is_some() {
+            let edits = inner.live.scene_edits(loaded);
+            publish_visible(&loaded.level, &loaded.scene, ShownScene { scene, edits: &edits, hidden: &key.hidden }, &mut visible, view, inner.all_clusters);
+        }
+        filter_visible_layers(&loaded.scene, scene, &mut visible.visible, inner.layers);
         inner.visible = Some((key, Arc::new(visible)));
     }
     // The layers the level has, once it has been walked (its per-view
@@ -2101,7 +2516,7 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, load
     if inner.available.is_none_or(|(id, _)| id != loaded.id) {
         inner.available = Some((loaded.id, available_layers(&loaded.scene)));
     }
-    let Some((_, visible)) = inner.visible.clone() else { return };
+    let (walk, visible) = inner.visible.as_ref()?;
     // The level's moment: its clock runs while it animates and Animate is
     // on, and the next frame is asked for only then.
     let animates = level_animates(&loaded.scene, inner.colour) && !inner.paused;
@@ -2127,14 +2542,27 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, load
     // Only draw selected items (P2-E) thins the frame's copies of the walk.
     let mut frame = layered_frame(&loaded.scene, inner.colour, inner.layers);
     let mut drawn_set = visible.visible.clone();
-    crate::app::model_preview::next::overlay::objects::apply_object_filter(ui.ctx(), tab_key, scene, &index, &editor.selection, &mut drawn_set, &mut frame);
+    if !covered {
+        crate::app::model_preview::next::overlay::objects::apply_object_filter(ui.ctx(), tab_key, scene, &index, &selection, &mut drawn_set, &mut frame);
+    }
     // A structure colouring's remapped scene (P2-C).
     let scene_override = crate::app::model_preview::next::overlay::structure::colouring_scene_for(
-        ui.ctx(), tab_key, loaded, inner.colour, [camera.position.x, camera.position.y, camera.position.z], &editor.selection,
+        ui.ctx(), tab_key, loaded, inner.colour, [camera.position.x, camera.position.y, camera.position.z], &selection,
     );
     // The labels' anchors to test against this frame's depth (see-through off).
-    let label_probe = crate::app::model_preview::next::overlay::occlusion::request(ui.ctx(), response.id, &camera.view(size), &frame_overlay);
+    let label_probe = frame_overlay.as_ref().and_then(|frame_overlay| {
+        crate::app::model_preview::next::overlay::occlusion::request(ui.ctx(), render_view, &view, frame_overlay)
+    });
+    // Reach reuses what this view's last frames found covered; a frame
+    // without it starts over.
+    let covers_as_before = inner.panes.get_mut(&pane_id)
+        .and_then(|pane| pane.walked.replace(walk.clone()))
+        .is_some_and(|previous| walk.still_covers(&previous));
     let level = LevelFrame {
+        instance_queries: loaded.scene.reach.is_some() && inner.colour == DebugColour::Game
+            && !inner.all_clusters && inner.layers.all_shown() && covers_as_before && visible.start.is_some() && !visible.overflowed
+            && !inner.live.has_overrides() && !crate::app::model_preview::next::overlay::objects::is_on(
+                ui.ctx(), tab_key, crate::app::model_preview::next::overlay::objects::ONLY_SELECTED),
         frame,
         scene: Arc::clone(&loaded.scene),
         visible: drawn_set,
@@ -2147,15 +2575,18 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, load
         gate: Some(gate),
         problems: Some(problems),
     };
-    add_level_callback(ui, rect, response.id.value(), Some(super::state::tab_owner(ui.ctx(), tab_key)), level);
+    add_level_callback(ui, rect, render_view.value(), Some(super::state::tab_owner(ui.ctx(), tab_key)), level, covered);
+    if covered {
+        return Some(hidden);
+    }
     // The view's own memory (its labels' occlusion answers) goes when the tab closes.
-    super::state::note_tab_slot::<Arc<crate::app::model_preview::next::overlay::occlusion::LabelOcclusion>>(ui.ctx(), tab_key, response.id.with("label occlusion"));
+    super::state::note_tab_slot::<Arc<crate::app::model_preview::next::overlay::occlusion::LabelOcclusion>>(ui.ctx(), tab_key, render_view.with("label occlusion"));
     // Over the picture, so added after it: the box-select band and the Space hint.
     super::viewport::draw_view_marks(ui, rect, tab_key, space_claim);
-    let occlusion = crate::app::model_preview::next::overlay::occlusion::occlusion(ui.ctx(), response.id);
+    let occlusion = crate::app::model_preview::next::overlay::occlusion::occlusion(ui.ctx(), render_view);
     // No labels over the loading card.
-    if report.shown {
-        crate::app::model_preview::next::overlay::labels::draw_labels(ui, rect, &camera.view(size), &frame_overlay, &occlusion);
+    if report.shown && let Some(frame_overlay) = &frame_overlay {
+        crate::app::model_preview::next::overlay::labels::draw_labels(ui, rect, &view, frame_overlay, &occlusion);
     }
     let weak = ui.visuals().weak_text_color();
     if visible.start.is_none()
@@ -2169,10 +2600,345 @@ fn draw_level_view(ui: &mut egui::Ui, rect: egui::Rect, tag: &PanelTag<'_>, load
             weak,
         );
     }
+    Some(hidden)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn visible_key_tracks_drag_preview_and_cancel_at_a_fixed_camera() {
+        let base = VisibleKey {
+            level: 1, camera: FlyingCamera::default(), size: [640, 400], all_clusters: false,
+            layers: LevelLayers::ALL_ON, hidden: Arc::from([]), scene: None,
+        };
+        let patch_scene = Arc::new(Scene::default());
+        let patch = VisibleKey { scene: Some(SceneRevision(Arc::downgrade(&patch_scene))), ..base.clone() };
+        let drag_scene = Arc::new(Scene::default());
+        let drag = VisibleKey { scene: Some(SceneRevision(Arc::downgrade(&drag_scene))), ..patch.clone() };
+        assert_ne!(base, patch);
+        assert_ne!(patch, drag);
+        assert_eq!(drag, drag.clone());
+        drop(drag_scene);
+        assert_ne!(drag, patch, "cancelling to the patched scene must walk again");
+        assert_ne!(drag, base, "cancelling to the loaded scene must walk again");
+    }
+
+    #[test]
+    fn what_was_covered_is_forgotten_when_a_type_is_hidden_or_a_placement_edited() {
+        let own = VisibleKey {
+            level: 1, camera: FlyingCamera::default(), size: [640, 400], all_clusters: false,
+            layers: LevelLayers::ALL_ON, hidden: Arc::from([]), scene: None,
+        };
+        let turned = VisibleKey { camera: FlyingCamera { yaw: 1.0, ..own.camera }, ..own.clone() };
+        assert!(turned.still_covers(&own), "a camera move keeps it");
+        let edited = Arc::new(Scene::default());
+        for (what, key) in [
+            ("another level", VisibleKey { level: 2, ..own.clone() }),
+            ("a hidden placement type", VisibleKey { hidden: Arc::from([ObjectType::Scenery]), ..own.clone() }),
+            ("an edited placement", VisibleKey { scene: Some(SceneRevision(Arc::downgrade(&edited))), ..own.clone() }),
+        ] {
+            assert!(!key.still_covers(&own), "{what}");
+            assert!(!own.still_covers(&key), "{what}, undone");
+            assert!(key.still_covers(&key.clone()), "{what}, held");
+        }
+    }
+
+    #[test]
+    fn warm_walk_tracks_camera_and_projection_without_walking_every_motion_frame() {
+        let camera = FlyingCamera::default();
+        let size = [640, 400];
+        let warm = |camera: &FlyingCamera, size| WarmKey::of(1, DebugColour::Game, size, camera);
+        let previous = warm(&camera, size);
+        let mut moving = camera;
+        for frame in 1..=10 {
+            moving.yaw += 0.1;
+            moving.pitch += 0.02;
+            moving.position.x += 1.0;
+            let elapsed = f64::from(frame) / 60.0;
+            assert!(warm(&moving, size).refresh_in(&previous, elapsed).unwrap() > 0.0);
+        }
+        let sampled = warm(&moving, size);
+        assert_eq!(sampled.refresh_in(&previous, WARM_CAMERA_INTERVAL), Some(0.0));
+        assert_eq!(warm(&moving, size).refresh_in(&sampled, 0.0), None);
+
+        let turned = FlyingCamera { yaw: moving.yaw + 0.2, ..moving };
+        let pitched = FlyingCamera { pitch: moving.pitch + 0.2, ..moving };
+        let zoomed = FlyingCamera { fov_y: moving.fov_y + 0.1, ..moving };
+        assert_eq!(warm(&turned, size).refresh_in(&sampled, WARM_CAMERA_INTERVAL), Some(0.0));
+        assert_eq!(warm(&pitched, size).refresh_in(&sampled, WARM_CAMERA_INTERVAL), Some(0.0));
+        assert_eq!(warm(&zoomed, size).refresh_in(&sampled, 0.0), Some(0.0));
+        assert_eq!(warm(&moving, [800, 400]).refresh_in(&sampled, 0.0), Some(0.0));
+        assert_eq!(WarmKey::of(1, DebugColour::FlatPart, size, &moving).refresh_in(&sampled, 0.0), Some(0.0));
+    }
+
+    #[test]
+    fn opening_card_matches_the_selected_zone_or_bsp_in_each_kit() {
+        use blam_sim::scenario::scenario::{editor_initial_selection, scenario_load};
+        use blam_sim::scenario::scenario_zone_sets::{ZoneSetMode, sapien_initial_selection, scenario_postprocess_zone_sets};
+
+        let definitions = crate::core::bundled::locate_definitions_root();
+        for (game, path) in [
+            (GameId::HaloCe, r"levels\a30\a30"),
+            (GameId::Halo2, r"scenarios\solo\03a_oldmombasa\03a_oldmombasa"),
+            (GameId::Halo3, r"levels\solo\040_voi\040_voi"),
+            (GameId::Halo3Odst, r"levels\atlas\sc100\sc100"),
+            (GameId::HaloReach, r"levels\solo\m10\m10"),
+            (GameId::Halo4, r"levels\multi\z11_valhalla\z11_valhalla"),
+            (GameId::Halo2Amp, r"levels\sway\ca_zanzibar\ca_zanzibar"),
+        ] {
+            let root = crate::core::test_kits::kit_tags(game);
+            let file = root.join(format!("{}.scenario", path.replace('\\', "/")));
+            if !file.is_file() {
+                crate::core::test_kits::skip_missing_kit_file(game.as_str(), &file);
+                continue;
+            }
+            let source = crate::core::source::store::loose_tags(&root, game, &definitions);
+            let document = source.read_tag("scenario", path).unwrap();
+            let (choice, name) = editor_initial_selection(&document, game).expect("initial entry");
+            let mut scenario = scenario_load(&source, path).unwrap();
+            scenario_postprocess_zone_sets(&mut scenario, ZoneSetMode::Editor);
+            assert_eq!(choice, sapien_initial_selection(&scenario), "{path}");
+            assert_eq!(choice.name(&scenario), Some(name.as_str()), "{path}");
+            let label = selection_text(choice, &name);
+            println!("{path}: {label}");
+            match game {
+                GameId::HaloCe | GameId::Halo2 => assert!(label.starts_with("BSP 0: ")),
+                GameId::Halo3 => assert_eq!(label, "Zone set 0: intro"),
+                _ => assert!(label.starts_with("Zone set 0")),
+            }
+        }
+    }
+
+    /// An empty Halo 4 level of two zone sets, "opening" and "valley".
+    struct TwoZones {
+        kit: crate::app::loose_fixture::LooseKit,
+        document: TagFile,
+        definitions: std::path::PathBuf,
+    }
+
+    impl TwoZones {
+        fn new(name: &str) -> Self {
+            use crate::app::loose_fixture::{LooseKit, definition};
+            Self {
+                kit: LooseKit::new(name, "halo4_mcc"),
+                document: TagFile::new(definition("halo4_mcc", "scenario")).unwrap(),
+                definitions: crate::core::bundled::locate_definitions_root(),
+            }
+        }
+
+        fn load(&self, selection: BspSelection) -> Arc<LoadedLevel> {
+            let mut loaded = crate::app::model_preview::next::level::load::load_level_in_store(LevelRequest {
+                host: crate::app::model_preview::load::render_host::render_host(),
+                tags_root: self.kit.root.clone(), kit_root: None, game: self.kit.game_id(),
+                definitions_root: self.definitions.clone(),
+                scenario: "scene".to_owned(), document: Some(self.document.clone()), selection: None,
+            }).expect("the fixture scenario loads");
+            let level = &mut Arc::get_mut(&mut loaded).unwrap().level;
+            level.scenario.zone_sets = ["opening", "valley"].map(|name| blam_sim::scenario::scenario::ZoneSet {
+                name: name.to_owned(), ..Default::default()
+            }).into();
+            level.selection = selection;
+            loaded
+        }
+
+        fn tag(&self) -> PanelTag<'_> {
+            PanelTag {
+                key: "scene", display_path: "scene.scenario", group_tag: u32::from_be_bytes(*b"scnr"), group_name: Some("scenario"),
+                game: Some(self.kit.game_id()), tag: &self.document, tags_root: Some(&self.kit.root), kit_root: None,
+                definitions_root: Some(&self.definitions),
+            }
+        }
+    }
+
+    /// A pane that waits on `level`, as its paint callbacks write it.
+    fn waiting_pane(level: u64, gate: &Arc<Mutex<GateReport>>, problems: &Arc<Mutex<Option<LevelProblem>>>) -> PaneView {
+        PaneView { level, gate: Arc::clone(gate), problems: Arc::clone(problems), ..Default::default() }
+    }
+
+    #[test]
+    fn an_explicit_switch_holds_the_level_until_the_candidate_can_be_shown() {
+        use blam_render::render::views::render_view_present::Count;
+
+        let fixture = TwoZones::new("zone-switch-card");
+        let initial = fixture.load(BspSelection::ZoneSet(0));
+        let previous = fixture.load(BspSelection::ZoneSet(1));
+        let selection = initial.level.selection;
+        assert_eq!(sidebar::level::selection_choices(&initial.level).collect::<Vec<_>>(), [selection, previous.level.selection]);
+        let tag = fixture.tag();
+        let pane = std::cell::Cell::new(egui::Id::NULL);
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut view = LevelViewInner { loaded: Some(Arc::clone(&previous)), paused: true, ..Default::default() };
+        view.live.adopt_loaded(&previous);
+        let pass = |view: &mut LevelViewInner| {
+            let raw = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+            let mut covered = false;
+            let mut output = ctx.run_ui(raw, |ui| {
+                pane.set(level_view_id(ui, tag.key));
+                covered = draw_zone_switch(ui, rect, &tag, view);
+            });
+            output.textures_delta.clear();
+            let text: Vec<_> = output.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            }).collect();
+            (covered, text)
+        };
+        view.zone_switch = Some(ZoneSwitch { selection, selected_frame: 0, selected_at: 0.0, candidate: None, drawn: Vec::new() });
+        assert_eq!(view.requested_selection(), Some(selection));
+        assert!(!view.rows_ready(), "the old scene is held but cannot be edited");
+        let (covered, text) = pass(&mut view);
+        assert!(covered && text.iter().any(|line| line == LOADING_NOTE));
+        assert!(text.iter().any(|line| line == "Zone set 0: opening"));
+
+        let gate = Arc::new(Mutex::new(GateReport {
+            textures_pending: 2, shaders: Count { done: 3, total: 4 }, ..Default::default()
+        }));
+        let problems = Arc::new(Mutex::new(None));
+        let mut switch = view.zone_switch.take().unwrap();
+        switch.candidate = Some(Box::new(LevelViewInner {
+            loaded: Some(Arc::clone(&initial)), alternate_view: true,
+            panes: HashMap::from([(pane.get(), waiting_pane(initial.id, &gate, &problems))]),
+            ..Default::default()
+        }));
+        view.zone_switch = Some(switch);
+        let (covered, text) = pass(&mut view);
+        assert!(covered && text.iter().any(|line| line == super::super::present::BUILDING_NOTE));
+        assert!(text.iter().any(|line| line == "Zone set 0: opening"));
+        assert!(text.iter().any(|line| line == "Shaders 3 / 4"));
+        assert!(text.iter().any(|line| line == "Textures pending: 2"));
+        assert_eq!(view.loaded.as_ref().unwrap().id, previous.id);
+
+        // An abandoned candidate cannot promote, even if its GPU report
+        // arrives after the picker moves on.
+        let switch = view.zone_switch.take().unwrap();
+        view.cancel_zone_switch();
+        gate.lock().unwrap().shown = true;
+        assert!(!pass(&mut view).0);
+        assert_eq!(view.loaded.as_ref().unwrap().id, previous.id);
+
+        // A renderer failure also preserves the previous level and target.
+        *problems.lock().unwrap() = Some(LevelProblem::Fatal("fixture draw failed".to_owned()));
+        view.zone_switch = Some(switch);
+        assert!(!pass(&mut view).0);
+        assert_eq!(view.loaded.as_ref().unwrap().id, previous.id);
+        assert!(!view.alternate_view);
+        assert!(view.error.as_deref().unwrap().contains("fixture draw failed"));
+
+        // A fresh attempt still waits until the frame's presentation gate
+        // says it is shown, then promotes that candidate and target together.
+        // What its frame leaves out is no reason to refuse it: a level just
+        // opened is shown with it too.
+        let gate = Arc::new(Mutex::new(GateReport::default()));
+        let problem = LevelProblem::Partial("1 draw has no shader".to_owned());
+        let problems = Arc::new(Mutex::new(Some(problem.clone())));
+        view.zone_switch = Some(ZoneSwitch {
+            selection, selected_frame: 0, selected_at: 0.0,
+            candidate: Some(Box::new(LevelViewInner {
+                loaded: Some(Arc::clone(&initial)), alternate_view: true,
+                panes: HashMap::from([(pane.get(), waiting_pane(initial.id, &gate, &problems))]),
+                ..Default::default()
+            })),
+            drawn: Vec::new(),
+        });
+        assert!(pass(&mut view).0);
+        assert!(pass(&mut view).0, "still waiting");
+        gate.lock().unwrap().shown = true;
+        assert!(!pass(&mut view).0);
+        assert_eq!(view.loaded.as_ref().unwrap().id, initial.id);
+        assert!(view.alternate_view);
+        assert!(view.error.is_none());
+        assert!(view.rows_ready());
+        assert_eq!(view.loaded_pane(pane.get()).unwrap().problem(), Some(problem), "the strip still says it");
+    }
+
+    #[test]
+    fn a_switch_in_two_panes_lands_once_both_are_whole() {
+        let fixture = TwoZones::new("zone-switch-panes");
+        let initial = fixture.load(BspSelection::ZoneSet(0));
+        let previous = fixture.load(BspSelection::ZoneSet(1));
+        let tag = fixture.tag();
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let rects = [(0.0, 500.0), (500.0, 800.0)]
+            .map(|(left, right)| egui::Rect::from_min_max(egui::pos2(left, 0.0), egui::pos2(right, 600.0)));
+        // One pass over the first `open` panes: which are still covered, and
+        // how many callbacks they added.
+        let ids = std::cell::Cell::new([egui::Id::NULL; 2]);
+        let pass = |view: &mut LevelViewInner, open: usize| {
+            let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut covered = Vec::new();
+            let mut output = ctx.run_ui(raw, |ui| {
+                covered.clear();
+                for (index, rect) in rects.into_iter().enumerate().take(open) {
+                    ui.push_id(index, |ui| {
+                        let mut seen = ids.get();
+                        seen[index] = level_view_id(ui, tag.key);
+                        ids.set(seen);
+                        covered.push(draw_zone_switch(ui, rect, &tag, view));
+                    });
+                }
+            });
+            output.textures_delta.clear();
+            let callbacks = output.shapes.iter().filter(|clipped| matches!(clipped.shape, egui::Shape::Callback(_))).count();
+            (covered, callbacks)
+        };
+        let switch_to = |loaded: &Arc<LoadedLevel>, alternate_view: bool| ZoneSwitch {
+            selection: loaded.level.selection, selected_frame: 0, selected_at: 0.0,
+            candidate: Some(Box::new(LevelViewInner {
+                loaded: Some(Arc::clone(loaded)), alternate_view, paused: true, ..Default::default()
+            })),
+            drawn: Vec::new(),
+        };
+        let gate = |view: &LevelViewInner, pane: usize| {
+            let candidate = view.zone_switch.as_ref().unwrap().candidate.as_ref().unwrap();
+            Arc::clone(&candidate.loaded_pane(ids.get()[pane]).expect("the pane drew the candidate").gate)
+        };
+
+        let mut view = LevelViewInner { loaded: Some(Arc::clone(&previous)), paused: true, ..Default::default() };
+        view.live.adopt_loaded(&previous);
+        view.zone_switch = Some(switch_to(&initial, true));
+        // Each pane draws the candidate at its own size and keeps the held
+        // level's picture beside it.
+        assert_eq!(pass(&mut view, 2), (vec![true, true], 4));
+        gate(&view, 0).lock().unwrap().shown = true;
+        assert_eq!(pass(&mut view, 2).0, [true, true], "one pane still waits");
+        assert_eq!(view.loaded.as_ref().unwrap().id, previous.id);
+        assert!(gate(&view, 0).lock().unwrap().shown, "drawing the other pane leaves it whole");
+        gate(&view, 1).lock().unwrap().shown = true;
+        assert_eq!(pass(&mut view, 2).0, [false, false]);
+        assert_eq!(view.loaded.as_ref().unwrap().id, initial.id);
+        for id in ids.get() {
+            assert!(view.loaded_pane(id).unwrap().report().shown, "neither pane shows a card again");
+        }
+
+        // A pane closed during the switch is not waited for.
+        view.zone_switch = Some(switch_to(&previous, false));
+        assert_eq!(pass(&mut view, 2).0, [true, true]);
+        gate(&view, 0).lock().unwrap().shown = true;
+        assert_eq!(pass(&mut view, 1).0, [true], "the closed pane's round ends first");
+        assert_eq!(pass(&mut view, 1).0, [false]);
+        assert_eq!(view.loaded.as_ref().unwrap().id, previous.id);
+        assert!(!view.alternate_view);
+    }
+
+    #[test]
+    fn each_pane_keeps_its_own_state_until_it_closes() {
+        let mut view = LevelViewInner::default();
+        let [first, second, third] = ["first", "second", "third"].map(egui::Id::unique);
+        view.pane(first, 7, 1).waiting_since = Some(0.5);
+        view.pane(second, 7, 1).gate.lock().unwrap().shown = true;
+        assert_eq!(view.pane(first, 7, 2).waiting_since, Some(0.5), "another pane being whole does not restart its card");
+        assert!(!view.pane(first, 7, 2).report().shown);
+        // A pane that opens forgets the ones closed since, as the renderer does.
+        view.pane(third, 7, 2 + VIEW_KEEP_FRAMES);
+        assert!(view.panes.contains_key(&first) && !view.panes.contains_key(&second));
+        // Another level starts a pane again.
+        assert_eq!(view.pane(first, 8, 3 + VIEW_KEEP_FRAMES).waiting_since, None);
+    }
+
     #[test]
     fn a_held_level_cannot_queue_delete_for_a_shifted_placement() {
         use crate::app::model_preview::next::editor::edit;
@@ -2200,7 +2966,7 @@ mod tests {
         let mut view = LevelViewInner { started: true, loaded: Some(Arc::clone(&loaded)), paused: true, ..Default::default() };
         view.live.load_started(Some((1, 0)));
         view.live.adopt_loaded(&loaded);
-        view.gate.0 = loaded.id;
+        let gate = Arc::new(Mutex::new(GateReport::default()));
         let kind = loaded.level.scenario.placements.iter().find(|p| {
             SubjectSource::from(p.source) == SubjectSource::Scenario && p.block_index == 2
         }).expect("three inline rows").kind;
@@ -2211,7 +2977,7 @@ mod tests {
         with_tab_state::<EditorTabState, _>(&ctx, key, |editor| editor.remap(|s| s.after_delete(&row(0))));
         let mut time = 0.0;
         let mut pass = |ready: bool, shown: bool, delete: Option<bool>| {
-            view.gate.1.lock().unwrap().shown = shown;
+            gate.lock().unwrap().shown = shown;
             time += 1.0 / 60.0;
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
             let mut events = vec![egui::Event::PointerMoved(screen.center())];
@@ -2220,7 +2986,8 @@ mod tests {
             }
             let raw = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, focused: true, ..Default::default() };
             let _ = crate::app::run_ui_test(&ctx, raw, |ui| {
-                draw_level_view(ui, screen, &tag, &loaded, &mut view, ready);
+                view.pane(level_view_id(ui, key), loaded.id, ui.ctx().cumulative_frame_nr()).gate = Arc::clone(&gate);
+                let _ = draw_level_view(ui, screen, &tag, &loaded, &mut view, ready, false);
             });
         };
         pass(false, true, None);
@@ -2242,11 +3009,11 @@ mod tests {
         let needs_plan = || scene::wants_plan(&ctx, &playback, plan_source(loaded.id, &[]), None).is_some();
         view.live.load_started(Some((2, 0)));
         assert!(!view.rows_ready());
-        publish_scene_sound(&ctx, &tag, &sound, &loaded, &mut view, &[]);
+        publish_scene_sound(&ctx, &tag, &sound, &loaded, &mut view, &[], None);
         assert!(needs_plan());
         view.live.adopt_loaded(&loaded);
         assert!(view.rows_ready());
-        publish_scene_sound(&ctx, &tag, &sound, &loaded, &mut view, &[]);
+        publish_scene_sound(&ctx, &tag, &sound, &loaded, &mut view, &[], None);
         assert!(!needs_plan());
     }
 
@@ -2293,12 +3060,95 @@ mod tests {
         assert_eq!(selected(), Some(subject(0)), "redo applies the deletion again");
     }
 
-    /// An answering variant child's slot path finds the object the table
-    /// made for it: each slot the element of the parent's variant's
-    /// `objects` (`VariantChild::variant_object`), from the root down; a
-    /// slot the table did not make is no object.
+    /// Every level's host sends an object the functions it is asked for as
+    /// they stand on the level's clock: all of them for a new plan, then
+    /// those that changed, an inactive one as NaN. Halo 3's, ODST's,
+    /// Reach's and Halo 4's read the level's object table, Halo 2's the
+    /// objects its plan read, and both send a variant child's by locator,
+    /// its own and its parent's; Halo CE's reads the outputs the drawing
+    /// works out. An object the host does not hold is sent nothing.
     #[test]
-    fn an_ancestor_slot_path_finds_its_variant_child_object() {
+    fn level_hosts_send_functions_as_they_change() {
+        use super::{ScenarioSoundState, supply_ce_functions, supply_owner_inputs, supply_rest_functions};
+        use crate::app::audio::scene::{NestedInput, OwnerInputs, RestFunctionTable, RestObject};
+        use blam_render::render::render_objects_halo1::CeLevelObjects;
+        use blam_render::render_methods::render_method_submit_halo1::materials::CeObjectValues;
+        use blam_sim::objects::object_functions::live::blinking_test_level;
+        use blam_sim::objects::object_functions::object_functions_halo1::{CeFunction, CeObjectFunctionState, CeObjectFunctions, ce_test_function};
+        use blam_sim::sound::sound_scene::OwnerLocator;
+        use blam_sim::sound::sound_world::OwnerRef;
+        use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
+        use blam_tags::math::matrix_math::translation;
+        /// Which host answers.
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Host {
+            ObjectTable,
+            Halo2,
+            HaloCe,
+        }
+        // One function on for the later half of each cycle, and a constant.
+        let table = blinking_test_level();
+        let root = OwnerLocator::Standalone { path: "levels\\a\\a".to_owned() };
+        let child = OwnerLocator::Child { parent: Box::new(root), slot: 0 };
+        let read = |definition: usize| RestObject { functions: table.definitions[definition].functions.clone(), inputs: Default::default(), object: 0 };
+        let rest = RestFunctionTable::test_table((0, read(0)), vec![(child.clone(), read(1))]);
+        let ce = CeObjectFunctions {
+            functions: vec![CeFunction { square_threshold: 0.5, ..ce_test_function(PeriodicFunction::Slide) }, ce_test_function(PeriodicFunction::One)],
+            ..Default::default()
+        };
+        let ce = CeObjectValues { object_functions: Some(Arc::new(CeObjectFunctionState { functions: ce, inputs: [0.0; 4], clock_offset: 0.0 })), ..CeObjectValues::default() };
+        let ce = CeLevelObjects { values: Arc::new(vec![Arc::new(ce)]), ..CeLevelObjects::default() };
+        let placed = |owner: u32| Some(translation([owner as f32 + 5.0, 0.0, 0.0]));
+        for host in [Host::ObjectTable, Host::Halo2, Host::HaloCe] {
+            let names = |names: [&str; 2]| names.map(str::to_owned).to_vec();
+            let own = names(if host == Host::HaloCe { ["a out", "b out"] } else { ["blink", "steady"] });
+            let nested = if host == Host::HaloCe { Vec::new() } else { vec![NestedInput { locator: child.clone(), slots: vec![0], functions: names(["own", "blink"]) }] };
+            let inputs = [
+                OwnerInputs { level_object: Some(0), functions: own.clone(), nested, ..OwnerInputs::default() },
+                OwnerInputs { level_object: Some(9), functions: own, ..OwnerInputs::default() },
+            ];
+            let mut state = ScenarioSoundState::default();
+            let mut sent = |revision: u64, time: f32| {
+                let (mut owners, mut nested) = (Vec::new(), Vec::new());
+                match host {
+                    Host::ObjectTable => supply_owner_inputs(&placed, &table, 1, (&inputs, revision), time, &mut state, &mut owners, &mut nested),
+                    Host::Halo2 => {
+                        let fresh = state.inputs_revision != Some(revision);
+                        supply_rest_functions(&placed, &rest, &inputs, fresh, time, &mut state, &mut owners, &mut nested);
+                        state.inputs_revision = Some(revision);
+                    }
+                    Host::HaloCe => supply_ce_functions(&placed, &ce, (&inputs, revision), time, &mut state, &mut owners),
+                }
+                (owners, nested)
+            };
+            // Whether each of the two values is on.
+            let on = |functions: &[(String, f32)]| functions.iter().map(|(_, value)| !value.is_nan()).collect::<Vec<_>>();
+            for (revision, time, blinks) in [(1, 0.25, Some(false)), (1, 0.3, None), (1, 0.9, Some(true)), (1, 0.9, None), (2, 0.9, Some(true)), (2, 1.5 + 0.25, Some(host != Host::HaloCe))] {
+                let (owners, nested) = sent(revision, time);
+                let Some(blinks) = blinks else {
+                    assert!(owners.is_empty() && nested.is_empty(), "{host:?} at {time}: nothing changed");
+                    continue;
+                };
+                let [pose] = owners.as_slice() else { panic!("{host:?} at {time}: {} poses", owners.len()) };
+                assert_eq!((&pose.owner, pose.transform), (&OwnerRef::LevelObject(0), translation([5.0, 0.0, 0.0])), "{host:?}");
+                assert_eq!(on(&pose.functions), [blinks, true], "{host:?} at {time}");
+                if host == Host::HaloCe {
+                    continue;
+                }
+                let [(locator, values)] = nested.as_slice() else { panic!("{host:?} at {time}: {nested:?}") };
+                assert_eq!((locator, on(values)), (&child, vec![true, blinks]), "{host:?} at {time}");
+                assert_eq!(values[0].1, 0.25, "{host:?}: its own");
+                assert_eq!(values[1].1.to_bits(), pose.functions[0].1.to_bits(), "{host:?}: its parent's");
+            }
+        }
+    }
+
+    /// A variant child's slot path finds the object the table made for it:
+    /// each slot the element of the parent's variant's `objects`
+    /// (`VariantChild::variant_object`), from the root down; a slot the
+    /// table did not make is no object.
+    #[test]
+    fn a_slot_path_finds_its_variant_child_object() {
         use super::variant_child_object;
         use blam_sim::objects::object_definitions::VariantChild;
         use blam_sim::objects::object_placement::LevelObjects;
@@ -2344,11 +3194,19 @@ mod tests {
         assert_eq!(ask(&mut cache, 2, here, at(1, 7)), at(1, 7), "another level is asked again");
         // Back to `ab`: another load again; the first answer is not reused.
         assert_eq!(ask(&mut cache, 3, here, at(0, 5)), at(0, 5));
-        // The listener moves two units.
-        assert_eq!(ask(&mut cache, 3, [3.0, 2.0, 3.0], ListenerCluster { bsp_cluster: None, resolved: true }), ListenerCluster { bsp_cluster: None, resolved: true });
+        // The listener moves two units, into another cluster and back.
+        let there = [3.0, 2.0, 3.0];
+        assert_eq!(ask(&mut cache, 3, there, at(0, 6)), at(0, 6));
         assert_eq!(ask(&mut cache, 3, here, at(0, 5)), at(0, 5), "back where it was: asked again, not the stale answer");
+        // Outside the map it keeps the cluster it left, until the level
+        // changes.
+        let outside = ListenerCluster { bsp_cluster: None, resolved: true };
+        assert_eq!(ask(&mut cache, 3, there, outside), at(0, 5), "held outside the map");
+        assert_eq!(ask(&mut cache, 3, here, outside), at(0, 5), "and while it moves there");
+        assert_eq!(ask(&mut cache, 4, here, outside), outside, "a new level starts again");
+        assert_eq!(ask(&mut cache, 4, there, at(0, 2)), at(0, 2));
         drop(ask);
-        assert_eq!(lookups, 5);
+        assert_eq!(lookups, 9);
     }
 
     /// A placement row edit names its block as the sound plan does: the
@@ -2433,6 +3291,52 @@ mod tests {
         assert_eq!(super::hidden_of_kinds(kinds.into_iter(), &[ObjectType::Machine, ObjectType::Crate]), vec![1, 4]);
         assert!(super::hidden_of_kinds(kinds.into_iter(), &[]).is_empty());
         assert!(super::hidden_of_kinds(kinds.into_iter(), &[ObjectType::Biped]).is_empty());
+    }
+
+    #[test]
+    fn hierarchy_hidden_types_follow_toggles_and_game_changes() {
+        use super::sidebar::hierarchy::{HierarchyState, hidden_types};
+
+        let ctx = egui::Context::default();
+        let tab = "hidden campaign placements";
+        let game = GameId::Halo3;
+        let mut cache = None;
+        let first = hierarchy_hidden_types(&mut cache, &ctx, tab, game);
+        assert!(first.is_empty());
+
+        with_tab_state::<HierarchyState, _>(&ctx, tab, |state| state.set_hidden("scen", true));
+        let scenery = hierarchy_hidden_types(&mut cache, &ctx, tab, game);
+        assert_eq!(scenery.as_ref(), &[ObjectType::Scenery]);
+        let same = hierarchy_hidden_types(&mut cache, &ctx, tab, game);
+        if !panel_caches_off() {
+            assert!(Arc::ptr_eq(&scenery, &same));
+        }
+
+        let second_game = GameId::HaloCe;
+        let switched = hierarchy_hidden_types(&mut cache, &ctx, tab, second_game);
+        assert_eq!(switched.as_ref(), hidden_types(&ctx, tab, second_game).as_slice());
+        if !panel_caches_off() {
+            assert_eq!(cache.as_ref().unwrap().game, second_game);
+        }
+        with_tab_state::<HierarchyState, _>(&ctx, tab, |state| state.set_hidden("scen", false));
+        assert!(hierarchy_hidden_types(&mut cache, &ctx, tab, game).is_empty());
+    }
+
+    #[test]
+    fn audio_skip_cache_tracks_level_cluster_resolution_and_hierarchy() {
+        let cluster = ListenerCluster { bsp_cluster: Some((0, 1)), resolved: true };
+        let hidden = [ObjectType::Scenery];
+        let cached = SkippedOwners { level: 7, cluster, hidden: hidden.to_vec(), owners: vec![OwnerRef::LevelObject(3)] };
+        assert!(cached.matches(7, cluster, &hidden));
+        assert!(!cached.matches(8, cluster, &hidden));
+        assert!(!cached.matches(7, ListenerCluster { bsp_cluster: Some((0, 2)), ..cluster }, &hidden));
+        assert!(!cached.matches(7, ListenerCluster { bsp_cluster: Some((1, 1)), ..cluster }, &hidden));
+        assert!(!cached.matches(7, cluster, &[]));
+
+        let outside = ListenerCluster { bsp_cluster: None, resolved: true };
+        let cached = SkippedOwners { cluster: outside, ..cached };
+        assert!(cached.matches(7, outside, &hidden));
+        assert!(!cached.matches(7, ListenerCluster::default(), &hidden));
     }
 
     #[test]

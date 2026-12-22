@@ -356,18 +356,20 @@ impl Baboon {
         Some((state, stale))
     }
 
-    /// The loaded preview a worker's result lands in: `clear` takes the
-    /// in-flight marker off its state first, even when the result is stale,
-    /// so the request can be made again rather than waited on for good.
-    /// `None` when the kit or preview is gone, the result is stale, or the
-    /// preview holds no loaded model.
+    /// The loaded preview a worker's result lands in. Only a reply for that
+    /// load clears its in-flight marker, including after a kit generation
+    /// bump so the same request can be made again.
     fn landed_preview_result(
         &mut self,
         stamp: KitStamp,
         key: &str,
+        belongs_to: impl FnOnce(&ModelPreviewData) -> bool,
         clear: impl FnOnce(&mut ModelPreviewState),
     ) -> Option<&mut ModelPreviewData> {
         let (state, stale) = self.model_preview_reply(stamp, key)?;
+        if !belongs_to(state.data.as_ref()?.as_ref().ok()?) {
+            return None;
+        }
         clear(state);
         if stale {
             return None;
@@ -393,7 +395,7 @@ impl Baboon {
         // geometry leaves a newer load's request alone: clearing it would
         // start a second build for that load while its first still runs, and
         // both would merge.
-        if stale || state.overlays_pending == Some(geometry_id) {
+        if state.overlays_pending == Some(geometry_id) {
             state.overlays_pending = None;
         }
         if stale {
@@ -767,12 +769,7 @@ impl Baboon {
                         *kept = selection;
                     }
                 }
-                state
-                    .ce
-                    .carry_function_inputs(geometry_id, data.geometry_id);
-                // Halo 2's, by name. A name only the old weapon had is
-                // carried too, and reads nothing.
-                state.function_inputs.carry(geometry_id, data.geometry_id);
+                state.carry_function_inputs(geometry_id, data);
             }
             // Inputs set for earlier loads are read by nothing once carried:
             // only the new geometry's and the settling page's stay, and the
@@ -865,14 +862,14 @@ impl Baboon {
         geometry_id: u64,
         listed: Option<crate::app::model_preview::weapons::ListedWeapons>,
     ) {
-        // Answered even for a stale result, so the picker can ask again.
-        let Some(data) = self.landed_preview_result(stamp, key, |state| state.weapons_pending = false) else {
+        let Some(data) = self.landed_preview_result(
+            stamp,
+            key,
+            |data| data.geometry_id == geometry_id,
+            |state| state.weapons_pending = false,
+        ) else {
             return;
         };
-        // The preview reloaded while this ran; its picker asks again.
-        if data.geometry_id != geometry_id {
-            return;
-        }
         use crate::app::model_preview::weapons::ListedWeapons;
         match listed {
             Some(ListedWeapons::Unit(listed)) => {
@@ -976,17 +973,16 @@ impl Baboon {
         game_shaders: bool,
         textures: Vec<ResolvedMaterial>,
     ) {
-        // The in-flight marker is cleared even for a stale result: one dropped
-        // for a generation bump used to leave it set, and the preview then
-        // waited for it for good ("Loading shaders…", repainting every frame).
-        let Some(data) = self.landed_preview_result(stamp, key, |state| state.textures_pending = false) else {
+        // The textures are indexed against the materials they were built for.
+        // An older reply must not re-arm a resolve the new load already started.
+        let Some(data) = self.landed_preview_result(
+            stamp,
+            key,
+            |data| data.textures_id == textures_id,
+            |state| state.textures_pending = false,
+        ) else {
             return;
         };
-        // The model was reloaded while this ran, and these textures are
-        // indexed against the materials of the old one.
-        if data.textures_id != textures_id {
-            return;
-        }
         data.set_textures(textures, game_shaders);
     }
 }
@@ -1169,6 +1165,10 @@ mod tests {
         app.handle_model_overlays_built(stamp, &key, current.wrapping_add(1_000_000), Vec::new(), built());
         let state = &app.views[id].caches.model_previews[&key];
         assert_eq!(state.overlays_pending, Some(current), "the old reply leaves the new request");
+        let stale_stamp = KitStamp { generation: stamp.generation.wrapping_add(1), ..stamp };
+        app.handle_model_overlays_built(stale_stamp, &key, current.wrapping_add(1_000_000), Vec::new(), None);
+        let state = &app.views[id].caches.model_previews[&key];
+        assert_eq!(state.overlays_pending, Some(current), "an old reply from another generation also leaves the new request");
         let batches = |app: &Baboon| {
             let state = &app.views[id].caches.model_previews[&key];
             let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
@@ -1288,8 +1288,8 @@ mod tests {
     }
 
     /// A unit's weapons land in the preview whose picker asked for them, and the
-    /// picker stops waiting; ones listed for an earlier load are dropped, which
-    /// still stops it waiting, so it can ask again.
+    /// picker stops waiting; ones listed for an earlier load are dropped while
+    /// the picker waits for its own reply.
     #[test]
     fn listed_weapons_land_in_the_load_that_asked_for_them() {
         use crate::app::model_preview::weapons::ListedWeapons;
@@ -1319,21 +1319,16 @@ mod tests {
             let weapons = data.weapons.as_ref().expect("the unit's weapons");
             (state.weapons_pending, weapons.equippable.as_ref().map(Vec::len))
         };
-        let pending = |app: &mut Baboon| {
-            let id = app.model.kits[0].id;
-            app.views[id].caches.model_previews.get_mut(&key).unwrap().weapons_pending = true;
-        };
-
-        pending(&mut app);
+        let id = app.model.kits[0].id;
+        app.views[id].caches.model_previews.get_mut(&key).unwrap().weapons_pending = true;
         app.handle_unit_weapons_listed(
             stamp,
             &key.clone(),
             geometry_id + 1,
             Some(ListedWeapons::Unit(Vec::new())),
         );
-        assert_eq!(listed(&app), (false, None), "another load's list is dropped");
+        assert_eq!(listed(&app), (true, None), "another load's reply leaves this request pending");
 
-        pending(&mut app);
         app.handle_unit_weapons_listed(stamp, &key.clone(), geometry_id, Some(ListedWeapons::Unit(Vec::new())));
         assert_eq!(listed(&app), (false, Some(0)), "its own lands");
     }
@@ -1348,12 +1343,40 @@ mod tests {
         let state = app.views[app.model.kits[0].id]
             .caches.model_previews
             .entry("file:a.model".to_owned())
-            .or_default();
+            .or_insert_with(|| ModelPreviewState::loaded_empty_for_test("file:a.model"));
+        let textures_id = state.data.as_ref().unwrap().as_ref().unwrap().textures_id;
         state.textures_pending = true;
         app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
 
-        app.handle_model_textures_resolved(stamp, "file:a.model", 1, false, Vec::new());
+        app.handle_model_textures_resolved(stamp, "file:a.model", textures_id, false, Vec::new());
 
-        assert!(!app.views[app.model.kits[0].id].caches.model_previews["file:a.model"].textures_pending);
+        let state = &app.views[app.model.kits[0].id].caches.model_previews["file:a.model"];
+        assert!(!state.textures_pending);
+        assert!(state.data.as_ref().unwrap().as_ref().unwrap().textures.is_none());
+    }
+
+    #[test]
+    fn a_texture_reply_for_the_previous_load_leaves_the_current_resolve_pending() {
+        let mut app = Baboon::for_test();
+        let stamp = app.model.kit_stamp();
+        let kit = app.model.kits[0].id;
+        let key = "file:objects\\characters\\jackal\\jackal.biped";
+        let previous = ModelPreviewState::loaded_empty_for_test(key);
+        let previous_id = previous.data.as_ref().unwrap().as_ref().unwrap().textures_id;
+        let mut current = ModelPreviewState::loaded_empty_for_test(key);
+        let current_id = current.data.as_ref().unwrap().as_ref().unwrap().textures_id;
+        current.textures_pending = true;
+        app.views[kit].caches.model_previews.insert(key.to_owned(), current);
+
+        app.handle_model_textures_resolved(stamp, key, previous_id, true, Vec::new());
+        let state = &app.views[kit].caches.model_previews[key];
+        assert!(state.textures_pending);
+        assert!(state.data.as_ref().unwrap().as_ref().unwrap().textures.is_none());
+
+        app.handle_model_textures_resolved(stamp, key, current_id, true, vec![Default::default()]);
+        let state = &app.views[kit].caches.model_previews[key];
+        assert!(!state.textures_pending);
+        let data = state.data.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(data.textures_for(true).unwrap().len(), 1);
     }
 }

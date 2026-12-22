@@ -975,7 +975,7 @@ fn refresh_entry_index_remembering_non_tags(
         let Some(item) = crate::core::source::walk_item(item)? else {
             continue;
         };
-        if !item.file_type().is_file() {
+        if !crate::core::source::is_probed_file(&item) {
             continue;
         }
         paths.push(item.into_path());
@@ -1015,13 +1015,17 @@ fn refresh_entry_index_remembering_non_tags(
             // Where the result is filed: the cached entry it stands
             // for, so the merge below knows which one it replaced.
             let slot = cached.map_or_else(|| rel_exact.clone(), |(spelling, _)| spelling.clone());
-            // A file that vanished since the walk, or is locked, is
-            // left out rather than failing the refresh; seen-but-absent
-            // counts it as removed, which is what it now is.
+            // A file that vanished since the walk is left out. If a known
+            // file is only locked or unreadable, keep its last good entry
+            // and retry the fingerprint at the next refresh.
             #[cfg(test)]
             if let Some(checks) = &file_checks { checks.fetch_add(1, Ordering::Relaxed); }
             let fingerprint = match file_fingerprint(path) {
                 Ok(fingerprint) => fingerprint,
+                Err(error) if cached.is_some() && crate::core::source::skippable_file_error(&error) && !is_not_found(&error) => {
+                    resolved.push((slot, cached.map(|(_, entry)| entry.clone()), false, None));
+                    continue;
+                }
                 Err(error) if crate::core::source::skippable_file_error(&error) => continue,
                 Err(error) => return Err(error),
             };
@@ -1064,7 +1068,30 @@ fn refresh_entry_index_remembering_non_tags(
             }
             let known = cached.is_some();
             let probed = match super::tree::loose_entry_from_walk(root, path, names) {
-                Ok(probed) => probed,
+                Ok(Some(entry)) => Some(entry),
+                // The file can be truncated between the length check and
+                // read_exact. Never turn an incomplete read into a deletion
+                // or persist a negative fingerprint for it.
+                Err(error) if error.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::UnexpectedEof) =>
+                {
+                    resolved.push((slot, cached.map(|(_, entry)| entry.clone()), false, None));
+                    continue;
+                }
+                Ok(None) if known => {
+                    // The header probe needs 64 bytes. Keep the previous
+                    // entry across a short or changing file. If the path
+                    // disappeared altogether, the walk must drop it.
+                    match file_fingerprint(path) {
+                        Err(error) if is_not_found(&error) => continue,
+                        Ok(Some(after)) if after.size >= 64 && Some(after) == fingerprint => None,
+                        _ => {
+                            resolved.push((slot, cached.map(|(_, entry)| entry.clone()), false, None));
+                            continue;
+                        }
+                    }
+                }
+                Ok(None) => None,
                 // A known tag that is there but can't be opened is
                 // usually being saved by a tool right now: it keeps
                 // its entry and old fingerprint, so the next refresh
@@ -2248,6 +2275,48 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn a_short_header_does_not_evict_a_known_tag() {
+        let names = halo3_names();
+        let root = scratch("entry-refresh-short-header");
+        let path = root.join("objects").join("crate.render_model");
+        write_render_model(&path);
+        let entry = loose_file_entry(&root, &path, &names).unwrap().expect("a tag");
+        let fingerprints = HashMap::from([(
+            normalize_rel_path(path.strip_prefix(&root).unwrap()),
+            file_fingerprint(&path).unwrap().unwrap(),
+        )]);
+        let refresh = || {
+            refresh_entry_index_remembering_non_tags(
+                &root,
+                &names,
+                std::slice::from_ref(&entry),
+                &fingerprints,
+                &HashMap::new(),
+                &|_| Ok(()),
+            )
+            .unwrap()
+        };
+
+        std::fs::write(&path, b"partial header").unwrap();
+        let (partial, non_tags) = refresh();
+        assert_eq!(partial.entries.len(), 1);
+        assert_eq!(partial.entries[0].key, entry.key);
+        assert!(partial.removed_keys.is_empty());
+        assert!(non_tags.is_empty());
+
+        std::fs::write(&path, [b'x'; 64]).unwrap();
+        let (not_a_tag, _) = refresh();
+        assert!(not_a_tag.entries.is_empty());
+        assert_eq!(not_a_tag.removed_keys, std::slice::from_ref(&entry.key));
+
+        std::fs::remove_file(&path).unwrap();
+        let (deleted, _) = refresh();
+        assert!(deleted.entries.is_empty());
+        assert_eq!(deleted.removed_keys, std::slice::from_ref(&entry.key));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// The database hands rows back in NOCASE order, which puts
     /// `objects\a.render_model` and `objects\a\b.render_model` the other way
     /// round from `natural_key`. Compared by position, an unchanged kit was
@@ -2578,6 +2647,32 @@ mod tests {
             .map(|entry| entry.display_path.as_str())
             .collect::<Vec<_>>();
         assert_eq!(paths, vec!["objects\\a.biped", "objects\\c.biped"]);
+    }
+
+    /// A save's temp file holds a whole tag, and one a forced exit left behind
+    /// stays. It is never listed, and an index that already lists one drops it.
+    #[test]
+    fn a_save_in_progress_is_not_listed_and_leaves_an_index_that_has_it() {
+        let root = temp_dir("index_refresh_temp_file");
+        let game = unique_game("index_refresh_temp_file");
+        fs::create_dir_all(root.join("objects")).unwrap();
+        let leftover = root.join("objects/.a.biped.blam-save-123-4.tmp");
+        write_fake_tag(&root.join("objects/a.biped"), *b"bipd");
+        write_fake_tag(&leftover, *b"bipd");
+        let names = TagNameIndex::default();
+        let scanned = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
+        let mut listed = scanned.clone();
+        listed.push(loose_file_entry(&root, &leftover, &names).unwrap().expect("it reads as a tag"));
+        save_entry_index(&game, &root, &listed).unwrap();
+        let refresh = refresh_entry_index(&game, &root, &names).unwrap();
+
+        remove_test_index(&game);
+        fs::remove_dir_all(&root).unwrap();
+
+        let paths = |entries: &[TagEntry]| entries.iter().map(|entry| entry.display_path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths(&scanned), ["objects\\a.biped"]);
+        assert_eq!(paths(&refresh.entries), ["objects\\a.biped"]);
+        assert_eq!(refresh.removed, 1);
     }
 
     #[test]

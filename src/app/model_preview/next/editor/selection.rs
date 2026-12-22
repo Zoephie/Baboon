@@ -16,7 +16,7 @@
 
 use super::history::NavigationHistory;
 use blam_sim::scenario::scenario_subjects::SubjectRef;
-use blam_sim::render::render_view::View;
+use blam_sim::render::render_view::{Mat4, View, mat_vec};
 use blam_tags::math::real_math::Aabb;
 
 /// What a click or a band does to the selection.
@@ -220,12 +220,20 @@ impl ScreenRect {
 /// Where `p` lands in `view`'s pixels (rect-relative, y down); `None` at or
 /// behind the eye.
 pub fn project_to_screen(view: &View, p: [f32; 3]) -> Option<[f32; 2]> {
-    let clip = view.clip(p);
+    screen_from_clip(view.size, view.clip(p))
+}
+
+/// As [`project_to_screen`], reusing the view-projection for a batch of points.
+pub(crate) fn project_with_matrix(matrix: &Mat4, size: [u32; 2], p: [f32; 3]) -> Option<[f32; 2]> {
+    screen_from_clip(size, mat_vec(matrix, [p[0], p[1], p[2], 1.0]))
+}
+
+fn screen_from_clip(size: [u32; 2], clip: [f32; 4]) -> Option<[f32; 2]> {
     if clip[3] <= 1e-6 {
         return None;
     }
     let ndc = [clip[0] / clip[3], clip[1] / clip[3]];
-    let [w, h] = view.size.map(|side| side.max(1) as f32);
+    let [w, h] = size.map(|side| side.max(1) as f32);
     Some([(ndc[0] * 0.5 + 0.5) * w, (0.5 - ndc[1] * 0.5) * h])
 }
 

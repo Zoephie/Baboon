@@ -823,6 +823,7 @@ fn an_attached_objects_chosen_instances_draw_with_it() {
     let chosen = AttachedVariant {
         variant: Some(variant),
         instances: 0b110,
+        region_sort_orders: Default::default(),
     };
     let origin = blam_sim::objects::object_markers::MarkerFrame::ORIGIN;
     let mut dst = empty_preview();

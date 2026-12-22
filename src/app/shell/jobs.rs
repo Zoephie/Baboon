@@ -131,6 +131,9 @@ impl Baboon {
             WorkerMessage::OpenTagsChecked { kit, checks } => {
                 self.handle_open_tags_checked(kit, checks, ctx);
             }
+            WorkerMessage::ExternalFilesChecked { kit, session, result } => {
+                self.handle_external_files_checked(kit, session, result, ctx);
+            }
             WorkerMessage::RefJumpOccurrences {
                 kit,
                 index,
@@ -348,8 +351,8 @@ impl Baboon {
                 total,
                 matched,
             } => self.handle_entry_index_scan_progress(stamp, processed, total, matched, ctx),
-            WorkerMessage::EntryIndexRefreshed { stamp, result } => {
-                self.handle_entry_index_refreshed(stamp, result, ctx)
+            WorkerMessage::EntryIndexRefreshed { stamp, source_session, result } => {
+                self.handle_entry_index_refreshed(stamp, source_session, result, ctx)
             }
             WorkerMessage::EntryIndexSaved {
                 stamp,

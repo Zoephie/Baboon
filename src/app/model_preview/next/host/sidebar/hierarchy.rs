@@ -5,7 +5,7 @@
 //! - **The tree** is the game's own (`editor::catalog`, plan §1.6), each node
 //!   with its element count; a folder counts what is under it. A node's
 //!   checkbox shows or hides it: a hidden node's placements leave the view
-//!   ([`retain_shown`]; a lead line in the panel's walk) and its markers the
+//!   ([`hidden_types`], which the panel publishes after its walk) and its markers the
 //!   overlays ([`hides`], for P2), a hidden folder hiding all under it.
 //!   Picking a node lists its elements; a node that switches Sapien's tool
 //!   (`aiob`, `deco`, `pvs!`, `rul!`, …) opens the card that holds it.
@@ -55,7 +55,6 @@ use crate::app::model_preview::next::editor::catalog::{self, CatalogRow, Element
 use crate::app::model_preview::next::editor::edit;
 use crate::app::model_preview::next::editor::selection::{ClickModifier, EditorTabState, Selection};
 use blam_sim::scenario::scenario_subjects::{SubjectRef, SubjectSource};
-use blam_render::render::render_visibility::VisibleSet;
 use crate::app::ui_kit::{CheckboxUi as _, ThemedCheckbox};
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, shortcut_menu_button};
 use crate::app::ui_kit::style::text_dark;
@@ -169,6 +168,12 @@ enum Line {
     Entry(usize),
 }
 
+/// The filtered rows and their count excluding folder headings.
+struct InstanceLines {
+    rows: Vec<Line>,
+    matches: usize,
+}
+
 /// The card's per-tab state.
 #[derive(Clone, Default)]
 pub struct HierarchyState {
@@ -191,7 +196,7 @@ pub struct HierarchyState {
     /// Scroll the list to this subject's row next pass.
     scroll_to: Option<SubjectRef>,
     listing: Option<(ListingKey, Arc<Listing>)>,
-    lines: Option<(usize, String, bool, Arc<Vec<Line>>)>,
+    lines: Option<(usize, String, bool, Arc<InstanceLines>)>,
 }
 
 impl HierarchyState {
@@ -244,20 +249,6 @@ impl HierarchyState {
 /// The placement types the tab's hierarchy hides.
 pub fn hidden_types(ctx: &egui::Context, tab_key: &str, game: GameId) -> Vec<ObjectType> {
     crate::app::model_preview::next::host::state::with_tab_state::<HierarchyState, _>(ctx, tab_key, |state| state.hidden_types(game))
-}
-
-/// Take the instances of hidden placement types out of a visible set:
-/// `subject_of` names an instance's subject (P1-C's
-/// `PlacementIndex::subject_of_instance`). Structure and anything that is no
-/// placement stay.
-pub fn retain_shown(visible: &mut VisibleSet, hidden: &[ObjectType], mut subject_of: impl FnMut(u32) -> Option<SubjectRef>) {
-    if hidden.is_empty() {
-        return;
-    }
-    visible.instances.retain(|&(instance, _)| match subject_of(instance) {
-        Some(SubjectRef::Placement { kind, .. }) => !hidden.contains(&kind),
-        _ => true,
-    });
 }
 
 /// Build what the card lists for `node` of `game`: counts for every node,
@@ -584,24 +575,26 @@ fn draw_node(
 
 /// The lines the list shows: the entries matching Find, under folder
 /// headings when the folders view is on.
-fn list_lines(entries: &[Entry], search: &str, folders: bool) -> Vec<Line> {
+fn list_lines(entries: &[Entry], search: &str, folders: bool) -> InstanceLines {
     let needle = search.trim().to_ascii_lowercase();
     let matching = entries.iter().enumerate().filter(|(_, entry)| entry.matches(&needle));
     if !folders {
-        return matching.map(|(i, _)| Line::Entry(i)).collect();
+        let rows: Vec<_> = matching.map(|(i, _)| Line::Entry(i)).collect();
+        return InstanceLines { matches: rows.len(), rows };
     }
     let mut grouped: Vec<(&str, usize)> = matching.map(|(i, entry)| (entry.folder.as_deref().unwrap_or(""), i)).collect();
     grouped.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
-    let mut lines = Vec::with_capacity(grouped.len() + 8);
+    let matches = grouped.len();
+    let mut rows = Vec::with_capacity(matches + 8);
     let mut current: Option<&str> = None;
     for (folder, i) in grouped {
         if current != Some(folder) {
             current = Some(folder);
-            lines.push(Line::Folder(if folder.is_empty() { "(no folder)".to_owned() } else { folder.to_owned() }));
+            rows.push(Line::Folder(if folder.is_empty() { "(no folder)".to_owned() } else { folder.to_owned() }));
         }
-        lines.push(Line::Entry(i));
+        rows.push(Line::Entry(i));
     }
-    lines
+    InstanceLines { rows, matches }
 }
 
 /// The current node's rows, virtualized.
@@ -627,7 +620,14 @@ fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, list
             lines
         }
     };
-    ui.label(egui::RichText::new(format!("{}: {} of {}", row.label, lines.iter().filter(|line| matches!(line, Line::Entry(_))).count(), listing.entries.len())).strong());
+    let caches_off = blam_render::render::render::frame_caches_off("campaign_ui");
+    let matches = if caches_off {
+        lines.rows.iter().filter(|line| matches!(line, Line::Entry(_))).count()
+    } else {
+        lines.matches
+    };
+    let lines = &lines.rows;
+    ui.label(egui::RichText::new(format!("{}: {} of {}", row.label, matches, listing.entries.len())).strong());
     if lines.is_empty() {
         ui.label(egui::RichText::new(if listing.entries.is_empty() { "No elements." } else { "Nothing matches." }).weak());
         return;
@@ -652,7 +652,10 @@ fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, list
     let mut show_objective: Option<(usize, Option<usize>)> = None;
     // A row's context menu moves it (or the selection it is in) into a
     // folder (P3-E).
-    let folder_menu: Vec<FolderInfo> = if root.field(FOLDERS_BLOCK).is_some() { document_folders(root) } else { Vec::new() };
+    let folder_menu = std::cell::LazyCell::new(|| document_folders(root));
+    if caches_off {
+        std::cell::LazyCell::force(&folder_menu);
+    }
     let mut move_to: Option<(SubjectRef, Option<usize>)> = None;
     area.show_rows(ui, row_height, lines.len(), |ui, range| {
         // Justified: every row spans the list, its text at the left.
@@ -697,7 +700,7 @@ fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, list
                                         move_to = Some((subject, None));
                                         close_menu(ui);
                                     }
-                                    for folder in &folder_menu {
+                                     for folder in folder_menu.iter() {
                                         if ui.button(&folder.path).clicked() {
                                             move_to = Some((subject, Some(folder.index)));
                                             close_menu(ui);
@@ -1441,28 +1444,17 @@ mod tests {
     }
 
     #[test]
-    fn hiding_a_node_takes_its_instances_out_of_the_visible_set_and_showing_restores() {
+    fn hiding_a_node_hides_its_object_types_and_showing_it_restores_them() {
         let game = GameId::Halo3;
-        let subject_of = |instance: u32| match instance {
-            0 => Some(SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Scenery, block_index: 0 }),
-            1 => Some(SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Biped, block_index: 0 }),
-            2 => Some(SubjectRef::Placement { source: SubjectSource::Merged(0), kind: ObjectType::Scenery, block_index: 5 }),
-            _ => None, // structure
-        };
-        let all = VisibleSet { instances: (0..4).map(|i| (i, 1.0)).collect(), objects: Vec::new() };
-        let shown = |state: &HierarchyState| {
-            let mut visible = all.clone();
-            retain_shown(&mut visible, &state.hidden_types(game), subject_of);
-            visible.instances.iter().map(|&(i, _)| i).collect::<Vec<_>>()
-        };
         let mut state = HierarchyState::default();
-        assert_eq!(shown(&state), [0, 1, 2, 3]);
+        assert!(state.hidden_types(game).is_empty());
         state.set_hidden("scen", true);
-        assert_eq!(shown(&state), [1, 3], "both scenery (scenario and merged) gone, the biped and structure kept");
+        assert_eq!(state.hidden_types(game), [ObjectType::Scenery], "not the bipeds");
         state.set_hidden("scen", false);
-        assert_eq!(shown(&state), [0, 1, 2, 3], "showing it again restores them");
+        assert!(state.hidden_types(game).is_empty(), "showing it again restores them");
         state.set_hidden("obj ", true);
-        assert_eq!(shown(&state), [3]);
+        let all = state.hidden_types(game);
+        assert!(all.contains(&ObjectType::Scenery) && all.contains(&ObjectType::Biped), "a folder hides all under it");
         assert!(state.is_hidden(game, "bipd"));
         assert!(!state.is_hidden(game, "trvl"), "the control: Game Data is not under Objects");
     }
@@ -1562,14 +1554,20 @@ mod tests {
             lives_in: None,
         };
         let entries = [entry(0, Some("crate_a"), Some("props")), entry(1, Some("Rock"), None), entry(2, None, Some("props"))];
-        assert_eq!(list_lines(&entries, "", false), [Line::Entry(0), Line::Entry(1), Line::Entry(2)]);
-        assert_eq!(list_lines(&entries, "ROCK", false), [Line::Entry(1)]);
-        assert_eq!(list_lines(&entries, "2", false), [Line::Entry(2)]);
-        assert!(list_lines(&entries, "nothing", false).is_empty(), "the control: no match lists nothing");
+        assert_eq!(list_lines(&entries, "", false).rows, [Line::Entry(0), Line::Entry(1), Line::Entry(2)]);
+        assert_eq!(list_lines(&entries, "ROCK", false).rows, [Line::Entry(1)]);
+        assert_eq!(list_lines(&entries, "2", false).rows, [Line::Entry(2)]);
+        assert!(list_lines(&entries, "nothing", false).rows.is_empty(), "the control: no match lists nothing");
         assert_eq!(
-            list_lines(&entries, "", true),
+            list_lines(&entries, "", true).rows,
             [Line::Folder("(no folder)".to_owned()), Line::Entry(1), Line::Folder("props".to_owned()), Line::Entry(0), Line::Entry(2)]
         );
+        for search in ["", "ROCK", "2", "nothing"] {
+            for folders in [false, true] {
+                let lines = list_lines(&entries, search, folders);
+                assert_eq!(lines.matches, lines.rows.iter().filter(|line| matches!(line, Line::Entry(_))).count());
+            }
+        }
         assert_eq!(strip_index("12. warthog"), "warthog");
         assert_eq!(strip_index("v1. 2"), "v1. 2");
     }

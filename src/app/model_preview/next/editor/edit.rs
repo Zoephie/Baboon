@@ -34,8 +34,9 @@
 //!   "no longer in the scenario". A mixed selection edits what it can and
 //!   logs the rest. Each refusal goes to the Log card.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 
 use blam_sim::objects::object_placement::ObjectType;
@@ -275,6 +276,34 @@ pub fn load_documents(merged: &[MergedDocument<'_>]) -> Vec<(String, String, Tag
     merged.iter().map(|doc| (doc.group.clone(), doc.path.clone(), doc.tag.clone())).collect()
 }
 
+/// Halo 4 and H2AMP's authored lighting references that the engine assembly
+/// reads directly from the root scenario. The model already handles changes
+/// to the effective camera, atmosphere, throttle and palette references.
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct ScenarioLightingReferences {
+    bsp_probes: Vec<[Option<String>; 2]>,
+}
+
+pub(super) fn scenario_lighting_references(tag: &TagFile) -> ScenarioLightingReferences {
+    use blam_sim::tag_files::normalize_tag_path;
+    let reference = |root: &blam_tags::TagStruct<'_>, field: &str, group: [u8; 4], extension: &str| {
+        let (actual, path) = root.read_tag_ref_with_group(field)?;
+        if actual != u32::from_be_bytes(group) || path.is_empty() {
+            return None;
+        }
+        let path = path.rsplit_once('.').filter(|(_, suffix)| suffix.eq_ignore_ascii_case(extension)).map_or(path.as_str(), |(stem, _)| stem);
+        Some(normalize_tag_path(path))
+    };
+    let root = tag.root();
+    let bsp_probes = root.field("structure bsps").and_then(|field| field.as_block()).map(|block| {
+        // No other game's BSPs have probes, so there is nothing to compare.
+        block.iter().filter(|bsp| bsp.field("authored light probe").is_some()).map(|bsp| {
+            ["authored light probe", "vehicle authored light probe"].map(|field| reference(&bsp, field, *b"aulp", "authored_light_probe"))
+        }).collect()
+    }).unwrap_or_default();
+    ScenarioLightingReferences { bsp_probes }
+}
+
 /// A split scenario's subject table appends marker-only resources to the
 /// model's sources. Halo 4 instead appends structure metadata to the model.
 pub(in crate::app::model_preview::next) fn subject_merges(loaded: &LoadedLevel) -> &MergeLog {
@@ -331,10 +360,42 @@ pub(super) fn merge_inputs(loaded: &LoadedLevel) -> impl Iterator<Item = (Option
 }
 
 /// Open documents that can affect this merge, including unselected layers.
+/// When the pane supplies its complete loose document map, reject references
+/// that cannot name an open document before asking the filesystem resolver.
+/// Keep the resolver for possible matches: it chooses the on-disk spelling
+/// and still rejects missing files, even if a document for one is held open.
 pub fn merged_documents<'a>(open: Option<&'a dyn OpenTags>, loaded: Option<&LoadedLevel>) -> Vec<MergedDocument<'a>> {
     let (Some(open), Some(loaded)) = (open, loaded) else { return Vec::new() };
-    merge_inputs(loaded)
+    resolve_merged_documents(merge_inputs(loaded), open)
+}
+
+fn relative_file_key(root: &Path, file: &Path) -> Option<String> {
+    let relative = file.strip_prefix(root).ok()?;
+    Some(blam_tags::paths::relative_tag_path(relative).to_ascii_lowercase())
+}
+
+fn resolve_merged_documents<'a, 'b>(
+    inputs: impl Iterator<Item = (Option<u16>, &'b str, &'b str)>,
+    open: &'a dyn OpenTags,
+) -> Vec<MergedDocument<'a>> {
+    let mut inputs = inputs.peekable();
+    if inputs.peek().is_none() {
+        return Vec::new();
+    }
+    let open_files = open.loose_documents().map(|loose| {
+        let files: HashSet<_> = loose.documents.keys()
+            .filter_map(|key| crate::core::tag_key::file_key_path(key))
+            .filter_map(|file| relative_file_key(loose.root, file)).collect();
+        (loose.root, files)
+    });
+    inputs
         .filter_map(|(source, group, path)| {
+            if let Some((root, files)) = &open_files {
+                let file = blam_tags::paths::resolve_tag_path(root, path, group);
+                if relative_file_key(root, &file).is_some_and(|key| !files.contains(&key)) {
+                    return None;
+                }
+            }
             let document = open.open_document(group, path)?;
             Some(MergedDocument {
                 source,
@@ -1655,6 +1716,83 @@ mod tests {
         TagFile::new(locate_definitions_root().join("halo3_mcc/scenario.json")).unwrap()
     }
 
+    #[test]
+    fn merged_document_key_filter_checks_only_open_candidates_in_merge_order() {
+        use crate::app::editor::shader::{OpenDocument, OpenDocuments};
+        use crate::core::tag_key::file_entry_key;
+
+        struct Open<'a> {
+            document: &'a TagDocument,
+            loose: Option<OpenDocuments<'a>>,
+            calls: std::cell::RefCell<Vec<String>>,
+        }
+
+        impl OpenTags for Open<'_> {
+            fn open_tag(&self, _: u32, _: &str) -> Option<&TagFile> {
+                None
+            }
+
+            fn open_document(&self, _: &str, path: &str) -> Option<OpenDocument<'_>> {
+                self.calls.borrow_mut().push(path.to_owned());
+                (path != "layers\\missing").then(|| OpenDocument {
+                    key: path.to_owned(),
+                    tag: self.document.tag(),
+                    revision: (self.document.id, self.document.dirty.revision()),
+                    layout: self.document.layout_stamp(),
+                })
+            }
+
+            fn loose_documents(&self) -> Option<&OpenDocuments<'_>> {
+                self.loose.as_ref().and_then(|loose| loose.loose_documents())
+            }
+        }
+
+        let root = Path::new("kit").join("tags");
+        let file_key = |file: &str| file_entry_key(&root.join("Layers").join(file));
+        let active = file_key("ACTIVE.scenario");
+        let missing = file_key("missing.scenario");
+        let inactive = file_key("inactive.scenario");
+        let wrong_group = file_key("closed.scenario_scenery_resource");
+        let document = TagDocument::clean(scenario());
+        let mut documents = [active.clone(), missing.clone(), inactive, wrong_group]
+            .into_iter().map(|key| (key, TagDocument::clean(document.tag().clone()))).collect();
+        let open = Open {
+            document: &document,
+            loose: Some(OpenDocuments { documents: &documents, root: &root }),
+            calls: Default::default(),
+        };
+        let inputs = [
+            (Some(0), "scenario", "layers\\active"),
+            (Some(1), "scenario", "layers\\closed"),
+            (Some(2), "scenario", "layers\\missing"),
+            (None, "scenario", "layers\\inactive"),
+        ];
+
+        let merged = resolve_merged_documents(inputs.into_iter(), &open);
+        assert_eq!(*open.calls.borrow(), ["layers\\active", "layers\\missing", "layers\\inactive"]);
+        assert_eq!(merged.iter().map(|doc| doc.source).collect::<Vec<_>>(), [Some(0), None]);
+        assert_eq!(merged[0].revision, (document.id, document.dirty.revision()));
+        let stamp = level_stamp((1, 0), &merged);
+
+        documents.remove(&active);
+        documents.remove(&missing);
+        let mut open = Open {
+            document: &document,
+            loose: Some(OpenDocuments { documents: &documents, root: &root }),
+            calls: Default::default(),
+        };
+        let merged = resolve_merged_documents(inputs.into_iter(), &open);
+        assert_eq!(*open.calls.borrow(), ["layers\\inactive"]);
+        assert_eq!(merged.iter().map(|doc| doc.source).collect::<Vec<_>>(), [None]);
+        assert_ne!(level_stamp((1, 0), &merged), stamp);
+
+        open.calls.borrow_mut().clear();
+        open.loose = None;
+        let merged = resolve_merged_documents(inputs.into_iter(), &open);
+        assert_eq!(*open.calls.borrow(), ["layers\\active", "layers\\closed", "layers\\missing", "layers\\inactive"]);
+        assert_eq!(merged.iter().map(|doc| doc.source).collect::<Vec<_>>(), [Some(0), Some(1), None]);
+    }
+
     fn add(tag: &mut TagFile, block: &str, count: usize) {
         let mut root = tag.root_mut();
         let mut field = root.field_mut(block).unwrap();
@@ -2471,7 +2609,7 @@ mod tests {
                             transform_of: &transform_of,
                             collision: &collision,
                             pick: &mut pick,
-                            snap: &snap,
+                            snap: &|| &snap,
                             keyboard: false,
                         };
                         let mut out = Vec::new();

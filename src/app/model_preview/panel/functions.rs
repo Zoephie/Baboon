@@ -6,8 +6,9 @@ use crate::app::editor::fields::{BoxPart, draw_resettable_box};
 use crate::app::model_preview::data::ModelPreviewData;
 use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
-use crate::app::model_preview::selection::compute_variant_selection;
-use crate::app::model_preview::selection::default_permutation;
+use crate::app::model_preview::selection::{
+    ActiveVariant, compute_variant_selection, default_permutation_of, detect_active_variant,
+};
 use crate::app::model_preview::selection::is_model_physics_overlay_region;
 use crate::app::model_preview::selection::reset_model_preview_selection;
 use crate::app::model_preview::frame;
@@ -16,6 +17,44 @@ use super::setup::draw_scenario_setup;
 use super::variants::{draw_variant_controls, draw_variant_selector};
 use super::weapons::{carry_through_reload, draw_unit_weapon_pickers};
 use eframe::egui::Ui;
+use std::collections::HashMap;
+
+type RegionSelections = HashMap<String, ModelRegionSelection>;
+
+/// Variant definitions come from a load and overlay merges change `mesh_id`.
+/// Live region selections are edited from several places, so reverse sync
+/// checks the actual picks before reusing a result.
+#[derive(Default)]
+pub(in crate::app) struct PermutationMemo {
+    defaults: Option<((u64, Option<usize>), RegionSelections)>,
+    active: Option<ActivePermutation>,
+}
+
+struct ActivePermutation {
+    key: (u64, Option<usize>),
+    selections: RegionSelections,
+    variant: ActiveVariant,
+}
+
+pub(super) fn active_variant(data: &ModelPreviewData, state: &mut ModelPreviewState) -> ActiveVariant {
+    if super::frame_caches_off() {
+        return detect_active_variant(data, state);
+    }
+    let key = (data.mesh_id, state.selected_variant);
+    if let Some(active) = &state.permutation_memo.active
+        && active.key == key
+        && active.selections == state.region_selections
+    {
+        return active.variant;
+    }
+    let variant = detect_active_variant(data, state);
+    state.permutation_memo.active = Some(ActivePermutation {
+        key,
+        selections: state.region_selections.clone(),
+        variant,
+    });
+    variant
+}
 
 /// The sidebar's cards: a scenario's BSPs, the permutations (with the
 /// variant picker and `variant_actions` in its header), the weapons, and,
@@ -38,6 +77,17 @@ pub(in crate::app::model_preview) fn draw_setup_body(
         }) {
             state.scenario_bsp_selection.clear();
         }
+    }
+    // Keep the driving controls above the long vehicle permutation list.
+    // They also drive scene sound when Game Shaders is off.
+    if let Some(functions) = &data.ce.functions {
+        crate::app::model_preview::ce::panel::draw_vehicle_simulation(ui, functions, data.geometry_id, &mut state.ce.function_inputs);
+    }
+    if let (Some(engine), Some(functions)) = (data.halo2_jeep, &data.object_functions) {
+        super::vehicle::draw_halo2_jeep(ui, engine, functions, data.geometry_id, &mut state.function_inputs);
+    }
+    if let Some(engine) = &data.gen3_jeep {
+        super::vehicle::draw_gen3_jeep(ui, engine, data, state);
     }
     if data.model.decorators.is_some() {
         super::decorators::draw_decorator_cards(ui, data, state);
@@ -72,11 +122,21 @@ pub(in crate::app::model_preview) fn draw_setup_body(
             (own.weapons.reset)(data, state);
         }
     }
-    // Effects and functions are Game Shaders' alone: off, the load reads none.
     if !state.game_shaders {
         return;
     }
-    let shader_inputs = frame::shader_input_names(data, 0);
+    let mut shader_inputs = frame::shader_input_names(data, 0);
+    // An engine export can be read only by sound. Enable its upstream
+    // controls without changing the cached set used by the renderer.
+    if (data.halo2_jeep.is_some() || data.gen3_jeep.is_some()) && !state.scene_sound.sent_functions.is_empty() {
+        let mut readers = shader_inputs.to_vec();
+        for (name, _) in &state.scene_sound.sent_functions {
+            if !readers.contains(name) {
+                readers.push(name.clone());
+            }
+        }
+        shader_inputs = readers.into();
+    }
     let (events, sliders) = data
         .object_functions
         .as_ref()
@@ -237,24 +297,38 @@ fn has_permutations(data: &ModelPreviewData) -> bool {
 /// Whether any region is away from what the variant shown gives it.
 pub(in crate::app::model_preview) fn permutations_changed(
     data: &ModelPreviewData,
-    state: &ModelPreviewState,
+    state: &mut ModelPreviewState,
 ) -> bool {
-    let wanted = compute_variant_selection(data, state.selected_variant);
+    if super::frame_caches_off() {
+        let wanted = compute_variant_selection(data, state.selected_variant);
+        return picks_differ(data, &wanted, &state.region_selections);
+    }
+    let key = (data.mesh_id, state.selected_variant);
+    let (cached_key, wanted) = state.permutation_memo.defaults.get_or_insert_with(|| {
+        (key, compute_variant_selection(data, key.1))
+    });
+    if *cached_key != key {
+        *cached_key = key;
+        *wanted = compute_variant_selection(data, key.1);
+    }
+    picks_differ(data, wanted, &state.region_selections)
+}
+
+fn picks_differ(data: &ModelPreviewData, wanted: &RegionSelections, live: &RegionSelections) -> bool {
     data.model
         .regions
         .iter()
         .filter(|region| !is_model_physics_overlay_region(data, region))
         .any(|region| {
             // A region the panel has not drawn yet starts as it will be drawn.
-            let live = state
-                .region_selections
-                .get(&region.name)
-                .cloned()
-                .unwrap_or_else(|| ModelRegionSelection {
-                    enabled: !region.permutations.is_empty(),
-                    permutation: default_permutation(region),
-                });
-            wanted.get(&region.name) != Some(&live)
+            let Some(wanted) = wanted.get(&region.name) else {
+                return true;
+            };
+            match live.get(&region.name) {
+                Some(live) => wanted != live,
+                None => wanted.enabled != !region.permutations.is_empty()
+                    || wanted.permutation != default_permutation_of(region),
+            }
         })
 }
 

@@ -102,6 +102,28 @@ fn a_chained_ce_sound_is_one_row_playing_every_piece() {
     assert!(duration.is_some_and(|secs| (secs - 3.0).abs() < 1e-6), "{duration:?}");
 }
 
+#[test]
+fn halo2_warthog_large_permutations_are_playable_rows() {
+    let path = crate::core::test_kits::h2ek_tags().join("sound/vehicles/warthog/new_warthog_left/track1/loop.sound");
+    if !path.exists() {
+        return crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &path);
+    }
+    let defs = crate::core::test_kits::definitions();
+    let tag = crate::core::source::read_tag_at_path(&path, Some(GameId::Halo2), Some(defs), u32::from_be_bytes(*b"snd!")).unwrap();
+    let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::Halo2));
+    assert_eq!(rows.len(), 10);
+    for row in &rows {
+        let (bytes, offsets) = inline_permutation_chain(&tag, row.pr_index, row.perm_index).expect("inline large sound");
+        assert_eq!(bytes.len(), row.inline_bytes);
+        let RowKind::InlinePermutation { codec: Some(codec), channels, sample_rate, .. } = row.kind else {
+            panic!("missing inline codec for {}", row.name);
+        };
+        let pcm = super::audio::decode_inline_chunked(codec, &bytes, &offsets, channels, sample_rate).unwrap().pcm;
+        assert!(pcm.frame_count() > 0);
+        eprintln!("{}: {} bytes, {} frames", row.name, bytes.len(), pcm.frame_count());
+    }
+}
+
 /// Halo CE's own chained music: `anfast.sound` is one track in 18 pieces,
 /// and was listed as 18 rows, each playing its own fragment.
 #[test]

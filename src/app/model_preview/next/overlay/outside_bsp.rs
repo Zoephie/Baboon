@@ -56,8 +56,9 @@ use std::sync::{Arc, OnceLock};
 
 use blam_render::main::main_game::LoadedLevel;
 pub use blam_render::render::render_debug_structure::outside_bsp::{compose, geometry_out};
+use blam_render::render::render_debug_structure::outside_bsp::WORLD_BOUNDS_COLOUR;
 #[cfg(all(test, target_os = "macos"))]
-pub use blam_render::render::render_debug_structure::outside_bsp::{EDGE_COLOUR, WORLD_BOUNDS_COLOUR};
+pub use blam_render::render::render_debug_structure::outside_bsp::EDGE_COLOUR;
 #[cfg(test)]
 use blam_render::render::views::render_player_view::LevelSource;
 use blam_tags::math::real_math::Aabb;
@@ -91,6 +92,32 @@ struct OutsideCache {
 /// This frame's addition for a camera at `eye`: nothing while the camera
 /// is in the level, else [`compose`] (the box once its tags are read).
 pub fn frame(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, eye: [f32; 3]) -> Option<OverlayOut> {
+    let (geometry, bounds) = frame_parts(ctx, tab_key, loaded, eye)?;
+    Some(compose(&geometry, bounds.as_ref()))
+}
+
+/// Append only to a drawing frame. Still service the outside-BSP cache
+/// before input so it starts the bounds read even if input moves the eye
+/// back inside.
+pub(super) fn append_frame(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, eye: [f32; 3], pick_only: bool, out: &mut OverlayOut) {
+    if let Some((geometry, bounds)) = frame_parts(ctx, tab_key, loaded, eye)
+        && !pick_only
+    {
+        append_geometry(out, &geometry, bounds.as_ref());
+    }
+}
+
+fn append_geometry(out: &mut OverlayOut, geometry: &OverlayOut, bounds: Option<&Aabb>) {
+    // Match OverlayOut::extend: append the streams without taking the
+    // outside overlay's write_depth flag. The bounds follow its edges.
+    out.lines.vertices.extend_from_slice(&geometry.lines.vertices);
+    out.lines.triangles.extend_from_slice(&geometry.lines.triangles);
+    if let Some(bounds) = bounds {
+        out.lines.aabb(bounds, WORLD_BOUNDS_COLOUR);
+    }
+}
+
+fn frame_parts(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, eye: [f32; 3]) -> Option<(Arc<OverlayOut>, Option<Aabb>)> {
     if !camera_lost(&loaded.level, eye) {
         return None;
     }
@@ -121,7 +148,27 @@ pub fn frame(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, eye: [f32
             .ok();
         cell
     });
-    Some(compose(&geometry, bounds.get().copied().flatten().as_ref()))
+    Some((geometry, bounds.get().copied().flatten()))
+}
+
+#[cfg(test)]
+#[test]
+fn appending_outside_geometry_matches_composing_then_extending() {
+    let mut original = OverlayOut::default();
+    original.lines.line([0.0; 3], [1.0; 3], [1; 4]);
+    original.lines.triangle([0.0; 3], [1.0; 3], [2.0; 3], [2; 4]);
+    let mut geometry = OverlayOut::default();
+    geometry.lines.write_depth = true;
+    geometry.lines.line([3.0; 3], [4.0; 3], [3; 4]);
+    geometry.lines.triangle([3.0; 3], [4.0; 3], [5.0; 3], [4; 4]);
+    let bounds = Aabb { min: [-10.0; 3], max: [10.0; 3] };
+    for bounds in [None, Some(&bounds)] {
+        let mut expected = original.clone();
+        expected.extend(compose(&geometry, bounds));
+        let mut actual = original.clone();
+        append_geometry(&mut actual, &geometry, bounds);
+        assert_eq!(actual, expected);
+    }
 }
 
 /// With the kits (`BLAM_TEST_HCEEK`, `BLAM_TEST_H2EK`, `BLAM_TEST_H3EK`):

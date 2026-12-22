@@ -1894,14 +1894,17 @@ mod tests {
             })
             .collect();
         let stamp = app.model.kit_stamp();
+        let source_session = app.model.kits[0].source_session;
+        let refresh = crate::core::source::EntryIndexRefresh {
+            updated: 2,
+            touched,
+            touched_dependencies: dependencies,
+            ..crate::core::source::EntryIndexRefresh::changed(entries)
+        };
         app.handle_entry_index_refreshed(
             stamp,
-            Ok(crate::core::source::EntryIndexRefresh {
-                updated: 2,
-                touched,
-                touched_dependencies: dependencies,
-                ..crate::core::source::EntryIndexRefresh::changed(entries)
-            }),
+            source_session,
+            Ok(crate::app::kits::loading::PreparedEntryIndexRefresh::new(refresh)),
             &ctx,
         );
         // While the new list builds, the last one stays up.

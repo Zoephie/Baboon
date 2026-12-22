@@ -18,6 +18,14 @@ const WATCHED_ENTRY_INDEX_REFRESH_INTERVAL_SECS: f64 = 300.0;
 /// keep one running back to back.
 const WATCHED_REFRESH_GAP: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Large snapshots own several strings per tag and per folder. Reclaim them
+/// outside the frame that publishes the replacement, including no-change scans.
+fn retire_catalog(count: usize, snapshot: impl Send + 'static) {
+    if count >= 4096 {
+        crate::app::shell::worker::spawn_background("retiring tag catalog", move || drop(snapshot));
+    }
+}
+
 impl IndexJobs {
     /// How long a refresh the folder watch asks for waits, so it starts
     /// [`WATCHED_REFRESH_GAP`] after the last one ended.
@@ -374,12 +382,18 @@ impl Baboon {
     pub(in crate::app) fn handle_entry_index_refreshed(
         &mut self,
         stamp: KitStamp,
-        result: Result<EntryIndexRefresh, String>,
+        source_session: u64,
+        result: Result<PreparedEntryIndexRefresh, String>,
         ctx: &egui::Context,
     ) {
         let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
             return;
         };
+        // A generation change within this source needs a retry; a replacement
+        // source owns its own jobs and reference index.
+        if self.model.kits[kit_index].source_session != source_session {
+            return;
+        }
         self.model.kits[kit_index].index_jobs.refreshing = false;
         self.model.kits[kit_index].index_jobs.last_refresh_ended = Some(std::time::Instant::now());
         if self.model.resolve_stamp(stamp).is_none() {
@@ -388,7 +402,7 @@ impl Baboon {
             // to do and these changes would never land. What is keyed by tag
             // key still holds across the generation change; the entry set is
             // reinstalled by a refresh forced to run now.
-            if let Ok(refresh) = &result {
+            if let Ok(PreparedEntryIndexRefresh { refresh, .. }) = &result {
                 self.apply_refresh_keyed_by_tag(kit_index, refresh);
             }
             let jobs = &mut self.model.kits[kit_index].index_jobs;
@@ -412,7 +426,7 @@ impl Baboon {
         // The scan found a change the folder watch never reported, though
         // anything it reports refreshes the browser within a moment: the
         // watch has stopped.
-        if let Ok(refresh) = &result
+        if let Ok(PreparedEntryIndexRefresh { refresh, .. }) = &result
             && refresh.changed
             && let Some(folder) = &self.model.kits[kit_index].disk.folder
             && folder.silent_for(std::time::Duration::from_secs_f64(ENTRY_INDEX_REFRESH_INTERVAL_SECS))
@@ -420,7 +434,9 @@ impl Baboon {
             self.restart_silent_folder_watch(kit_index, ctx);
         }
         match result {
-            Ok(mut refresh) if refresh.changed || refresh_browser => {
+            Ok(PreparedEntryIndexRefresh { mut refresh, catalog })
+                if refresh.changed || refresh_browser =>
+            {
                 // A definition or option written by anything but a Baboon
                 // save (a recompile, an import, a new file) reaches the
                 // shader grid here.
@@ -431,9 +447,9 @@ impl Baboon {
                     self.views[self.model.kits[kit_index].id].caches.forget_shader_templates();
                 }
                 refresh.changed |= refresh_browser;
-                self.apply_entry_index_refresh(kit_index, refresh, &ctx.clone())
+                self.apply_prepared_entry_index_refresh(kit_index, refresh, catalog, ctx);
             }
-            Ok(_) => {}
+            Ok(unused) => retire_catalog(unused.refresh.entries.len(), unused),
             Err(error) => self.model.error(format!("Index refresh failed: {error}")),
         }
     }
@@ -1053,6 +1069,7 @@ impl Baboon {
         }
         let kit = &self.model.kits[kit_index];
         let stamp = KitStamp { kit: kit.id, generation: kit.generation };
+        let source_session = kit.source_session;
         let Some(source) = kit.source.as_ref() else {
             return;
         };
@@ -1068,7 +1085,8 @@ impl Baboon {
             ctx,
             move || WorkerMessage::EntryIndexRefreshed {
                 stamp,
-                result: if let Some(game) = game {
+                source_session,
+                result: (if let Some(game) = game {
                     crate::core::source::refresh_entry_index(game.as_str(), &root, &names)
                         .map(|refresh| persist_entry_index_changes(game.as_str(), &root, &tag_source, refresh))
                         .map_err(|e| e.to_string())
@@ -1078,10 +1096,11 @@ impl Baboon {
                             entries, changed: true, added: 0, updated: 0, removed: 0,
                             touched: Vec::new(), removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new(),
                         }).map_err(|error| error.to_string())
-                },
+                }).map(PreparedEntryIndexRefresh::new),
             },
             move |error| WorkerMessage::EntryIndexRefreshed {
                 stamp,
+                source_session,
                 result: Err(error),
             },
         );
@@ -1123,10 +1142,22 @@ impl Baboon {
         ctx.request_repaint_after(wait);
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn apply_entry_index_refresh(
         &mut self,
         kit_index: usize,
         refresh: EntryIndexRefresh,
+        ctx: &egui::Context,
+    ) {
+        let PreparedEntryIndexRefresh { refresh, catalog } = PreparedEntryIndexRefresh::new(refresh);
+        self.apply_prepared_entry_index_refresh(kit_index, refresh, catalog, ctx);
+    }
+
+    fn apply_prepared_entry_index_refresh(
+        &mut self,
+        kit_index: usize,
+        refresh: EntryIndexRefresh,
+        catalog: PreparedEntryCatalog,
         ctx: &egui::Context,
     ) {
         let EntryIndexRefresh {
@@ -1140,7 +1171,8 @@ impl Baboon {
             errors,
             ..
         } = refresh;
-        self.follow_letter_case_renames(kit_index, &entries, ctx);
+        let PreparedEntryCatalog { group_tree, folders, keys } = catalog;
+        self.follow_letter_case_renames(kit_index, &entries, &keys, ctx);
         // A sound player's clip that had nothing to preview may read a
         // `.sound` that this change wrote.
         if changed {
@@ -1158,7 +1190,7 @@ impl Baboon {
                 .chain(kit.held_documents.keys())
                 .filter(|key| kit.disk.missing_entry(key).is_none())
                 .filter(|key| kit.parsed_tags.get(*key).is_some_and(|doc| doc.disk.is_some()))
-                .filter(|key| !entries.iter().any(|entry| crate::core::tag_key::same_entry_key(&entry.key, key)))
+                .filter(|key| !keys.contains(&entries, key))
                 .filter_map(|key| kit.entry_for_key(key).cloned())
                 .filter(|entry| matches!(entry.location, TagEntryLocation::LooseFile(_)))
                 .collect();
@@ -1170,7 +1202,7 @@ impl Baboon {
         let initialized = self.model.kits[kit_index].source.as_ref()
             .is_some_and(|source| source.complete_scan && source.all_entries.len() == n);
         let browser_refresh_error = if changed || !initialized {
-            let error = self.install_complete_entry_set(kit_index, entries);
+            let error = self.install_prepared_entry_set(kit_index, entries, group_tree, folders);
             crate::app::browser::invalidate_browser_navigation(ctx);
             let kit = &self.model.kits[kit_index];
             let browser = &self.views[kit.id].browser;
@@ -1179,7 +1211,7 @@ impl Baboon {
                     self.model.loaded_tags_root_for(kit_index)
                         .is_some_and(|root| root.join(tag_path::to_relative(folder)).is_dir())
                 } else {
-                    kit.source.as_ref().is_some_and(|source| source.all_entries.iter().any(|entry| crate::core::tag_key::same_entry_key(&entry.key, key)))
+                    kit.source.as_ref().is_some_and(|source| keys.contains(&source.all_entries, key))
                 }
             };
             if browser.views().any(|view| view.selected_tag.as_ref().is_some_and(|key| !valid_selection(key)))
@@ -1237,14 +1269,13 @@ impl Baboon {
     /// file system's own: the old path must still reach a file, which on a
     /// case-sensitive one it does only when the old name is still there, and
     /// then it is still listed under its own key and nothing moves.
-    fn follow_letter_case_renames(&mut self, kit_index: usize, entries: &[TagEntry], ctx: &egui::Context) {
+    fn follow_letter_case_renames(&mut self, kit_index: usize, entries: &[TagEntry], keys: &EntryKeys, ctx: &egui::Context) {
         let kit = &self.model.kits[kit_index];
-        let listed: HashSet<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
         let held: Vec<String> = kit
             .open_tabs
             .iter()
             .chain(kit.parsed_tags.keys())
-            .filter(|key| !listed.contains(key.as_str()))
+            .filter(|key| !keys.contains_exact(entries, key))
             .filter(|key| crate::core::tag_key::file_key_path(key).is_some_and(Path::is_file))
             .cloned()
             .collect::<HashSet<_>>()
@@ -1298,10 +1329,22 @@ impl Baboon {
         kit_index: usize,
         entries: Vec<TagEntry>,
     ) -> Option<String> {
+        let group_tree = crate::core::source::build_group_tree(&entries);
+        let folders = IndexedFolders::new(&entries);
+        self.install_prepared_entry_set(kit_index, entries, group_tree, folders)
+    }
+
+    fn install_prepared_entry_set(
+        &mut self,
+        kit_index: usize,
+        entries: Vec<TagEntry>,
+        group_tree: TagTree,
+        folders: IndexedFolders,
+    ) -> Option<String> {
         let kit = &mut self.model.kits[kit_index];
         let source = kit.source.as_mut()?;
-        source.group_tree = crate::core::source::build_group_tree(&entries);
-        source.all_entries = entries.into();
+        let old_groups = std::mem::replace(&mut source.group_tree, group_tree);
+        let old_entries = std::mem::replace(&mut source.all_entries, entries.into());
         source.complete_scan = true;
         let new_generation = kit.generation.wrapping_add(1);
         let browser = &mut self.views[kit.id].browser;
@@ -1309,7 +1352,7 @@ impl Baboon {
             // Stage the complete browser before replacing it: even one frame
             // with unloaded descendants clamps the scroll area back to the top.
             let rebuilt = (|| -> Result<_, String> {
-                let mut rebuild = MaterializedFolderRefresh::new(root, &source.all_entries);
+                let mut rebuild = MaterializedFolderRefresh::new(root, &source.all_entries, &folders);
                 let tree = rebuild.tree(Path::new(""), &source.tree)?;
                 let mut panes = Vec::new();
                 for (key, pane) in &browser.folder_browsers {
@@ -1339,6 +1382,7 @@ impl Baboon {
         } else {
             None
         };
+        retire_catalog(old_entries.len().max(source.all_entries.len()), (old_entries, old_groups, folders));
         kit.field_index.invalidate();
         kit.generation = new_generation;
         self.refresh_recent_entries_for(kit_index);
@@ -1358,21 +1402,86 @@ pub(in crate::app) fn paks_dir_for_folder(path: &Path, aliases: &[EkFolderAlias]
     crate::core::source::find_paks_dir(path)
 }
 
-/// Rebuild loaded folders from the worker's index snapshot, without re-reading
-/// tag headers on the UI thread. Folder listings still include empty directories.
-///
-/// Folders are matched by their exact spelling first: on a case-sensitive
-/// volume `bitmaps` and `Bitmaps` are two folders, and matching them ignoring
-/// case listed each one's tags under both. The case-folded match is only the
-/// fallback, for a folder renamed in letter case between the worker's scan
-/// and this listing.
+/// The refresh worker's index snapshot, with the work that depends only on
+/// its entry list already done. A manual refresh can join an in-flight scan
+/// even if nothing on disk changed, so every successful reply carries this.
+pub(in crate::app) struct PreparedEntryIndexRefresh {
+    refresh: EntryIndexRefresh,
+    catalog: PreparedEntryCatalog,
+}
+
+impl PreparedEntryIndexRefresh {
+    pub(in crate::app) fn new(refresh: EntryIndexRefresh) -> Self {
+        let entries = &refresh.entries;
+        let catalog = PreparedEntryCatalog {
+            group_tree: crate::core::source::build_group_tree(entries),
+            folders: IndexedFolders::new(entries),
+            keys: EntryKeys::new(entries),
+        };
+        Self { refresh, catalog }
+    }
+}
+
+struct PreparedEntryCatalog {
+    group_tree: TagTree,
+    folders: IndexedFolders,
+    keys: EntryKeys,
+}
+
+/// Positions sorted by exact entry key, with the scan's own entry order intact
+/// for the group tree and folder buckets.
+struct EntryKeys(Vec<usize>);
+
+impl EntryKeys {
+    fn new(entries: &[TagEntry]) -> Self {
+        let mut keys: Vec<usize> = (0..entries.len()).collect();
+        keys.sort_unstable_by(|&a, &b| entries[a].key.cmp(&entries[b].key));
+        Self(keys)
+    }
+
+    fn contains_exact(&self, entries: &[TagEntry], key: &str) -> bool {
+        self.0.binary_search_by(|&index| entries[index].key.as_str().cmp(key)).is_ok()
+    }
+
+    fn contains(&self, entries: &[TagEntry], key: &str) -> bool {
+        self.contains_exact(entries, key)
+            || (cfg!(windows) && entries.iter().any(|entry| crate::core::tag_key::same_entry_key(&entry.key, key)))
+    }
+}
+
+/// Folder buckets indexed into the same snapshot as the group tree. Match
+/// exact spelling first so `bitmaps` and `Bitmaps` remain separate on
+/// case-sensitive volumes; folded spelling is only a rename fallback.
+struct IndexedFolders {
+    exact: HashMap<String, Vec<usize>>,
+    folded: HashMap<String, Vec<String>>,
+}
+
+impl IndexedFolders {
+    fn new(indexed: &[TagEntry]) -> Self {
+        let mut exact: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, entry) in indexed.iter().enumerate() {
+            let key = folder_key_of(&entry.display_path);
+            if let Some(indices) = exact.get_mut(key.as_ref()) {
+                indices.push(index);
+            } else {
+                exact.insert(key.into_owned(), vec![index]);
+            }
+        }
+        let mut folded: HashMap<String, Vec<String>> = HashMap::new();
+        for key in exact.keys() {
+            folded.entry(key.to_ascii_lowercase()).or_default().push(key.clone());
+        }
+        Self { exact, folded }
+    }
+}
+
+/// Rebuild just the folders the live browser has loaded. Directory listings
+/// include empty folders, while tag rows come from the prepared snapshot.
 struct MaterializedFolderRefresh<'a> {
     root: &'a Path,
-    /// Indexed tags by their folder's exact relative path, borrowed from the
-    /// tag's own path where it is spelled plainly (see [`folder_key_of`]).
-    by_folder: HashMap<std::borrow::Cow<'a, str>, Vec<&'a TagEntry>>,
-    /// The exact folder keys above, by their case-folded spelling.
-    folded: HashMap<String, Vec<String>>,
+    indexed: &'a [TagEntry],
+    folders: &'a IndexedFolders,
     entry_indices: HashMap<&'a str, usize>,
     entries: Vec<TagEntry>,
 }
@@ -1380,8 +1489,7 @@ struct MaterializedFolderRefresh<'a> {
 /// [`exact_folder_key`] of the folder the tag at `display_path` is in. A path
 /// spelled plainly (`\`-separated, no empty, `.` or drive segments) is its
 /// own key up to its last separator, borrowed; any other goes the long way,
-/// through a relative path. Built for every tag of the kit when a refresh
-/// lands, on the UI thread, where the long way was most of 50 ms on H3EK.
+/// through a relative path. Bucket construction runs on the refresh worker.
 fn folder_key_of(display_path: &str) -> std::borrow::Cow<'_, str> {
     let plain = !display_path.contains(['/', ':'])
         && !display_path.starts_with(tag_path::SEPARATOR)
@@ -1431,36 +1539,26 @@ impl LoadedFolderFlags {
 }
 
 impl<'a> MaterializedFolderRefresh<'a> {
-    fn new(root: &'a Path, indexed: &'a [TagEntry]) -> Self {
-        let mut by_folder: HashMap<std::borrow::Cow<'a, str>, Vec<&TagEntry>> = HashMap::new();
-        for entry in indexed {
-            by_folder.entry(folder_key_of(&entry.display_path)).or_default().push(entry);
-        }
-        let mut folded: HashMap<String, Vec<String>> = HashMap::new();
-        for key in by_folder.keys() {
-            folded.entry(key.to_ascii_lowercase()).or_default().push(key.to_string());
-        }
-        Self { root, by_folder, folded, entry_indices: HashMap::new(), entries: Vec::new() }
+    fn new(root: &'a Path, indexed: &'a [TagEntry], folders: &'a IndexedFolders) -> Self {
+        Self { root, indexed, folders, entry_indices: HashMap::new(), entries: Vec::new() }
     }
 
     fn direct_entries(&mut self, folder: &Path) -> Vec<usize> {
         let exact = exact_folder_key(folder);
-        let keys = if self.by_folder.contains_key(exact.as_str()) {
-            vec![exact]
+        let keys = if self.folders.exact.contains_key(&exact) {
+            std::slice::from_ref(&exact)
         } else {
-            self.folded.get(&exact.to_ascii_lowercase()).cloned().unwrap_or_default()
+            self.folders.folded.get(&exact.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or_default()
         };
         let mut indices = Vec::new();
         for key in keys {
-            let Some(entries) = self.by_folder.get(key.as_str()) else {
-                continue;
-            };
-            for entry in entries {
+            for &source_index in &self.folders.exact[key] {
+                let entry = &self.indexed[source_index];
                 let index = if let Some(&index) = self.entry_indices.get(entry.key.as_str()) {
                     index
                 } else {
                     let index = self.entries.len();
-                    self.entries.push((*entry).clone());
+                    self.entries.push(entry.clone());
                     self.entry_indices.insert(entry.key.as_str(), index);
                     index
                 };
@@ -1783,7 +1881,8 @@ mod tests {
             return;
         }
         let entries = kit.entries();
-        let mut rebuild = MaterializedFolderRefresh::new(&root, &entries);
+        let folders = IndexedFolders::new(&entries);
+        let mut rebuild = MaterializedFolderRefresh::new(&root, &entries, &folders);
         let tree = rebuild.tree(Path::new(""), &TagTree::default()).expect("list the folders");
         assert_eq!(tree.children.len(), 2);
         for node in &tree.children {
@@ -2463,7 +2562,9 @@ mod tests {
         std::fs::create_dir_all(root.join("empty_new_folder")).unwrap();
         let scan = || crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
         let refresh = EntryIndexRefresh::of;
-        app.handle_entry_index_refreshed(stamp, Ok(refresh(scan(), false)), &ctx);
+        let source_session = app.model.kits[0].source_session;
+        let result = Ok(PreparedEntryIndexRefresh::new(refresh(scan(), false)));
+        app.handle_entry_index_refreshed(stamp, source_session, result, &ctx);
         let source = app.model.kits[0].source.as_mut().unwrap();
         assert!(source.tree.children.iter().any(|node| node.label == "empty_new_folder"));
         let node = find_tree_node_mut(&mut source.tree.children, &extraction_scope_key(Path::new("objects/characters/brute"))).unwrap();
@@ -2507,6 +2608,13 @@ mod tests {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
         let root = cleanup.to_path_buf();
         let ctx = egui::Context::default();
+        let scan = || crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
+        let refresh = EntryIndexRefresh::of;
+        let stamp = app.model.kit_stamp();
+        let source_session = app.model.kits[0].source_session;
+        let result = Ok(PreparedEntryIndexRefresh::new(refresh(scan(), true)));
+        // The user loads folders and opens a pane while the prepared result
+        // is in flight. Publication must use those live trees.
         {
             let source = app.model.kits[0].source.as_mut().unwrap();
             for path in ["objects", "objects/characters", "objects/characters/brute", "objects/characters/brute/shaders"] {
@@ -2525,9 +2633,8 @@ mod tests {
             let pane = app.views[kit_id].browser.folder_browsers.get_mut(&pane_key).unwrap();
             crate::core::source::load_folder_node_entries(&root, &mut pane.tree.children[0], &mut source.entries, &source.names).unwrap();
         }
-        let scan = || crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        let refresh = EntryIndexRefresh::of;
-        app.apply_entry_index_refresh(0, refresh(scan(), true), &ctx.clone());
+        app.apply_worker_message(WorkerMessage::EntryIndexRefreshed { stamp, source_session, result }, &ctx);
+        assert!(app.views[kit_id].browser.folder_browsers[&pane_key].tree.children[0].entries_loaded);
         let generation = app.model.kits[0].generation;
         let snapshot = app.model.kits[0].source.as_ref().unwrap().all_entries.as_ptr();
         for _ in 0..3 {
@@ -2547,6 +2654,35 @@ mod tests {
         assert_eq!(pane.tree.entries.len(), 2, "new tags appear in the loaded folder");
         assert!(pane.tree.children[0].entries_loaded);
         assert_eq!(pane.tree.children[0].entries.len(), 1);
+    }
+
+    #[test]
+    fn a_prepared_index_refresh_cannot_land_on_a_replaced_source() {
+        let (mut app, cleanup, _) = lazy_shader_kit(false);
+        let entries = crate::core::source::scan_folder_subtree_entries(
+            cleanup.path(),
+            Path::new(""),
+            &TagNameIndex::default(),
+        ).unwrap();
+        assert!(!entries.is_empty());
+        let stamp = app.model.kit_stamp();
+        let source_session = app.model.kits[0].source_session;
+        let result = Ok(PreparedEntryIndexRefresh::new(EntryIndexRefresh::changed(entries)));
+
+        let replacement = crate::app::loose_fixture::LooseKit::new("replacement-index", "halo3_mcc");
+        replacement.install(&mut app);
+        app.model.kits[0].index_jobs.refreshing = true;
+        let new_stamp = app.model.kit_stamp();
+        app.apply_worker_message(
+            WorkerMessage::EntryIndexRefreshed { stamp, source_session, result },
+            &egui::Context::default(),
+        );
+
+        let kit = &app.model.kits[0];
+        assert_eq!(app.model.kit_stamp(), new_stamp);
+        assert!(kit.index_jobs.refreshing, "the replacement's refresh is still in flight");
+        assert!(!kit.index_jobs.refresh_browser, "the old source cannot request a retry");
+        assert!(kit.source.as_ref().unwrap().all_entries.is_empty());
     }
 
     /// A background replacement must not briefly reduce the scrollable height.

@@ -111,7 +111,27 @@ fn white_point() -> H4LightTag {
         always_on_for_weapon: false,
         lens_flare: None,
         never_priority_cull: false,
+        shadow_casting: false,
     }
+}
+
+/// A light the level cannot place where it stands is looked for at its
+/// object, unless it casts shadows, and last an attenuation end past its
+/// bounds' centre. A spot's bounds are its cone's.
+#[test]
+fn an_attached_light_is_looked_for_on_its_object_and_at_its_end() {
+    use blam_sim::objects::light_locations::LightOwner;
+    use blam_tags::math::real_math::BoundingSphere;
+    let owner = LightOwner { sphere: BoundingSphere { center: [9.0, 0.0, 0.0], radius: 2.0 }, position: [8.0, 0.0, 0.0] };
+    let point = attached(white_point()).search(0.0, Some(owner));
+    assert_eq!((point.point, point.bounds), ([0.0; 3], BoundingSphere { center: [0.0; 3], radius: 5.0 }));
+    assert_eq!((point.falls_back, point.owner, point.end), (true, Some(owner), Some([5.0, 0.0, 0.0])));
+    let caster = H4LightTag { kind: H4LightKind::Spot, inner: 60.0, shadow_casting: true, ..white_point() };
+    let spot = attached(caster).search(0.0, None);
+    assert!(!spot.falls_back && spot.owner.is_none());
+    let rim = 3.0 / 30f32.to_radians().cos();
+    assert!((spot.bounds.radius - rim).abs() < 1e-4 && (spot.bounds.center[0] - rim).abs() < 1e-4, "{spot:?}");
+    assert!((spot.end.expect("a tag light's end")[0] - rim - 5.0).abs() < 1e-4, "{spot:?}");
 }
 
 /// A light whose scale reads 0 gives none, `force always on` or not: the

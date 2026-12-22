@@ -10,6 +10,9 @@ mod drag;
 mod gpu;
 mod panel;
 
+pub(in crate::app::model_preview) use gpu::{HudViewLifecycle, HudViews};
+#[cfg(test)]
+pub(in crate::app) use gpu::hud_callback_key;
 pub(in crate::app) use blam_sim::interface::chud::chud_definitions::{FieldsAt, PlacementWrite};
 pub(in crate::app) use blam_sim::interface::chud::chud_sources::{may_reference_huds, tag_path_key};
 pub(in crate::app) use panel::{

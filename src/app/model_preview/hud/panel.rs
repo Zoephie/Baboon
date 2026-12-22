@@ -418,7 +418,7 @@ pub(in crate::app) struct HudPreviewState {
     skin: Option<usize>,
     /// A biped page's own tag path: its HUD shows the weapons it holds.
     unit: Option<String>,
-    /// The kit's weapons the biped can hold.
+    /// The kit's weapons with their own HUD.
     weapon_list: WeaponList,
     /// The weapons picked, in hand and on its back, by tag path.
     weapons: Weapons,
@@ -427,7 +427,7 @@ pub(in crate::app) struct HudPreviewState {
     grenade: Option<usize>,
 }
 
-/// The weapons a biped can hold: listed on a worker the first time their
+/// Weapons with a HUD: listed on a worker the first time their
 /// picker opens, as listing reads every weapon in the kit.
 #[derive(Default)]
 enum WeaponList {
@@ -439,7 +439,7 @@ enum WeaponList {
     Listed(Vec<ListedWeapon>),
 }
 
-/// A weapon the biped can hold, and whether it can be dual wielded (its
+/// A weapon with a HUD, and whether it can be dual wielded (its
 /// `can be dual wielded` or `can only be dual wielded` flag): only those
 /// are offered as a Secondary.
 struct ListedWeapon {
@@ -1223,8 +1223,14 @@ pub(in crate::app) fn has_object_huds(
     // Again when the page's tag is renamed.
     if holds_weapons && state.unit.as_deref() != Some(tag_path) {
         state.unit = Some(tag_path.to_owned());
+        state.weapon_list = WeaponList::Unlisted;
     }
     if state.choices.as_ref().is_none_or(|(read, _)| *read != revision) {
+        // Retire results (including an in-flight worker) for an older
+        // animation graph or kit. Re-list lazily on the next opening.
+        if holds_weapons {
+            state.weapon_list = WeaponList::Unlisted;
+        }
         // The globals' player HUDs once a page; the page's own each edit.
         if state.player_huds.as_ref().is_none_or(|(page, _)| page != tag_path) {
             state.player_huds = Some((tag_path.to_owned(), player_huds(&TagReader::new(source), tag_path)));
@@ -1284,7 +1290,7 @@ pub(in crate::app) fn draw_object_hud_preview(
         };
         start_build(ui.ctx(), state, job);
     }
-    list_weapons(ui.ctx(), state, source);
+    list_weapons(ui.ctx(), state, source, tag);
     draw_built_page(ui, state);
 }
 
@@ -1301,33 +1307,43 @@ fn same_live(read: &[(String, ContentStamp)], live: &[(String, ContentStamp, Arc
     read.len() == live.len() && read.iter().zip(live).all(|(read, live)| read.0 == live.0 && read.1 == live.1)
 }
 
+#[cfg(test)]
+mod weapon_tests;
+
+/// Only offer weapons the biped can hold and whose overlay can be read.
+fn list_hud_weapons(reader: &TagReader, biped: &TagFile) -> Vec<ListedWeapon> {
+    use crate::app::model_preview::weapons::{ListedWeapons, list_biped_weapons};
+    let Some(game) = reader.source().game() else { return Vec::new() };
+    let group = HudKind::of(Some(game)).weapon_group();
+    let Some(extension) = hud_group_name(group) else { return Vec::new() };
+    let mut listed: Vec<_> = match list_biped_weapons(reader, Some(biped)) {
+        ListedWeapons::HaloCe(weapons) => weapons.into_iter()
+            .map(|weapon| ListedWeapon { option: weapon.option, dual: false }).collect(),
+        ListedWeapons::Unit(weapons) => weapons.into_iter()
+            .map(|weapon| ListedWeapon { option: weapon.option, dual: weapon.dual || weapon.only_dual }).collect(),
+    };
+    // Some ODST weapons name CHUDs that aren't in the kit.
+    listed.retain(|weapon| reader.load(&weapon.option.path, "weapon", *b"weap").ok()
+        .and_then(|tag| weapon_hud(&tag, game))
+        .is_some_and(|path| reader.load(&path, extension, group.to_be_bytes()).is_ok()));
+    listed
+}
+
+fn offered_weapons(listed: &[ListedWeapon], layer: Layer) -> Vec<&WeaponOption> {
+    listed.iter().filter(|weapon| layer != Layer::Secondary || weapon.dual).map(|weapon| &weapon.option).collect()
+}
+
 /// Starts listing a biped's weapons once their picker asked, and takes the
 /// list when the worker sends it.
-fn list_weapons(ctx: &egui::Context, state: &mut HudPreviewState, source: &TagSource) {
+fn list_weapons(ctx: &egui::Context, state: &mut HudPreviewState, source: &TagSource, tag: &TagFile) {
     match &state.weapon_list {
         WeaponList::Wanted => {
-            let Some(unit) = state.unit.clone() else {
-                return;
-            };
             let (sender, receiver) = mpsc::channel();
-            let (source, ctx) = (source.clone(), ctx.clone());
+            let (source, ctx, biped) = (source.clone(), ctx.clone(), tag.clone());
             // A panic drops the sender, and the card lists nothing.
             crate::app::shell::worker::spawn_background("listing a biped's weapons", move || {
                 let reader = TagReader::new(&source);
-                let (path, extension) = unit.rsplit_once('.').unwrap_or((unit.as_str(), "biped"));
-                let listed = reader
-                    .load(path, extension, *b"bipd")
-                    .map(|biped| crate::app::model_preview::weapons::list_unit_weapons(&reader, &biped))
-                    .unwrap_or_default();
-                let _ = sender.send(
-                    listed
-                        .into_iter()
-                        .map(|weapon| {
-                            let dual = weapon.dual || weapon.only_dual;
-                            ListedWeapon { option: weapon.option, dual }
-                        })
-                        .collect(),
-                );
+                let _ = sender.send(list_hud_weapons(&reader, &biped));
                 ctx.request_repaint();
             });
             state.weapon_list = WeaponList::Listing(receiver);
@@ -1445,13 +1461,7 @@ fn draw_weapon_rows(ui: &mut Ui, rows: &mut CardRows, label_width: f32, state: &
             continue;
         }
         // Only a weapon that can be dual wielded goes in the left hand.
-        let offered: Option<Vec<&WeaponOption>> = listed.map(|weapons| {
-            weapons
-                .iter()
-                .filter(|weapon| layer != Layer::Secondary || weapon.dual)
-                .map(|weapon| &weapon.option)
-                .collect()
-        });
+        let offered = listed.map(|weapons| offered_weapons(weapons, layer));
         let pick = weapon_dropdown(
             ui,
             rows,
@@ -1959,7 +1969,9 @@ fn draw_screen(ui: &mut Ui, view: Rect, fit: Rect, state: &mut HudPreviewState) 
     let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     // fixed: the scene's own background, chosen in the View menu
     painter.rect_filled(clip, 0.0, egui::Color32::from_rgb(channel(red), channel(green), channel(blue)));
-    if let Some(callback) = super::gpu::hud_paint_callback(ui.ctx(), &state.gpu_owner, ui.scope_id(), Arc::clone(&scene), rect, clip) {
+    if let Some(callback) = super::gpu::hud_paint_callback(
+        ui.ctx(), &state.gpu_owner, ui.scope_id(), Arc::clone(&scene), rect, clip.intersect(painter.clip_rect()),
+    ) {
         painter.with_clip_rect(rect).add(callback);
     }
 

@@ -348,7 +348,8 @@ struct OverlayCache {
 }
 
 /// The tab's overlay for this frame: the static kinds from the cache when
-/// nothing they read changed, the dynamic kinds built now.
+/// nothing they read changed, the dynamic kinds built now. Before input the
+/// panel needs only the pick markers; it can skip copying cached lines and labels.
 #[allow(clippy::too_many_arguments)]
 pub fn frame_overlay(
     ctx: &egui::Context,
@@ -356,9 +357,11 @@ pub fn frame_overlay(
     document: Option<&TagFile>,
     loaded: &LoadedLevel,
     index: &PlacementIndex,
-    editor: &EditorTabState,
+    selection: &Selection,
+    hover: Option<SubjectRef>,
     view: &View,
     subjects: Option<Arc<SubjectTable>>,
+    pick_only: bool,
 ) -> Arc<FrameOverlay> {
     let game = loaded.level.scenario.game;
     // While a task is edited in the AI Objectives window its areas draw,
@@ -372,8 +375,8 @@ pub fn frame_overlay(
         level: loaded.id,
         subjects: subjects_at,
         state: state.clone(),
-        selection: editor.selection.clone(),
-        hover: editor.hover,
+        selection: selection.clone(),
+        hover,
         hidden: hidden.clone(),
         area_zone,
         task_areas: with_tab_state::<ai::TaskAreaTypes, _>(ctx, tab_key, |task| task.clone()),
@@ -385,7 +388,7 @@ pub fn frame_overlay(
         loaded,
         document,
         index,
-        selection: &editor.selection,
+        selection,
         hidden_nodes: &hidden,
         state: &state,
         view,
@@ -405,12 +408,33 @@ pub fn frame_overlay(
             statics
         }
     };
-    let mut out = (*statics).clone();
-    out.extend(build_where(&cx, |kind| kind.dynamic));
+    let mut out = if pick_only && !blam_render::render::render::frame_caches_off("campaign_ui") {
+        OverlayOut { markers: statics.markers.clone(), ..OverlayOut::default() }
+    } else {
+        (*statics).clone()
+    };
+    let caches_off = blam_render::render::render::frame_caches_off("campaign_pick");
+    let markers_only = pick_only && !caches_off;
+    out.extend(build_where(&cx, |kind| {
+        // These producers append only drawing geometry. Their render-time
+        // pass still runs with the camera and selection after input.
+        kind.dynamic
+            && !(markers_only
+                && matches!(kind.key, grid::GRID | structure::STRUCTURE_COLLISION | objects::COLLISION_MODELS | objects::PHYSICS_MODELS))
+    }));
+    if markers_only && cx.is_on(grid::GRID) {
+        // Held height can be initialized by the pre-input pointer, so follow
+        // it here even though the grid's geometry has no pick markers.
+        grid::follow_pointer(&cx);
+    }
     // Sapien's automatic wireframe with the camera outside the BSP (no
     // toggle: `debug_structure_automatic` is on and on no menu).
-    if let Some(outside) = outside_bsp::frame(ctx, tab_key, loaded, view.position) {
-        out.extend(outside);
+    if caches_off {
+        if let Some(outside) = outside_bsp::frame(ctx, tab_key, loaded, view.position) {
+            out.extend(outside);
+        }
+    } else {
+        outside_bsp::append_frame(ctx, tab_key, loaded, view.position, markers_only, &mut out);
     }
     Arc::new(FrameOverlay { out, see_through: state.see_through, labels: state.labels })
 }

@@ -437,8 +437,7 @@ pub(in crate::app::model_preview) fn draw_model_layer_toggles(
         return false;
     }
     ui.spacing_mut().item_spacing.x = 4.0;
-    let has_collision = overlay_layer_available(data, state, RenderModelLayer::Collision);
-    let has_physics = overlay_layer_available(data, state, RenderModelLayer::Physics);
+    let (has_collision, has_physics) = overlay_layers_available(data, state);
     // Each toggle drawn, whether it can be used, and what a click asked.
     let mut drawn = Vec::new();
     let mut toggle = |ui: &mut Ui, layer: ModelLayer, enabled: bool, disabled_tip: Option<&str>| {
@@ -802,6 +801,35 @@ pub(in crate::app::model_preview) fn overlay_layer_available(
             .batches
             .iter()
             .any(|batch| batch.layer == layer)
+}
+
+/// The header measures and draws the same controls on each pass. Overlay
+/// merges replace the mesh; the pending state still allows both controls.
+pub(super) fn overlay_layers_available(data: &ModelPreviewData, state: &mut ModelPreviewState) -> (bool, bool) {
+    if super::frame_caches_off() {
+        return (
+            overlay_layer_available(data, state, RenderModelLayer::Collision),
+            overlay_layer_available(data, state, RenderModelLayer::Physics),
+        );
+    }
+    if !state.overlays_loaded {
+        return (true, true);
+    }
+    if let Some((mesh, collision, physics)) = state.overlay_layer_memo
+        && mesh == data.mesh_id
+    {
+        return (collision, physics);
+    }
+    let (mut collision, mut physics) = (false, false);
+    for batch in &data.model.batches {
+        collision |= batch.layer == RenderModelLayer::Collision;
+        physics |= batch.layer == RenderModelLayer::Physics;
+        if collision && physics {
+            break;
+        }
+    }
+    state.overlay_layer_memo = Some((data.mesh_id, collision, physics));
+    (collision, physics)
 }
 
 pub(in crate::app::model_preview) fn model_view_icon_checkbox(

@@ -241,6 +241,7 @@ pub(in crate::app) fn draw_model_preview_panel(
         };
 
         let mut requests = SetupRequests::default();
+        super::vehicle::advance_jeep(ui.ctx(), &data, state);
         draw_setup_resize_handle(ui, &rects, page.width(), model_setup_width);
         in_rect(ui, rects.preview, "model_preview_viewport_card", |ui| {
             draw_preview_card(ui, &panel, state, &mut requests, rects.preview.height());
@@ -294,6 +295,11 @@ pub(in crate::app) fn draw_model_preview_panel(
 /// and the zoom the change of radius.
 fn relayout_in_place(data: &mut ModelPreviewData, state: &mut ModelPreviewState) {
     use crate::app::model_preview::common::camera::preview_center_radius;
+    if !super::frame_caches_off()
+        && data.model.decorators.as_ref().is_none_or(|set| set.layout == state.decorator_layout)
+    {
+        return;
+    }
     let mesh = data.mesh_id;
     let (center, radius) = preview_center_radius(&data.model);
     crate::app::model_preview::decorators::relayout(data, state.decorator_layout);

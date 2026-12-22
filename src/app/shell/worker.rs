@@ -271,6 +271,11 @@ pub(in crate::app) enum WorkerMessage {
         kit: KitId,
         checks: Vec<OpenTagCheck>,
     },
+    ExternalFilesChecked {
+        kit: KitId,
+        session: u64,
+        result: Result<crate::app::documents::disk_changes::ExternalChanges, String>,
+    },
     /// Where one unopened referrer points at the "References to" target, read
     /// and walked off the UI thread.
     RefJumpOccurrences {
@@ -631,7 +636,8 @@ pub(in crate::app) enum WorkerMessage {
     /// Incremental metadata-backed index refresh finished for a loose-folder source.
     EntryIndexRefreshed {
         stamp: KitStamp,
-        result: Result<EntryIndexRefresh, String>,
+        source_session: u64,
+        result: Result<crate::app::kits::loading::PreparedEntryIndexRefresh, String>,
     },
     /// Entry index cache save finished after a full scan or incremental refresh.
     EntryIndexSaved {

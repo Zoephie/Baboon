@@ -6,6 +6,7 @@ use crate::app::mods::in_place::ContainerSaveRoute;
 use crate::app::mods::in_place::container_save_route;
 use crate::app::kits::KitMut;
 use crate::app::tag_ops::rename_in_place::rekey_tag_in_kit;
+use crate::core::fs_atomic::save_tag;
 
 use std::time::Instant;
 use std::fmt::Write as _;
@@ -551,9 +552,7 @@ impl Baboon {
         let save = self.prepare_loose_save(key)?;
         let active = self.model.active;
         let doc = &self.model.kits[active].parsed_tags[key];
-        doc.tag()
-            .write_atomic(&save.output)
-            .map_err(|error| error.to_string())?;
+        save_tag(doc.tag(), &save.output).map_err(|error| error.to_string())?;
         let written = LooseWritten {
             stamp: doc.content_stamp(),
             dependencies: dependencies_of(doc.tag()),
@@ -580,8 +579,7 @@ impl Baboon {
         let (panic_key, panic_save) = (key.to_owned(), save.clone());
         self.spawn_job(
             move || {
-                let result = tag
-                    .write_atomic(&output)
+                let result = save_tag(&tag, &output)
                     .map(|()| LooseWritten {
                         stamp,
                         dependencies: dependencies_of(&tag),
@@ -881,8 +879,7 @@ impl Baboon {
         let (panic_key, panic_output) = (key.to_owned(), output.clone());
         self.spawn_job(
             move || {
-                let result = tag
-                    .write_atomic(&output)
+                let result = save_tag(&tag, &output)
                     .map(|()| LooseWritten {
                         stamp,
                         dependencies: dependencies_of(&tag),
@@ -1261,6 +1258,10 @@ mod tests {
         let path = root.join("objects/crate.model");
         let mut tag = TagFile::new(locate_definitions_root().join("halo3_mcc/model.json")).unwrap();
         tag.write_atomic(&path).unwrap();
+        let old_bytes = fs::read(&path).unwrap();
+        let old_files = crate::core::test_kits::guarded_temp_dir("before-save");
+        let old_file = old_files.path().join("crate.model");
+        fs::hard_link(&path, &old_file).unwrap();
         let names = TagNameIndex::default();
         let entries =
             crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
@@ -1278,7 +1279,11 @@ mod tests {
             .parsed_tags
             .insert(entry.key.clone(), TagDocument::modified(tag));
 
+        let new_bytes = app.model.kits[0].parsed_tags[&entry.key].tag().write_atomic_bytes().unwrap();
         let saved = app.save_tag_by_key(&entry.key);
+        assert_ne!(new_bytes, old_bytes);
+        assert_eq!(fs::read(&path).unwrap(), new_bytes);
+        assert_eq!(fs::read(&old_file).unwrap(), old_bytes, "Save replaced the path without rewriting the original file");
         let refresh = crate::core::source::refresh_entry_index(game.as_str(), &root, &names);
         let referrers = app.model.kits[0]
             .source

@@ -1749,7 +1749,7 @@ pub(in crate::app) fn rewrite_references_in_entries(
                 entry.display_path
             )));
         }
-        if let Err(error) = tag.write_atomic(path) {
+        if let Err(error) = crate::core::fs_atomic::save_tag(&tag, path) {
             result.failed.push((
                 entry.display_path.clone(),
                 format!("could not write: {error}"),
@@ -2524,15 +2524,18 @@ mod tests {
         let new_key = kit.key("testing/example.new_hud_definition");
         // A background scan sees the changed filesystem before the move's
         // completion message reaches the UI. Use the real message handlers.
+        let refresh = EntryIndexRefresh {
+            added: 1,
+            removed: 1,
+            removed_keys: vec![old_key.clone()],
+            ..EntryIndexRefresh::all_touched(done.all_entries.clone())
+        };
+        let source_session = app.model.kits[0].source_session;
         app.apply_worker_message(
             WorkerMessage::EntryIndexRefreshed {
                 stamp,
-                result: Ok(EntryIndexRefresh {
-                    added: 1,
-                    removed: 1,
-                    removed_keys: vec![old_key.clone()],
-                    ..EntryIndexRefresh::all_touched(done.all_entries.clone())
-                }),
+                source_session,
+                result: Ok(crate::app::kits::loading::PreparedEntryIndexRefresh::new(refresh)),
             },
             &ctx(),
         );

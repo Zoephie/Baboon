@@ -458,6 +458,40 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
     );
 }
 
+#[test]
+fn halo_ce_grunt_collision_uses_both_full_region_names() {
+    let Some(tags) = kit_root(GameId::HaloCe) else { return };
+    let source = TagSource::LooseFolder {
+        root: tags,
+        game: Some(GameId::HaloCe),
+        definitions_root: crate::core::bundled::locate_definitions_root(),
+    };
+    let path = r"characters\grunt\grunt";
+    let object = load_referenced_tag_from_source(&source, path, "biped", *b"bipd").unwrap();
+    let render = load_referenced_tag_from_source(&source, path, "gbxmodel", *b"mod2").unwrap();
+    let mut preview = build_render_preview(&render, None).unwrap();
+    let collision = blam_sim::physics::collision_models_halo1::halo1_object_collision_overlay(
+        &object, &crate::app::model_preview::load::TagReader::new(&source),
+    ).unwrap().expect("grunt collision");
+    merge_preview_append(&mut preview, &collision);
+    let arms = "perm arms and legs";
+    let head = "perm head and back";
+    assert_eq!(preview.regions.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), [arms, head]);
+    let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
+    let mut state = ModelPreviewState { overlays_loaded: true, show_render: true, show_collision: true, ..Default::default() };
+    reset_model_preview_selection(&mut state, &data, None);
+    for choice in ["base00", "shellback"] {
+        state.region_selections.get_mut(head).unwrap().permutation = choice.into();
+        let visible = frame::visible_batch_indices(&data.model, &state);
+        for layer in [RenderModelLayer::Render, RenderModelLayer::Collision] {
+            let cells: std::collections::BTreeSet<_> = visible.iter().map(|&i| &data.model.batches[i])
+                .filter(|b| b.layer == layer)
+                .map(|b| (b.region_name.as_str(), b.permutation_name.as_str())).collect();
+            assert_eq!(cells, [(arms, "base00"), (head, choice)].into());
+        }
+    }
+}
+
 /// The collision toggle disables only once the overlays have landed
 /// without a collision layer.
 #[test]
@@ -1438,6 +1472,9 @@ fn the_weapon_picker_filters_only_a_list_that_scrolls() {
     let shotgun = weapon("rifle", "shotgun");
     let many = vec![&shotgun; 15];
     assert!(weapon_picker_scrolls(&many, 20.0));
+    let ce = weapon("", "pistol");
+    assert!(!weapon_picker_scrolls(&[&ce; 14], 20.0), "no blank heading for classless CE weapons");
+    assert!(weapon_picker_scrolls(&[&shotgun; 14], 20.0), "the rifle heading takes a row");
 
     assert!(weapon_matches(&few[0], ""));
     assert!(weapon_matches(&few[1], "rifle"));
@@ -1650,6 +1687,425 @@ impl SetupBody {
         self.frame(data, state, vec![egui::Event::PointerMoved(at)]);
         self.frame(data, state, vec![button(true)]);
         self.frame(data, state, vec![button(false)]);
+    }
+}
+
+/// The CE engine reads the same inputs as the model, including with Game
+/// Shaders off. Click the real setup card and inspect both activity and value.
+#[test]
+fn ce_warthog_simulation_drives_releases_and_resets_per_tab() {
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::app::model_preview::load::TagReader;
+    use blam_sim::objects::objects_halo1::{load_ce_object, object_states};
+    let Some(source) = kit_source(GameId::HaloCe) else { return };
+    for (path, game_shaders) in [(r"vehicles\warthog\warthog", false), (r"vehicles\warthog\mp_warthog", true)] {
+        let reader = TagReader::with_game_shaders(&source, game_shaders);
+        let tag = reader.load(path, "vehicle", *b"vehi").unwrap();
+        let object = load_ce_object(&reader, &tag, &Default::default()).unwrap();
+        let data = ModelPreviewData::of(path.into(), object);
+        let mut state = ModelPreviewState { game_shaders, ..Default::default() };
+        let other = ModelPreviewState::default();
+        let mut body = SetupBody::new();
+        let read = |s: &ModelPreviewState| {
+            let samples = object_states(&data.object, data.geometry_id, &s.ce.function_inputs, &s.ce.shots, 0.0);
+            let own = &samples[0];
+            let values = crate::app::audio::scene::ce_function_values_active(
+                &["C out".to_owned(), "A out".to_owned()], own.outputs, own.active,
+            );
+            eprintln!("{path} driver and engine: {:?}, active {:?}, audio {values:?}", own.outputs, own.active);
+            (own.outputs[2], values[0].1, values[1].1)
+        };
+        let button = |texts: &[(String,egui::Rect)], label: &str| {
+            texts.iter().find(|(text,_)| text == label).unwrap_or_else(|| panic!("missing {label}: {texts:?}")).1.center()
+        };
+        let (speed, scale, power) = read(&state);
+        assert!(speed == 0.0 && scale.is_nan() && power.is_nan());
+        body.frame(&data, &mut state, vec![]);
+        let texts = body.frame(&data, &mut state, vec![]);
+        assert!(texts.iter().any(|(text, _)| text == "Driver seat power"));
+        assert!(texts.iter().any(|(text, _)| text == "Engine input"));
+        body.click(&data, &mut state, button(&texts, "Drive"));
+        assert_eq!(read(&state), (0.5, 0.5, 1.0));
+        assert!(read(&other).1.is_nan(), "a second preview with the same geometry stays parked");
+        let texts = body.frame(&data, &mut state, vec![]);
+        body.click(&data, &mut state, button(&texts, "Release driver"));
+        let (speed, scale, power) = read(&state);
+        assert!(speed == 0.5 && scale.is_nan() && power.is_nan(), "inactive with a nonzero magnitude");
+        body.click(&data, &mut state, button(&texts, "Drive"));
+        assert_eq!(read(&state), (0.5, 0.5, 1.0));
+        let texts = body.frame(&data, &mut state, vec![]);
+        body.click(&data, &mut state, SetupBody::reset_of(&texts, "Simulation"));
+        assert!(state.ce.function_inputs.is_empty());
+        let (speed, scale, power) = read(&state);
+        assert!(speed == 0.0 && scale.is_nan() && power.is_nan());
+    }
+}
+
+#[test]
+fn halo2_warthog_simulation_distinguishes_idle_drive_and_release() {
+    use crate::app::model_preview::harness::kit::kit_preview_with;
+    use crate::app::model_preview::load::PreviewLoadSettings;
+    use blam_sim::objects::function_exports_halo2::Halo2JeepEngine;
+    let Some(root) = kit_root(GameId::Halo2) else { return };
+    for game_shaders in [false, true] {
+        let settings = PreviewLoadSettings { game_shaders, ..Default::default() };
+        let data = kit_preview_with(&root, GameId::Halo2, r"objects\vehicles\warthog\warthog", "vehicle", *b"vehi", &settings);
+        let engine = data.halo2_jeep.expect("Halo 2 human jeep engine");
+        assert_eq!(engine.maximum_angular_velocity, 7.75);
+        let functions = data.object_functions.as_ref().expect("audio needs the functions even without shaders");
+        let mut state = ModelPreviewState { game_shaders, ..Default::default() };
+        let other = ModelPreviewState::default();
+        let mut body = SetupBody::new();
+        let key = data.geometry_id;
+        let names = ["sound_engine_power".to_owned(), Halo2JeepEngine::CONTROL.to_owned()];
+        let check = |s: &ModelPreviewState, rpm, controlled| {
+            let values = functions.values_with_activity(&s.function_inputs, key, &names, 0.0, 0);
+            let drawn = frame::object_function_values(&data, &s.function_inputs, 0.0);
+            eprintln!("H2 shaders={game_shaders}: RPM {rpm}, {values:?}");
+            assert_eq!(drawn[Halo2JeepEngine::RPM], rpm);
+            assert_eq!(values[0].2, controlled);
+            assert_eq!(values[1].2, controlled);
+            assert_eq!(values[1].1, if controlled { 1.0 } else { 0.0 });
+            assert_eq!(drawn["sound_engine_power"], values[0].1);
+            if controlled {
+                assert_eq!(values[0].1, rpm);
+            }
+        };
+        let click = |body: &mut SetupBody, s: &mut ModelPreviewState, name: &str| {
+            let texts = body.frame(&data, s, vec![]);
+            let at = texts.iter().find(|(label, _)| label == name).unwrap_or_else(|| panic!("{name} absent: {texts:?}")).1.center();
+            body.click(&data, s, at);
+        };
+        body.frame(&data, &mut state, vec![]);
+        check(&state, 0.0, false);
+        click(&mut body, &mut state, "Idle");
+        check(&state, 0.0, true);
+        click(&mut body, &mut state, "Drive");
+        check(&state, 0.5, true);
+        check(&other, 0.0, false);
+        click(&mut body, &mut state, "Release driver");
+        check(&state, 0.5, false);
+        click(&mut body, &mut state, "Drive");
+        state.function_inputs.insert(key, "integrated_light_power", 0.625);
+        let texts = body.frame(&data, &mut state, vec![]);
+        body.click(&data, &mut state, SetupBody::reset_of(&texts, "Simulation"));
+        check(&state, 0.0, false);
+        assert_eq!(state.function_inputs.get(key, "integrated_light_power"), Some(0.625));
+        assert!(!state.function_inputs.contains(key, Halo2JeepEngine::CONTROL));
+        assert!(!state.function_inputs.contains(key, Halo2JeepEngine::RPM));
+    }
+}
+
+#[test]
+fn gen3_warthog_controls_feed_the_live_graph_and_reset_per_tab() {
+    use crate::app::model_preview::harness::kit::kit_preview_with;
+    use crate::app::model_preview::load::PreviewLoadSettings;
+    use blam_sim::units::vehicle_type_human_jeep::JeepExports;
+    for game in [GameId::Halo3, GameId::Halo3Odst, GameId::HaloReach] {
+        let Some(root) = kit_root(game) else { continue };
+        let path = if game == GameId::HaloReach { r"objects\vehicles\human\warthog\warthog" } else { r"objects\vehicles\warthog\warthog" };
+        for game_shaders in [false, true] {
+            let settings = PreviewLoadSettings { game_shaders, ..Default::default() };
+            let data = kit_preview_with(&root, game, path, "vehicle", *b"vehi", &settings);
+            let key = data.geometry_id;
+            let graph = data.object_functions.as_ref().expect("vehicle graph");
+            assert_eq!(data.gen3_jeep.as_ref().unwrap().maximum_angular_velocity, 9.5);
+            let mut state = ModelPreviewState { game_shaders, ..Default::default() };
+            let mut body = SetupBody::new();
+            let names = ["sound_engine_power".to_owned(), JeepExports::CONTROL.to_owned(), JeepExports::POWER.to_owned()];
+            let check = |state: &ModelPreviewState, occupied, power: f32, powered| {
+                let values = graph.values_with_activity(&state.function_inputs, key, &names, 0.0, 0);
+                let drawn = frame::object_function_values(&data, &state.function_inputs, 0.0);
+                eprintln!("{game:?} shaders={game_shaders}: {values:?}");
+                assert_eq!((values[0].2, values[1].2, values[2].2), (occupied, occupied, powered));
+                assert!((values[0].1 - power).abs() < 1e-6);
+                assert_eq!(drawn["sound_engine_power"], values[0].1);
+            };
+            let click = |body: &mut SetupBody, state: &mut ModelPreviewState, name: &str| {
+                let texts = body.frame(&data, state, vec![]);
+                let at = texts.iter().find(|(label, _)| label == name).unwrap_or_else(|| panic!("{name} absent: {texts:?}")).1.center();
+                body.click(&data, state, at);
+            };
+            body.frame(&data, &mut state, vec![]);
+            check(&state, false, 0.0, false);
+            click(&mut body, &mut state, "Idle");
+            check(&state, true, 0.0, true);
+            click(&mut body, &mut state, "Drive");
+            check(&state, true, 0.5438932, true);
+            check(&ModelPreviewState::default(), false, 0.0, false);
+            click(&mut body, &mut state, "Shift");
+            for _ in 0..7 {
+                body.frame(&data, &mut state, vec![]);
+                super::vehicle::advance_jeep(&body.context, &data, &mut state);
+                let first = state.function_inputs.get(key, JeepExports::POWER).unwrap();
+                super::vehicle::advance_jeep(&body.context, &data, &mut state);
+                assert_eq!(state.function_inputs.get(key, JeepExports::POWER), Some(first));
+            }
+            let dip = state.function_inputs.get(key, JeepExports::POWER).unwrap();
+            assert!(dip < 0.5 && dip > 0.0, "{game:?}: expected the shift dip, got {dip}");
+            state.function_inputs.insert(key, JeepExports::POWER, 0.125);
+            for _ in 0..35 {
+                body.frame(&data, &mut state, vec![]);
+                super::vehicle::advance_jeep(&body.context, &data, &mut state);
+            }
+            assert_eq!(state.function_inputs.get(key, JeepExports::POWER), Some(0.125));
+            state.function_inputs.remove(key, JeepExports::POWER);
+            check(&state, true, 0.5438932, true);
+            click(&mut body, &mut state, "Release driver");
+            check(&state, false, 0.0, false);
+            assert_eq!(state.function_inputs.get(key, JeepExports::RPM), Some(0.5));
+            click(&mut body, &mut state, "Drive");
+            let texts = body.frame(&data, &mut state, vec![]);
+            body.click(&data, &mut state, SetupBody::reset_of(&texts, "Simulation"));
+            check(&state, false, 0.0, false);
+            assert!(state.jeep.is_none());
+            assert_eq!(state.function_inputs.get(key, JeepExports::POWER), None);
+        }
+    }
+}
+
+#[test]
+fn wwise_warthog_simulation_advances_once_per_frame_and_resets() {
+    use crate::app::model_preview::harness::kit::kit_preview_with;
+    use crate::app::model_preview::load::PreviewLoadSettings;
+    use blam_sim::units::vehicle_type_human_jeep::JeepExports;
+    for (game, path) in [
+        (GameId::Halo4, r"objects\vehicles\human\storm_warthog\storm_warthog"),
+        (GameId::Halo2Amp, r"objects\vehicles\h2a_warthog\h2a_warthog"),
+    ] {
+        let Some(root) = kit_root(game) else { continue };
+        for game_shaders in [false, true] {
+            let settings = PreviewLoadSettings { game_shaders, ..Default::default() };
+            let data = kit_preview_with(&root, game, path, "vehicle", *b"vehi", &settings);
+            let key = data.geometry_id;
+            let engine = data.gen3_jeep.as_ref().unwrap();
+            let params = engine.audio_speed.expect("fake audio speed settings");
+            assert_eq!((params.increase, params.boost_increase, params.decrease), (0.002,0.002,0.02));
+            assert_eq!((params.non_boost_limit, params.max_speed_scale), (1.0,5.0));
+            let graph = data.object_functions.as_ref().unwrap();
+            let names = [JeepExports::CONTROL.to_owned(), JeepExports::AUDIO_SPEED.to_owned(), "sound_engine_power".to_owned()];
+            let mut body = SetupBody::new();
+            let mut state = ModelPreviewState { game_shaders, ..Default::default() };
+            let check = |s: &ModelPreviewState, control: bool, expected: f32| {
+                let values = graph.values_with_activity(&s.function_inputs, key, &names, 0.0, 0);
+                eprintln!("{game:?} shaders={game_shaders}: {values:?}");
+                assert_eq!((values[0].2, values[2].2), (control, control));
+                assert!((values[1].1 - expected).abs() < 1e-6);
+                assert_eq!(frame::object_function_values(&data, &s.function_inputs, 0.0)["sound_engine_power"], values[2].1);
+            };
+            let click = |body: &mut SetupBody, s: &mut ModelPreviewState, name: &str| {
+                let texts = body.frame(&data, s, vec![]);
+                let at = texts.iter().find(|(label, _)| label == name).unwrap_or_else(|| panic!("{name} absent: {texts:?}")).1.center();
+                body.click(&data, s, at);
+            };
+            let advance = |body: &mut SetupBody, s: &mut ModelPreviewState, ticks| {
+                for _ in 0..ticks {
+                    body.frame(&data, s, vec![]);
+                    super::vehicle::advance_jeep(&body.context, &data, s);
+                    let once = s.function_inputs.get(key, JeepExports::AUDIO_SPEED);
+                    assert!(!s.function_inputs.contains(key, JeepExports::AUDIO_SPEED), "drawing a live sample created a manual override");
+                    super::vehicle::advance_jeep(&body.context, &data, s);
+                    assert_eq!(s.function_inputs.get(key, JeepExports::AUDIO_SPEED), once);
+                }
+            };
+            body.frame(&data, &mut state, vec![]);
+            check(&state, false, 0.0);
+            click(&mut body, &mut state, "Idle");
+            check(&state, true, 0.0);
+            click(&mut body, &mut state, "Drive");
+            advance(&mut body, &mut state, 100);
+            check(&state, true, 0.2);
+            check(&ModelPreviewState::default(), false, 0.0);
+            click(&mut body, &mut state, "Boost");
+            assert!(state.jeep.unwrap().drive.boost);
+            assert_eq!(state.function_inputs.get(key, "boost"), None, "audio boost is separate from the unit's boost function");
+            assert!((state.function_inputs.get(key, "speed_absolute").unwrap() - 0.3125).abs() < f32::EPSILON);
+            advance(&mut body, &mut state, 50);
+            check(&state, true, 0.3);
+            click(&mut body, &mut state, "Release driver");
+            check(&state, false, 0.3);
+            advance(&mut body, &mut state, 20);
+            check(&state, false, 0.0);
+            click(&mut body, &mut state, "Drive");
+            advance(&mut body, &mut state, 10);
+            check(&state, true, 0.02);
+            let texts = body.frame(&data, &mut state, vec![]);
+            body.click(&data, &mut state, SetupBody::reset_of(&texts, "Simulation"));
+            check(&state, false, 0.0);
+            assert!(state.jeep.is_none());
+            assert_eq!(state.function_inputs.get(key, JeepExports::AUDIO_SPEED), None);
+        }
+    }
+}
+
+/// Each gen3 game, whether its vehicles export their throttle, and whether
+/// they have a fake audio speed.
+const GEN3_JEEPS: [(GameId, bool, bool); 5] = [
+    (GameId::Halo3, false, false),
+    (GameId::Halo3Odst, false, false),
+    (GameId::HaloReach, true, false),
+    (GameId::Halo4, true, true),
+    (GameId::Halo2Amp, true, true),
+];
+
+/// A jeep of `game` whose one function maps `import` while a driver is
+/// aboard, as a stock mongoose's maps `engine_rpm`.
+fn jeep_data(game: GameId, import: &str, max_speed_scale: f32) -> ModelPreviewData {
+    use blam_sim::objects::object_functions::{FunctionFlags, ObjectFunction, ObjectFunctions};
+    use blam_sim::units::vehicle_type_human_jeep::{FakeAudioSpeed, JeepEngine, JeepExports};
+    use blam_tags::tag_function::{FunctionEncoding, H2Function};
+    let (_, exports_throttle, fakes_speed) = GEN3_JEEPS.into_iter().find(|(jeep, ..)| *jeep == game).expect("a gen3 game");
+    let preview = LoadedRenderModel { game: Some(game), ..LoadedRenderModel::default() };
+    let mut data = model_preview_data(String::new(), String::new(), preview, Vec::new());
+    data.gen3_jeep = Some(JeepEngine {
+        maximum_angular_velocity: 8.0,
+        audio_speed: fakes_speed.then_some(FakeAudioSpeed { increase: 0.1, boost_increase: 0.1, decrease: 0.1, non_boost_limit: 1.0, max_speed_scale }),
+        gear_ratios: vec![-1.0, 0.5, 1.0],
+        exports_throttle,
+    });
+    let curve = blam_tags::TagFunction::parse_encoded(FunctionEncoding::H2, &H2Function::new_constant(1.0).to_bytes()).expect("a constant");
+    data.object_functions = Some(ObjectFunctions {
+        functions: vec![ObjectFunction {
+            flags: FunctionFlags::default(),
+            import: import.to_owned(),
+            export: "sound_engine".to_owned(),
+            turn_off_with: JeepExports::CONTROL.to_owned(),
+            range: String::new(),
+            min_value: 0.0,
+            function: std::sync::Arc::new(curve),
+            scale_by: String::new(),
+        }],
+        ..Default::default()
+    });
+    data
+}
+
+/// The Simulation card shows for a driver's function of any export the jeep
+/// has, a mongoose's `engine_rpm` as much as a warthog's power, and offers
+/// what the vehicle exports: no velocity without a max speed scale.
+#[test]
+fn gen3_simulation_offers_what_each_jeep_exports() {
+    use blam_sim::units::vehicle_type_human_jeep::JeepExports;
+    for (game, throttle, fakes_speed) in GEN3_JEEPS {
+        for max_speed_scale in [0.0, 5.0] {
+            let speed = fakes_speed && max_speed_scale > 0.0;
+            for (import, shown) in [
+                (JeepExports::RPM, true),
+                (JeepExports::POWER, true),
+                (JeepExports::SPEED, true),
+                (JeepExports::CRUISING, true),
+                (JeepExports::AUDIO_SPEED, fakes_speed),
+                (JeepExports::IN_REVERSE, throttle),
+                ("jump", false),
+            ] {
+                let data = jeep_data(game, import, max_speed_scale);
+                let mut state = ModelPreviewState::default();
+                let mut body = SetupBody::new();
+                body.frame(&data, &mut state, vec![]);
+                let texts = body.frame(&data, &mut state, vec![]);
+                for (label, offered) in [
+                    ("Simulation", true),
+                    ("Drive", true),
+                    ("Gear ratio", true),
+                    ("Engine load", true),
+                    ("Throttle", throttle),
+                    ("Velocity", speed),
+                    ("Boost", speed),
+                    ("Audio speed", speed),
+                    ("Engine power", !speed),
+                ] {
+                    assert_eq!(
+                        texts.iter().any(|(text, _)| text == label),
+                        shown && offered,
+                        "{game:?} {import} at scale {max_speed_scale}: {label}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A reload of the same vehicle (a weapon, Game Shaders, a tag edit) goes on
+/// with its simulation, sampled on the engine it read; the page before it
+/// keeps its own sample until it has settled.
+#[test]
+fn a_reload_carries_the_vehicle_simulation() {
+    use blam_sim::units::vehicle_type_human_jeep::JeepExports;
+    for (game, ..) in GEN3_JEEPS {
+        let before = jeep_data(game, JeepExports::RPM, 5.0);
+        let mut after = jeep_data(game, JeepExports::RPM, 5.0);
+        after.gen3_jeep.as_mut().unwrap().maximum_angular_velocity = 16.0;
+        let (old, new) = (before.geometry_id, after.geometry_id);
+        let mut state = ModelPreviewState::default();
+        let mut body = SetupBody::new();
+        body.frame(&before, &mut state, vec![]);
+        let texts = body.frame(&before, &mut state, vec![]);
+        let drive = texts.iter().find(|(text, _)| text == "Drive").expect("Drive").1.center();
+        body.click(&before, &mut state, drive);
+        let driven = state.jeep.expect("driven").drive;
+        assert_eq!(state.function_inputs.get(old, JeepExports::RPM), Some(0.5), "{game:?}");
+
+        state.carry_function_inputs(old, &after);
+        state.forget_function_inputs_except(&[new, old]);
+        let carried = state.jeep.expect("the reload keeps the simulation");
+        assert_eq!((carried.geometry, carried.drive), (new, driven), "{game:?}");
+        assert_eq!(state.function_inputs.get(new, JeepExports::CONTROL), Some(1.0), "{game:?}");
+        assert_eq!(state.function_inputs.get(new, JeepExports::RPM), Some(0.25), "{game:?}: the engine it read");
+        assert_eq!(state.function_inputs.get(old, JeepExports::RPM), Some(0.5), "{game:?}: the settling page's");
+        for data in [&before, &after] {
+            let texts = body.frame(data, &mut state, vec![]);
+            assert_eq!(body.enabled_at(SetupBody::reset_of(&texts, "Simulation")), Some(true), "{game:?}: both pages show it driven");
+        }
+        state.forget_function_inputs_except(&[new]);
+        assert!(state.jeep.is_some());
+        assert_eq!(state.function_inputs.get(old, JeepExports::RPM), None, "{game:?}: settled");
+
+        // A reload that reads no jeep engine has nothing to simulate.
+        let mut parked = jeep_data(game, JeepExports::RPM, 5.0);
+        parked.gen3_jeep = None;
+        state.carry_function_inputs(new, &parked);
+        state.forget_function_inputs_except(&[parked.geometry_id]);
+        assert!(state.jeep.is_none(), "{game:?}");
+        assert_eq!(state.function_inputs.get(parked.geometry_id, JeepExports::RPM), None, "{game:?}");
+    }
+}
+
+/// A moving jeep asks for its next frame as the viewport does: at once with
+/// focus, on the slow timer without it.
+#[test]
+fn a_moving_jeep_waits_between_frames_without_focus() {
+    use blam_sim::units::vehicle_type_human_jeep::JeepExports;
+    use std::time::Duration;
+    let data = jeep_data(GameId::Halo3, JeepExports::RPM, 0.0);
+    let mut shifting = ModelPreviewState::default();
+    let mut body = SetupBody::new();
+    body.frame(&data, &mut shifting, vec![]);
+    let texts = body.frame(&data, &mut shifting, vec![]);
+    let shift = texts.iter().find(|(text, _)| text == "Shift").expect("Shift").1.center();
+    body.click(&data, &mut shifting, shift);
+    assert!(shifting.jeep.is_some_and(|jeep| jeep.drive.shift_counter.is_some()));
+    for focused in [true, false] {
+        let context = egui::Context::default();
+        let delay = |number: u32, state: &mut ModelPreviewState| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(100.0))),
+                time: Some(f64::from(number) / 60.0),
+                focused,
+                ..Default::default()
+            };
+            let output = crate::app::run_ui_test(&context, input, |ui| super::vehicle::advance_jeep(ui.ctx(), &data, state));
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        // The control: a parked jeep asks for nothing once egui has settled.
+        let mut parked = ModelPreviewState::default();
+        for number in 0..30 {
+            delay(number, &mut parked);
+        }
+        let rest = delay(30, &mut parked);
+        assert!(rest > Duration::from_secs(1), "focused {focused}: {rest:?} at rest");
+        let moving = delay(31, &mut shifting);
+        assert_eq!(moving.is_zero(), focused, "focused {focused}: {moving:?}");
+        assert!(moving < Duration::from_millis(100), "focused {focused}: {moving:?}");
     }
 }
 
@@ -2193,6 +2649,77 @@ fn a_still_page_leaves_the_selected_variant_and_selections_alone() {
     assert_eq!(still.region_selections["head"].permutation, "base");
     // Drawn live, the same selection is the base's, and is adopted.
     assert_eq!(drawn(true).selected_variant, None);
+}
+
+#[test]
+fn object_permutation_memos_follow_manual_picks_and_reloaded_variants() {
+    use super::functions::{active_variant, permutations_changed};
+    use crate::app::model_preview::selection::ActiveVariant;
+    use blam_sim::models::models::ModelVariant;
+
+    let load = |variants| model_preview_data(
+        "test".into(), "test".into(), LoadedRenderModel {
+            regions: vec![RenderModelPreviewRegion {
+                name: "head".into(),
+                permutations: vec!["base".into(), "helmet".into()],
+            }],
+            ..Default::default()
+        }, variants,
+    );
+    let data = load(vec![ModelVariant {
+        name: "helmeted".into(),
+        regions: std::collections::HashMap::from([("head".into(), "helmet".into())]),
+        hidden_regions: Default::default(),
+        muted_nodes: Vec::new(),
+    }]);
+    let mut state = ModelPreviewState::default();
+    reset_model_preview_selection(&mut state, &data, None);
+
+    let check = |data: &ModelPreviewData, state: &mut ModelPreviewState, changed, variant| {
+        for _ in 0..2 {
+            assert_eq!(permutations_changed(data, state), changed);
+            assert_eq!(active_variant(data, state), variant);
+        }
+    };
+    check(&data, &mut state, false, ActiveVariant::Base);
+    state.region_selections.get_mut("head").unwrap().permutation = "helmet".into();
+    check(&data, &mut state, true, ActiveVariant::Variant(0));
+    state.selected_variant = Some(0);
+    check(&data, &mut state, false, ActiveVariant::Variant(0));
+    state.region_selections.get_mut("head").unwrap().enabled = false;
+    check(&data, &mut state, true, ActiveVariant::Custom);
+    state.region_selections.get_mut("head").unwrap().enabled = true;
+    check(&data, &mut state, false, ActiveVariant::Variant(0));
+
+    let reloaded = load(Vec::new());
+    check(&reloaded, &mut state, true, ActiveVariant::Custom);
+    // The old page can still be drawn while a replacement settles.
+    check(&data, &mut state, false, ActiveVariant::Variant(0));
+}
+
+#[test]
+fn object_overlay_memo_follows_pending_state_and_mesh_merge() {
+    use super::view_menu::overlay_layers_available;
+    use crate::app::model_preview::data::NEXT_MODEL_GEOMETRY_ID;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    let mut data = model_preview_data(
+        "test".into(), "test".into(), LoadedRenderModel::default(), Vec::new(),
+    );
+    let mut state = ModelPreviewState::default();
+    assert_eq!(overlay_layers_available(&data, &mut state), (true, true));
+    state.overlays_loaded = true;
+    assert_eq!(overlay_layers_available(&data, &mut state), (false, false));
+    assert_eq!(overlay_layers_available(&data, &mut state), (false, false));
+    let before_merge = data.clone();
+    Arc::make_mut(&mut data.model).batches.push(RenderModelBatch {
+        layer: RenderModelLayer::Collision, ..Default::default()
+    });
+    data.mesh_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
+    assert_eq!(overlay_layers_available(&data, &mut state), (true, false));
+    assert_eq!(overlay_layers_available(&before_merge, &mut state), (false, false));
+    assert_eq!(overlay_layers_available(&data, &mut state), (true, false));
 }
 
 /// A unit holding a weapon asks for a load when its variant is picked after

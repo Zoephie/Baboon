@@ -1145,7 +1145,7 @@ fn rewrite_transactional(
             ));
         }
         transaction.will_modify(path)?;
-        tag.write_atomic(path)
+        crate::core::fs_atomic::save_tag(&tag, path)
             .map_err(|e| format!("Could not rewrite {}: {e}", entry.display_path))?;
         result.references_changed += changed;
         result.tags_changed += 1;

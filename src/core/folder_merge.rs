@@ -1,10 +1,11 @@
 //! Filesystem planning and rollback for recursive folder merges. Planning never
 //! writes; callers supply review decisions and recovery-copy destinations.
 use sha2::{Digest, Sha256};
+use blam_tags::io::atomic::{self, Commit};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    io::{Read, Write},
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -111,8 +112,6 @@ pub(crate) fn copy_backup(source: &Path, target: &Path) -> Result<(), String> {
             target.display()
         ));
     }
-    fs::copy(source, target)
-        .map_err(|e| format!("Could not preserve {}: {e}", source.display()))?;
     let mut times = fs::FileTimes::new();
     if let Ok(time) = metadata.modified() {
         times = times.set_modified(time);
@@ -120,11 +119,19 @@ pub(crate) fn copy_backup(source: &Path, target: &Path) -> Result<(), String> {
     if let Ok(time) = metadata.accessed() {
         times = times.set_accessed(time);
     }
-    fs::OpenOptions::new()
-        .write(true)
-        .open(target)
-        .and_then(|file| file.set_times(times))
-        .map_err(|e| e.to_string())
+    let mut input = fs::File::open(source).map_err(|e| e.to_string())?;
+    atomic::replace_file(
+        target,
+        Commit::Rename,
+        |output| -> io::Result<()> {
+            io::copy(&mut input, output)?;
+            output.flush()?;
+            output.get_ref().set_times(times)?;
+            output.get_ref().set_permissions(metadata.permissions())
+        },
+        |_| Ok(()),
+    )
+    .map_err(|e| format!("Could not preserve {}: {e}", source.display()))
 }
 
 #[derive(Clone, Debug)]
@@ -734,24 +741,31 @@ impl Transaction {
             if let Some(parent) = item.target.parent() {
                 self.directory(parent)?;
             }
-            if item.replace {
-                fs::remove_file(&item.target).map_err(|e| e.to_string())?;
-                self.changed.insert(item.target.clone());
-            }
-            let mut output = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&item.target)
-                .map_err(|e| format!("Could not create {}: {e}", item.target.display()))?;
-            self.owned_files.insert(item.target.clone());
-            self.changed.insert(item.target.clone());
             let mut input = fs::File::open(&item.source).map_err(|e| e.to_string())?;
-            std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
-            output.flush().map_err(|e| e.to_string())?;
-            if let Ok(modified) = input.metadata().and_then(|m| m.modified()) {
-                output
-                    .set_times(fs::FileTimes::new().set_modified(modified))
-                    .map_err(|e| e.to_string())?;
+            let modified = input.metadata().and_then(|m| m.modified()).ok();
+            let copy = |output: &mut BufWriter<fs::File>| -> io::Result<()> {
+                io::copy(&mut input, output)?;
+                output.flush()?;
+                if let Some(modified) = modified {
+                    output.get_ref().set_times(fs::FileTimes::new().set_modified(modified))?;
+                }
+                Ok(())
+            };
+            if item.replace {
+                atomic::replace_file(&item.target, Commit::Rename, copy, |_| Ok(()))
+                    .map_err(|e| format!("Could not replace {}: {e}", item.target.display()))?;
+                self.owned_files.insert(item.target.clone());
+                self.changed.insert(item.target.clone());
+            } else {
+                let output = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&item.target)
+                    .map_err(|e| format!("Could not create {}: {e}", item.target.display()))?;
+                self.owned_files.insert(item.target.clone());
+                self.changed.insert(item.target.clone());
+                let mut copy = copy;
+                copy(&mut BufWriter::new(output)).map_err(|e| e.to_string())?;
             }
         }
         Ok(())
@@ -1262,6 +1276,22 @@ mod tests {
         assert_eq!(fs::read(tree.0.join("source/a")).unwrap(), b"incoming");
         assert_eq!(fs::read(tree.0.join("target/a")).unwrap(), b"existing");
     }
+    #[test]
+    fn a_failed_replacement_leaves_the_existing_file_in_place_before_rollback() {
+        let tree = Tree::new();
+        tree.write("source/a", b"incoming");
+        tree.write("target/a", b"existing");
+        let plan = tree.scan().plan(|_| Ok(Choice::Replace), &|| false).unwrap();
+        let mut transaction = Transaction::new().unwrap();
+        let result = transaction.apply(&plan, |_| {
+            fs::remove_file(tree.0.join("source/a")).unwrap();
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(tree.0.join("target/a")).unwrap(), b"existing");
+        transaction.rollback("failed");
+    }
+
     #[test]
     fn rollback_restores_replacements_referrers_and_removed_empty_folders() {
         let tree = Tree::new();

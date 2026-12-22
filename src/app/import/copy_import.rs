@@ -1319,7 +1319,7 @@ fn fix_ported_dependencies_job(
             if let Some(undo) = undo.as_mut() {
                 undo.journal.will_modify(path)?;
             }
-            tag.write_atomic(path)
+            crate::core::fs_atomic::save_tag(&tag, path)
                 .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
             fixed += report.fixed;
             tags += 1;
@@ -1968,7 +1968,7 @@ fn apply_copy_import(
                 ));
             }
             transaction.will_modify(&file.target)?;
-            tag.write_atomic(&file.target)
+            crate::core::fs_atomic::save_tag(&tag, &file.target)
                 .map_err(|e| format!("Could not save {}: {e}", file.target.display()))?;
             references_fixed += changed;
         }

@@ -3,6 +3,7 @@
 use super::*;
 use blam_sim::sound::sound_commands::ExternalSourceBinding;
 use blam_sim::sound::sound_definitions::{ExternalVoiceEmitter, read_wwise_sound_events};
+use blam_sim::sound::sound_definitions_halo1::inline_permutation_samples;
 
 /// The `sound` (`snd!`) tag group.
 pub(in crate::app) fn is_sound_group(group_tag: u32) -> bool {
@@ -57,7 +58,7 @@ pub(in crate::app::editor) struct SoundPermRow {
     pub(in crate::app::editor) inline_bytes: usize,
 }
 
-/// A Halo CE permutation's audio with the pieces chained after it: the bytes of
+/// A Halo CE or Halo 2 permutation's audio with the pieces chained after it: the bytes of
 /// each, end to end, and where each starts (empty when there is one piece).
 ///
 /// CE stores a long sound, mostly music, as a chain: the pitch range's first
@@ -78,8 +79,7 @@ pub(in crate::app::editor) fn inline_permutation_chain(
     let permutations = pitch_range.block_containing("permutation")?;
     let samples = |index: usize| -> Option<Vec<u8>> {
         let perm = permutations.element(index)?;
-        let data = perm.field(perm.field_ci("samples").map(|f| f.name())?)?.as_data()?;
-        (!data.is_empty()).then(|| data.to_vec())
+        inline_permutation_samples(&perm).map(<[u8]>::to_vec)
     };
     let mut bytes = samples(perm_index)?;
     let mut offsets = vec![0];
@@ -125,8 +125,8 @@ pub(super) fn chained_pieces(pitch_range: &TagStruct, permutations: &TagBlock, p
 pub(super) fn permutation_samples_len(permutations: &TagBlock, index: usize) -> usize {
     permutations
         .element(index)
-        .and_then(|perm| perm.field(perm.field_ci("samples").map(|f| f.name())?)?.as_data().map(<[u8]>::len))
-        .unwrap_or(0)
+        .and_then(|perm| inline_permutation_samples(&perm))
+        .map_or(0, <[u8]>::len)
 }
 
 /// The permutation chained after `index`, if it names one in range.
@@ -414,10 +414,7 @@ pub(in crate::app::editor) fn sound_permutation_rows_for_game(
                 .and_then(|full| read_name_text(&perm, full))
                 .unwrap_or_default();
             let name = if name_raw.is_empty() { format!("#{perm_index}") } else { name_raw.clone() };
-            let inline_bytes = perm.field_ci("samples").map(|f| f.name())
-                .and_then(|full| perm.field(full))
-                .and_then(|field| field.as_data())
-                .map_or(0, <[u8]>::len);
+            let inline_bytes = inline_permutation_samples(&perm).map_or(0, <[u8]>::len);
             if !bank_backed && h2.is_none() && inline_bytes > 0 && actual > 0 && perm_index >= actual {
                 continue;
             }

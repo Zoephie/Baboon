@@ -670,7 +670,7 @@ fn file_tag(
     group: &str,
 ) -> Result<(TagEntry, TagFile), String> {
     let bytes = tag
-        .write_to_bytes()
+        .write_atomic_bytes()
         .map_err(|error| format!("the built {group} would not serialise: {error}"))?;
     let reread = TagFile::read_from_bytes(&bytes)
         .map_err(|error| format!("the built {group} would not parse back: {error}"))?;
@@ -678,13 +678,9 @@ fn file_tag(
         .tags_root
         .join(tag_path::to_relative(&job.asset_rel))
         .join(format!("{stem}.{group}"));
-    if let Some(parent) = output.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    }
-    // Swapped in whole: this can be overwriting a kit tag, and a crash part-way
-    // through a plain write would leave it truncated.
-    crate::core::fs_atomic::write_atomic(&output, &bytes)
+    // Saved as an edit is: this can be overwriting a kit tag, and the running
+    // game notices the new one by its checksum.
+    crate::core::fs_atomic::save_tag_from_bytes(tag, &output, &bytes)
         .map_err(|error| format!("could not write {}: {error}", output.display()))?;
     // Built the way the folder scan builds it: a bare display-path key cannot
     // be read back out of the entry index, and never matches a tab the user
@@ -787,6 +783,44 @@ mod tests {
             TagFile::read(path)
                 .unwrap_or_else(|error| panic!("{} does not re-read: {error}", path.display()));
         }
+    }
+
+    /// A built tag is filed as an edit is saved: with the checksum the running
+    /// game compares, and never over a read-only tag.
+    #[test]
+    fn a_built_tag_is_filed_with_its_checksum_and_not_over_a_read_only_one() {
+        let tags_root = crate::core::test_kits::guarded_temp_dir("blam-import-file");
+        let schema_dir = locate_definitions_root().join("halo3_mcc");
+        let tag = TagFile::new(schema_dir.join("render_model.json")).unwrap();
+        let job = BlamImportJob {
+            data_dir: tags_root.path().to_path_buf(),
+            tags_root: tags_root.path().to_path_buf(),
+            asset_rel: "objects\\crate".to_owned(),
+            asset_name: "crate".to_owned(),
+            schema_dir,
+            names: TagNameIndex::default(),
+            render_method_groups: Vec::new(),
+            render: true,
+            prt: false,
+            collision: false,
+            physics: false,
+            structure: false,
+        };
+        let path = tags_root.path().join("objects").join("crate").join("crate.render_model");
+        file_tag(&job, &tag, "crate", "render_model").expect("the tag is filed");
+        let filed = std::fs::read(&path).unwrap();
+        assert_eq!(filed, tag.write_atomic_bytes().unwrap());
+        assert_ne!(TagFile::read(&path).unwrap().header.checksum, 0);
+
+        std::fs::write(&path, b"the kit's own").unwrap();
+        let writable = std::fs::metadata(&path).unwrap().permissions();
+        let mut locked = writable.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&path, locked).unwrap();
+        let refused = file_tag(&job, &tag, "crate", "render_model");
+        std::fs::set_permissions(&path, writable).unwrap();
+        assert!(refused.is_err_and(|error| error.contains("read-only")));
+        assert_eq!(std::fs::read(&path).unwrap(), b"the kit's own");
     }
 
     /// The full worker pass over a stock asset: render, collision and physics

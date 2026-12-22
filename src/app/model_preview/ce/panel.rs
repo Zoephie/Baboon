@@ -167,7 +167,7 @@ pub(in crate::app::model_preview) fn draw_ce_function_controls(
     read: Option<[bool; 4]>,
     fired: impl Fn(&str) -> Option<f32>,
 ) {
-    const UNREAD: &str = "No shader or light on this model reads this.";
+    const UNREAD: &str = "No active preview feature reads this.";
     let reaching = read.map_or([true; 4], |read| functions.inputs_reaching(read));
     let read = read.unwrap_or([true; 4]);
     let mut values = functions.inputs_for(set, key);
@@ -311,6 +311,100 @@ pub(in crate::app::model_preview) fn draw_ce_effects(
     draw_ce_event_effects(ui, controls);
 }
 
+/// The two sampled producers in CE `unit_export_function_values` (0x8D4620)
+/// and `vehicle_export_function_values` (0x8E2D40). A vehicle can assign
+/// either producer to any of the four inputs, including repeated assignments.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DriveInput {
+    DriverPower,
+    Engine,
+}
+
+impl DriveInput {
+    fn from_option(name: Option<&str>) -> Option<Self> {
+        match name? {
+            "driver seat power" => Some(Self::DriverPower),
+            "engine hack" => Some(Self::Engine),
+            _ => None,
+        }
+    }
+}
+
+/// Edit the same per-tab, per-load inputs that drawing and sound evaluate.
+/// This supplies the velocity blend directly; there is no physics step or
+/// separate sound override. Reset only the channels this card controls.
+pub(in crate::app::model_preview) fn draw_vehicle_simulation(
+    ui: &mut Ui,
+    functions: &CeObjectFunctions,
+    geometry: u64,
+    set: &mut CeFunctionInputs,
+) {
+    use crate::app::editor::fields::BoxPart;
+    use crate::app::model_preview::panel::setup_section;
+    let slots = functions.input_names.each_ref().map(|name| DriveInput::from_option(name.as_deref()));
+    if !slots.contains(&Some(DriveInput::Engine)) || !slots.contains(&Some(DriveInput::DriverPower)) {
+        return;
+    }
+    let key = (geometry, 0);
+    let before = functions.inputs_for(set, key);
+    let mut values = before;
+    let changed = slots.iter().enumerate().any(|(i, slot)| slot.is_some() && values[i] != functions.inputs[i]);
+    let reset = setup_section(ui, "Simulation", changed, |ui, part| {
+        if part != BoxPart::Body {
+            return;
+        }
+        let mut rows = CardRows::default();
+        rows.row(ui, |ui| {
+            let drive = ui.button("Drive").on_hover_text("Full driver seat power and a half-speed engine sample.").clicked();
+            let release = ui.button("Release driver").on_hover_text("Remove driver power while retaining the engine input.").clicked();
+            for (slot, value) in slots.iter().zip(&mut values) {
+                match slot {
+                    Some(DriveInput::DriverPower) if drive || release => *value = if drive { 1.0 } else { 0.0 },
+                    Some(DriveInput::Engine) if drive => *value = 0.5,
+                    _ => {}
+                }
+            }
+        });
+        let width = name_column_width(ui, ["Driver seat power", "Engine input"], ui.available_width());
+        for (input, label, hint) in [
+            (DriveInput::DriverPower, "Driver seat power", "Power supplied by the driver seat. Zero releases the driver."),
+            (DriveInput::Engine, "Engine input", "CE’s engine hack input: the normalized blend of forward speed magnitude and a second vehicle speed sample."),
+        ] {
+            let mut sample = values[slots.iter().position(|slot| *slot == Some(input)).unwrap()];
+            let previous = sample;
+            rows.row(ui, |ui| {
+                name_cell(ui, label, width);
+                value_slider(ui, &mut sample, true).on_hover_text(hint);
+            });
+            if sample != previous {
+                for (slot, value) in slots.iter().zip(&mut values) {
+                    if *slot == Some(input) {
+                        *value = sample;
+                    }
+                }
+            }
+        }
+        if !crate::app::audio::scene::enabled(ui.ctx()) {
+            ui.weak("Enable Scene sound to hear the vehicle.");
+        }
+    });
+    if reset {
+        for (i, slot) in slots.iter().enumerate() {
+            if slot.is_some() {
+                values[i] = functions.inputs[i];
+            }
+        }
+    }
+    if values != before {
+        if values == functions.inputs {
+            set.remove(&key);
+        } else {
+            set.insert(key, values);
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
 /// The inputs of the object's functions and of what is attached to it, each marked for the outputs something reads.
 pub(in crate::app::model_preview) fn draw_ce_function_inputs(
     ui: &mut Ui,
@@ -321,6 +415,13 @@ pub(in crate::app::model_preview) fn draw_ce_function_inputs(
     let read = |object: u8| {
         data.textures.as_ref().map(|textures| {
             let mut read = [false; 4];
+            if object == 0 {
+                for (name, _) in &state.scene_sound.sent_functions {
+                    if let Some(slot) = OUTPUTS.iter().position(|output| output.eq_ignore_ascii_case(name)) {
+                        read[slot] = true;
+                    }
+                }
+            }
             let owned = data.model.materials.iter().zip(textures.iter());
             let passes = owned
                 .filter(|(material, _)| material.object == object)

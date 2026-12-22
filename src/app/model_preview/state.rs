@@ -145,6 +145,7 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) ce: super::ce::panel::CePanelState,
     /// What the panel has set of a Halo 2 or later object's functions.
     pub(in crate::app) function_inputs: blam_sim::objects::object_functions::FunctionInputs,
+    pub(in crate::app) jeep: Option<super::panel::vehicle::JeepSimulation>,
     /// The last play of each object's shield effects (by `geometry_id`),
     /// which runs its shield (`functions::shield`).
     pub(in crate::app) shield_plays: std::collections::HashMap<u64, blam_sim::objects::object_functions::ShieldPlay>,
@@ -215,6 +216,10 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) shading_picked: bool,
     /// What keeps the materials as the Material Editor's shaders have them.
     pub(in crate::app) material_live: super::material_editor::MaterialLive,
+    pub(in crate::app) material_note_memo: super::panel::MaterialNoteMemo,
+    pub(in crate::app) permutation_memo: super::panel::PermutationMemo,
+    /// Mesh identity and availability of its collision and physics layers.
+    pub(in crate::app) overlay_layer_memo: Option<(u64, bool, bool)>,
 }
 
 /// The last loaded model and how its player stood, drawn while the same
@@ -291,6 +296,7 @@ impl Default for ModelPreviewState {
             visr: false,
             ce: Default::default(),
             function_inputs: Default::default(),
+            jeep: None,
             shield_plays: Default::default(),
             textures_pending: false,
             show_render: true,
@@ -317,6 +323,9 @@ impl Default for ModelPreviewState {
             shading_from_prefs: false,
             shading_picked: false,
             material_live: Default::default(),
+            material_note_memo: Default::default(),
+            permutation_memo: Default::default(),
+            overlay_layer_memo: None,
         }
     }
 }
@@ -349,6 +358,20 @@ impl ModelPreviewState {
         // The last frame drawn belongs to the model being replaced: a
         // snapshot must not copy it, and it holds that model's geometry.
         self.snapshot_source = None;
+        self.material_note_memo = Default::default();
+        self.permutation_memo = Default::default();
+        self.overlay_layer_memo = None;
+    }
+
+    /// Keep what the panel set of the load of `from` for `data`, which reads
+    /// the same object again: Halo CE's inputs, the later games' by name (a
+    /// name only the old weapon had is carried too, and reads nothing) and
+    /// the vehicle simulation. Each load makes a new geometry id, and all of
+    /// it is keyed by that.
+    pub(in crate::app::model_preview) fn carry_function_inputs(&mut self, from: u64, data: &ModelPreviewData) {
+        self.ce.carry_function_inputs(from, data.geometry_id);
+        self.function_inputs.carry(from, data.geometry_id);
+        super::panel::vehicle::carry_jeep(self, from, data);
     }
 
     /// Drop the function inputs of every object but those `live` names (the
@@ -357,6 +380,9 @@ impl ModelPreviewState {
     /// it is read by nothing.
     pub(in crate::app::model_preview) fn forget_function_inputs_except(&mut self, live: &[u64]) {
         self.function_inputs.retain_objects(live);
+        if self.jeep.is_some_and(|jeep| !live.contains(&jeep.geometry)) {
+            self.jeep = None;
+        }
         self.ce.function_inputs.retain(|(geometry_id, _), _| live.contains(geometry_id));
     }
 

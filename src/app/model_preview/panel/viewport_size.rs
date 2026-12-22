@@ -14,6 +14,56 @@ use super::section::MODEL_PREVIEW_STATS_FOOTER_HEIGHT;
 use eframe::egui;
 use eframe::egui::{RichText, Sense, Stroke, Ui, Vec2};
 
+type FooterNote = Option<(String, String)>;
+type RendererNotes = Option<(Vec<String>, String)>;
+
+/// The material diagnostics are determined by the mesh and texture resolve.
+/// Renderer notes are separate: they may arrive or clear on any frame.
+#[derive(Default)]
+pub(in crate::app) struct MaterialNoteMemo {
+    key: Option<(u64, Option<u64>)>,
+    resolve: [Option<FooterNote>; 2],
+    game_shaders: Option<(RendererNotes, FooterNote)>,
+}
+
+impl MaterialNoteMemo {
+    fn note_inputs(&mut self, data: &ModelPreviewData) {
+        let key = (data.mesh_id, data.textures.as_ref().map(|_| data.textures_id));
+        if self.key != Some(key) {
+            *self = Self { key: Some(key), ..Self::default() };
+        }
+    }
+
+    fn resolve(&mut self, data: &ModelPreviewData, game_shaders: bool, uncached: bool) -> FooterNote {
+        let find = || {
+            let textures = data.textures.as_deref()?;
+            let flat = flat_materials(textures.len(), &data.model.batches);
+            texture_resolve_note_for(textures, &data.model.materials, game_shaders, |index| flat[index] == Some(true))
+        };
+        if uncached {
+            return texture_resolve_note(data.textures.as_deref()?, &data.model.materials, &data.model.batches, game_shaders);
+        }
+        self.note_inputs(data);
+        self.resolve[usize::from(game_shaders)].get_or_insert_with(find).clone()
+    }
+
+    fn game_shaders(&mut self, data: &ModelPreviewData, renderer: RendererNotes, uncached: bool) -> FooterNote {
+        let textures = data.textures.as_deref().map_or(&[][..], Vec::as_slice);
+        if uncached {
+            return game_shaders_note(renderer, textures, &data.model.materials);
+        }
+        self.note_inputs(data);
+        if let Some((previous, note)) = &self.game_shaders
+            && *previous == renderer
+        {
+            return note.clone();
+        }
+        let note = game_shaders_note(renderer.clone(), textures, &data.model.materials);
+        self.game_shaders = Some((renderer, note.clone()));
+        note
+    }
+}
+
 pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
     ui: &mut Ui,
     data: &ModelPreviewData,
@@ -107,10 +157,10 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
     }
     // Why a material drew untextured, which the resolve records and nothing
     // showed: the model just looked flat.
+    let uncached = super::frame_caches_off();
     if state.render_mode.uses_textures()
-        && let Some(textures) = data.textures.as_deref()
         && let Some((summary, detail)) =
-            texture_resolve_note(textures, &data.model.materials, &data.model.batches, state.game_shaders)
+            state.material_note_memo.resolve(data, state.game_shaders, uncached)
     {
         footer
             .label(RichText::new(summary).small().color(subtle_dark()))
@@ -120,10 +170,8 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
     // Windows release build does not have: the model just drew as with them
     // off.
     if state.game_shaders
-        && let Some((summary, detail)) = game_shaders_note(
-            renderer_notes(footer.ctx(), data.geometry_id),
-            data.textures.as_deref().map_or(&[], Vec::as_slice),
-            &data.model.materials,
+        && let Some((summary, detail)) = state.material_note_memo.game_shaders(
+            data, renderer_notes(footer.ctx(), data.geometry_id, uncached), uncached,
         )
     {
         footer
@@ -139,10 +187,15 @@ pub(in crate::app::model_preview) fn draw_model_viewport_with_stats(
 /// What the renderer drawing the model of load `geometry_id` left out, and
 /// its context: the object view's notes (`next::host::object_view`, "drawn
 /// plainly" among them); `None` with no renderer installed.
-fn renderer_notes(ctx: &egui::Context, geometry_id: u64) -> Option<(Vec<String>, String)> {
+fn renderer_notes(ctx: &egui::Context, geometry_id: u64, uncached: bool) -> RendererNotes {
     if let Some(host) = crate::app::model_preview::next::host::state::host(ctx) {
         let view = crate::app::model_preview::next::host::object_view::model_view_notes(ctx, geometry_id);
-        return wgpu_notes(view, host.failure.as_deref(), host.context());
+        return if uncached {
+            let context = host.context();
+            wgpu_notes(view, host.failure.as_deref(), || context)
+        } else {
+            wgpu_notes(view, host.failure.as_deref(), || host.context())
+        };
     }
     None
 }
@@ -150,10 +203,10 @@ fn renderer_notes(ctx: &egui::Context, geometry_id: u64) -> Option<(Vec<String>,
 /// What the footer says: why the renderer could not start, then what the
 /// object view left out,
 /// with the adapter as the context; `None` when there is neither.
-fn wgpu_notes(view: Option<Vec<String>>, failure: Option<&str>, context: String) -> Option<(Vec<String>, String)> {
+fn wgpu_notes(view: Option<Vec<String>>, failure: Option<&str>, context: impl FnOnce() -> String) -> RendererNotes {
     let mut notes: Vec<String> = failure.map(|failure| format!("the renderer could not start: {failure}")).into_iter().collect();
     notes.extend(view.unwrap_or_default());
-    (!notes.is_empty()).then_some((notes, context))
+    (!notes.is_empty()).then(|| (notes, context()))
 }
 
 /// "N vertices · N triangles", the dot muted as the other footers' are.
@@ -198,13 +251,12 @@ fn model_counts(ui: &Ui, vertices: usize, triangles: usize) -> egui::text::Layou
 
 /// A line saying Game Shaders left something out, and why, for hover: what
 /// the renderer noted while drawing (`renderer`, with the context it drew
-/// in) and the materials whose own shader was not translated. `None` when
-/// nothing was left out.
+/// in) and the materials whose own shader was not translated.
 pub(in crate::app::model_preview) fn game_shaders_note(
-    renderer: Option<(Vec<String>, String)>,
+    renderer: RendererNotes,
     textures: &[ResolvedMaterial],
     materials: &[RenderModelMaterial],
-) -> Option<(String, String)> {
+) -> FooterNote {
     let untranslated: Vec<String> = textures
         .iter()
         .enumerate()
@@ -261,6 +313,27 @@ pub(in crate::app::model_preview) fn texture_resolve_note(
         let mut drawing = batches.iter().filter(|batch| usize::from(batch.material_index) == index);
         drawing.clone().next().is_some() && drawing.all(|batch| batch.flat_color.is_some())
     };
+    texture_resolve_note_for(textures, materials, game_shaders, drawn_flat)
+}
+
+/// `None` means no batch uses a material; a mixture of flat and textured
+/// batches still needs that material. One pass over all batches suffices.
+fn flat_materials(count: usize, batches: &[RenderModelBatch]) -> Vec<Option<bool>> {
+    let mut flat = vec![None; count];
+    for batch in batches {
+        if let Some(entry) = flat.get_mut(usize::from(batch.material_index)) {
+            *entry = Some(entry.unwrap_or(true) && batch.flat_color.is_some());
+        }
+    }
+    flat
+}
+
+fn texture_resolve_note_for(
+    textures: &[ResolvedMaterial],
+    materials: &[RenderModelMaterial],
+    game_shaders: bool,
+    drawn_flat: impl Fn(usize) -> bool,
+) -> FooterNote {
     let counted = textures.len() - (0..textures.len()).filter(|&index| drawn_flat(index)).count();
     let name = |index: usize| {
         materials
@@ -350,6 +423,91 @@ fn draw_pose_strip(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPrevie
 mod tests {
     use blam_sim::models::models::LoadedRenderModel;
     use blam_sim::models::models::{RenderModelLayer, RenderModelBatch, RenderModelVertex};
+    use super::{MaterialNoteMemo, ModelPreviewData, RenderModelMaterial, ResolvedMaterial};
+
+    #[test]
+    fn object_material_notes_match_control_after_resolve_edit_and_mesh_merge() {
+        use crate::app::model_preview::data::{NEXT_MODEL_GEOMETRY_ID, model_preview_data};
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+
+        let batch = |material_index, flat_color| RenderModelBatch {
+            material_index, flat_color, ..Default::default()
+        };
+        let flat = Some([0, 0, 0]);
+        let preview = LoadedRenderModel {
+            materials: ["flat", "mixed", "unused", "bare"].map(|name| RenderModelMaterial {
+                shader_path: name.to_owned(), ..Default::default()
+            }).to_vec(),
+            batches: vec![batch(0, flat), batch(1, flat), batch(1, None), batch(99, flat)],
+            ..Default::default()
+        };
+        let mut data = model_preview_data("test".into(), "test".into(), preview, Vec::new());
+        let mut memo = MaterialNoteMemo::default();
+        let mut compare = |data: &ModelPreviewData, mode| {
+            let expected = memo.resolve(data, mode, true);
+            assert_eq!(memo.resolve(data, mode, false), expected, "cold, game shaders {mode}");
+            assert_eq!(memo.resolve(data, mode, false), expected, "warm, game shaders {mode}");
+            expected
+        };
+        assert_eq!(compare(&data, false), None);
+        let bare = blam_sim::render_methods::material_resolve::textures::MaterialTextures {
+            bare_without_passes: Some("needs own passes".into()),
+            used_shader_parameters_only: true,
+            ..Default::default()
+        }.into();
+        assert!(data.set_textures(
+            vec![ResolvedMaterial::failed("ignored"), ResolvedMaterial::failed("mixed failure"),
+                 ResolvedMaterial::failed("unused failure"), bare],
+            false,
+        ));
+        let (summary, detail) = compare(&data, false).expect("three failures");
+        assert!(summary.starts_with("3 of 3 materials untextured"));
+        assert!(!detail.contains("ignored"));
+        assert!(detail.contains("unused: unused failure"));
+        assert!(detail.contains("bare: needs own passes"));
+        let (summary, detail) = compare(&data, true).expect("own passes cover bare");
+        assert!(summary.starts_with("2 of 3 materials untextured"));
+        assert!(!detail.contains("needs own passes"));
+        assert!(detail.ends_with("\nbare"));
+
+        assert!(data.set_textures(vec![ResolvedMaterial::failed("new resolve")], true));
+        assert_eq!(compare(&data, true), None, "only a flat material in the new resolve");
+        Arc::make_mut(&mut data.model).batches.push(batch(0, None));
+        data.mesh_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
+        let (_, detail) = compare(&data, true).expect("the appended batch is textured");
+        assert_eq!(detail, "flat: new resolve");
+    }
+
+    #[test]
+    fn object_shader_notes_follow_live_renderer_diagnostics() {
+        use crate::app::model_preview::data::model_preview_data;
+        let mut data = model_preview_data(
+            "test".into(), "test".into(), LoadedRenderModel::default(), Vec::new(),
+        );
+        let mut memo = MaterialNoteMemo::default();
+        let mut compare = |data: &ModelPreviewData, renderer: super::RendererNotes| {
+            let expected = memo.game_shaders(data, renderer.clone(), true);
+            assert_eq!(memo.game_shaders(data, renderer.clone(), false), expected);
+            assert_eq!(memo.game_shaders(data, renderer, false), expected);
+            expected
+        };
+        assert_eq!(compare(&data, None), None);
+        let texture = blam_sim::render_methods::material_resolve::textures::MaterialTextures {
+            game_shaders_error: Some("cannot translate".into()), ..Default::default()
+        }.into();
+        assert!(data.set_textures(vec![texture], true));
+        assert!(compare(&data, None).unwrap().1.contains("cannot translate"));
+        let renderer = Some((vec!["drawn plainly".into()], "adapter".into()));
+        let (summary, detail) = compare(&data, renderer).unwrap();
+        assert_eq!(summary, "Game Shaders not drawn — hover for why");
+        assert!(detail.ends_with("Context: adapter"));
+        let (summary, detail) = compare(&data, None).unwrap();
+        assert_eq!(summary, "Game Shaders incomplete — hover for why");
+        assert!(!detail.contains("Context:"));
+        assert!(data.set_textures(vec![ResolvedMaterial::default()], true));
+        assert_eq!(compare(&data, None), None);
+    }
 
     /// The footer's notes carry the adapter as their context, and a
     /// renderer that could not start says so first; a clean view and a
@@ -359,13 +517,13 @@ mod tests {
     fn the_wgpu_footer_notes_carry_the_adapter() {
         use super::{game_shaders_note, wgpu_notes};
         let adapter = || "Apple M5 (Metal, IntegratedGpu)".to_owned();
-        assert_eq!(wgpu_notes(None, None, adapter()), None, "nothing to say: the control");
-        let left_out = wgpu_notes(Some(vec!["drawn plainly".to_owned()]), None, adapter());
+        assert_eq!(wgpu_notes(None, None, || panic!("no diagnostic needs the adapter")), None);
+        let left_out = wgpu_notes(Some(vec!["drawn plainly".to_owned()]), None, adapter);
         assert_eq!(left_out, Some((vec!["drawn plainly".to_owned()], adapter())));
         let (summary, detail) = game_shaders_note(left_out, &[], &[]).expect("a note");
         assert_eq!(summary, "Game Shaders not drawn — hover for why");
         assert!(detail.ends_with("Context: Apple M5 (Metal, IntegratedGpu)"), "{detail}");
-        let failed = wgpu_notes(Some(vec!["a".to_owned()]), Some("no pipelines"), adapter()).expect("notes");
+        let failed = wgpu_notes(Some(vec!["a".to_owned()]), Some("no pipelines"), adapter).expect("notes");
         assert_eq!(failed.0, ["the renderer could not start: no pipelines", "a"]);
     }
 

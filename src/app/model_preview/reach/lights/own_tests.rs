@@ -34,6 +34,7 @@ fn lit(method: ReachLightMethod) -> ReachLitLight {
         range: [4.0, 0.0],
         cheap: false,
         near_fading: 0.0,
+        priority: None,
     }
 }
 

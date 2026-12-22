@@ -15,7 +15,6 @@ use crate::app::model_preview::state::ModelPreviewState;
 use blam_sim::models::render_model_markers::ModelRegionSelection;
 use crate::app::model_preview::selection::ActiveVariant;
 use crate::app::model_preview::selection::default_permutation;
-use crate::app::model_preview::selection::detect_active_variant;
 use crate::app::model_preview::selection::is_model_physics_overlay_region;
 use crate::app::model_preview::selection::normalized_new_variant_name;
 use crate::app::model_preview::selection::reset_model_preview_selection;
@@ -26,16 +25,6 @@ use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use crate::app::ui_kit::wheel::dropdown_wheel_step;
 use eframe::egui;
 use eframe::egui::Ui;
-
-/// The names of the weapons the preview was read holding: their regions
-/// are named `"{weapon}: {region}"`, and show in the Weapons card.
-pub(in crate::app::model_preview) fn held_weapon_names(state: &ModelPreviewState) -> Vec<&str> {
-    [state.loaded.weapon.as_deref(), state.loaded.secondary_weapon.as_deref()]
-        .into_iter()
-        .flatten()
-        .map(crate::core::tag_path::name)
-        .collect()
-}
 
 /// What `region` is called on the weapon `weapon` brought, if it is one of
 /// that weapon's.
@@ -51,14 +40,16 @@ pub(in crate::app::model_preview) fn draw_variant_controls(
     state: &mut ModelPreviewState,
     rows: &mut CardRows,
 ) {
-    let weapons: Vec<String> = held_weapon_names(state).into_iter().map(str::to_owned).collect();
+    // The loaded weapons' regions are named "{weapon}: {region}".
+    let weapons = [state.loaded.weapon.as_deref(), state.loaded.secondary_weapon.as_deref()]
+        .map(|path| path.map(crate::core::tag_path::name));
     let regions: Vec<(usize, &str)> = data
         .model
         .regions
         .iter()
         .enumerate()
         .filter(|(_, region)| !is_model_physics_overlay_region(data, region))
-        .filter(|(_, region)| !weapons.iter().any(|weapon| weapon_region(&region.name, weapon).is_some()))
+        .filter(|(_, region)| !weapons.into_iter().flatten().any(|weapon| weapon_region(&region.name, weapon).is_some()))
         .map(|(index, region)| (index, region.name.as_str()))
         .collect();
     draw_region_rows(ui, data, state, rows, &regions);
@@ -91,7 +82,10 @@ pub(in crate::app::model_preview) fn draw_region_rows(
         };
         let mut scratch;
         let selection = if live {
-            state.region_selections.entry(region.name.clone()).or_insert_with(fresh)
+            if !state.region_selections.contains_key(&region.name) {
+                state.region_selections.insert(region.name.clone(), fresh());
+            }
+            state.region_selections.get_mut(&region.name).expect("region selection initialized")
         } else {
             scratch = state.region_selections.get(&region.name).cloned().unwrap_or_else(fresh);
             &mut scratch
@@ -123,6 +117,7 @@ pub(in crate::app::model_preview) fn draw_region_rows(
                 ui,
                 salt,
                 &selection.permutation,
+                current,
                 &region.permutations,
                 width,
             );
@@ -150,10 +145,11 @@ pub(in crate::app::model_preview) fn draw_region_rows(
 /// permutation, if one was picked, and the index a wheel turn over the closed
 /// button steps to (none at the end of the list, which leaves the wheel to
 /// the panel).
-pub(in crate::app::model_preview) fn draw_permutation_picker(
+fn draw_permutation_picker(
     ui: &mut Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
     selected: &str,
+    current: Option<usize>,
     permutations: &[String],
     width: f32,
 ) -> (Option<String>, Option<usize>) {
@@ -193,9 +189,8 @@ pub(in crate::app::model_preview) fn draw_permutation_picker(
         },
     );
     let (choice, response, popup_open) = (picked.choice, picked.response, picked.popup_open);
-    let current = permutations.iter().position(|permutation| permutation == selected).unwrap_or(0);
     let wheeled = dropdown_wheel_step(ui, &response, popup_open, |delta| {
-        combo_scroll_next_index(current, permutations.len(), delta)
+        combo_scroll_next_index(current.unwrap_or(0), permutations.len(), delta)
     });
     (choice, wheeled)
 }
@@ -279,7 +274,7 @@ pub(in crate::app::model_preview) fn draw_variant_selector(
     // none. When it lands exactly on a variant, adopt it so Update/Drop target
     // the shown variant.
     // Not from a still page: its variants are the old model's.
-    let active_variant = detect_active_variant(data, state);
+    let active_variant = super::functions::active_variant(data, state);
     if let Some(choice) = active_variant.choice()
         && ui.is_enabled()
     {

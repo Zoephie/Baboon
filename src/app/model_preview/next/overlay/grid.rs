@@ -120,13 +120,17 @@ pub fn set_grid(ctx: &egui::Context, tab_key: &str, grid: GridState) {
 /// The grid this frame: it follows the pointer's last hit, nothing until
 /// it has had one.
 fn build_grid(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    let state = with_tab_state::<GridState, _>(cx.ctx, cx.tab_key, |state| {
-        state.follow(cx.pointer);
-        *state
-    });
+    let state = follow_pointer(cx);
     if let Some(at) = state.at {
         out.lines.extend(&grid_lines(at, state.spacing));
     }
+}
+
+pub(super) fn follow_pointer(cx: &OverlayCx<'_>) -> GridState {
+    with_tab_state::<GridState, _>(cx.ctx, cx.tab_key, |state| {
+        state.follow(cx.pointer);
+        *state
+    })
 }
 
 /// The spacing's name in the card.

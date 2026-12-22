@@ -24,6 +24,9 @@
 //! | any other level field (BSPs, zone sets, PVS, skies, decals, decorators, light volumes, cubemaps, cluster data, palettes, lightmap, cutscene flags, device groups, Halo 4's structure metadata) | reload, naming it |
 //! | markers, volumes, AI, comments | the subject table re-read ([`LiveSync::subjects`]) |
 //!
+//! A patched object's lights, lens flares and shadows, and the light and
+//! shadow it takes from others, follow in the same patch (`Followers`).
+//!
 //! The objects-layer rebuild of PLAN §3.4 (an element added or removed) is
 //! the fallback reload until every game has a single-object builder: pick
 //! ids are the creation order, so an added or removed object renumbers every
@@ -56,15 +59,16 @@ use blam_sim::scenario::scenario_edit_sync::same_debug;
 use blam_sim::scenario::scenario_subjects::{SubjectTable, read_subjects_merged};
 use blam_sim::tag_files::{BackendTags, normalize_tag_path};
 
-use blam_render::render::render_picking_placements::PlacementIndex;
+use blam_render::render::render_picking_placements::{PlacementIndex, level_object_placements};
 use blam_sim::scenario::scenario_subjects::SubjectRef;
 use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
-use blam_render::render::render_layer_filter::{LayerFilter, LevelLayers};
 use blam_render::render::render::LevelClock;
-use blam_render::render::render_visibility::VisibleLevel;
+use blam_render::render::render_visibility::{VisibleLevel, drop_zero_fades};
+use blam_render::render::render_visibility_publish::SceneEdits;
 use blam_render::main::main_game::LoadedLevel;
 use blam_render::render::render_objects_halo4::H4ReflectionEdits;
-use blam_render::render::render_scene_patch::{ObjectBuilder, PlacementPose, fix_visible, object_placements, override_scene, patch_level_with_reflections};
+use blam_render::render::render_scene_followers::Followers;
+use blam_render::render::render_scene_patch::{DragBase, DraggedScene, ObjectBuilder, PlacementPose, fix_visible, override_level, patch_level_with_reflections};
 use blam_sim::scenario::scenario_edit_sync::{OdstPlacementRefresh, plan_sync_from, read_document_model};
 use blam_render::render::render_scene::Scene;
 use blam_tags::{TagFile, game::GameId};
@@ -72,7 +76,10 @@ use blam_tags::{TagFile, game::GameId};
 mod commits;
 
 use crate::app::editor::shader::OpenTags;
-use crate::app::model_preview::next::level::load::{initial_resource_documents, referenced_resource_documents};
+use crate::app::model_preview::next::level::load::{
+    LightingDocument, initial_resource_documents, lighting_read_keys, referenced_resource_documents, uses_scenario_lighting,
+};
+use crate::core::document::{ContentStamp, TagDocument};
 
 /// A document's `(id, edit revision)`: `FieldEditContext::document_revision`.
 pub type DocumentStamp = (u64, u64);
@@ -171,6 +178,8 @@ pub struct LivePatch {
     pub level: u64,
     pub scene: Arc<Scene>,
     reflections: H4ReflectionEdits,
+    /// The objects' lights, flares and shadows as the patch has them.
+    followers: Option<Followers>,
     pub index: Arc<PlacementIndex>,
     pub placements: Vec<Placement>,
     pub touched: Vec<u32>,
@@ -206,6 +215,8 @@ struct DragFrame {
     generation: u64,
     scene: Arc<Scene>,
     reflections: H4ReflectionEdits,
+    /// The objects' lights, flares and shadows where the drag has them.
+    followers: Option<Followers>,
     touched: Vec<u32>,
 }
 
@@ -231,6 +242,16 @@ pub struct LiveSync {
     /// Authored rows for the edit load, whose composed level may retain older poses.
     reload_document: Option<ScenarioModel>,
     queued: VecDeque<QueuedRevision>,
+    /// The level's lighting inputs, which have no placement or merge ordinals.
+    lighting_keys: Vec<String>,
+    /// The unsaved lighting tags the level reflects, or was last asked to.
+    reflected_lighting: Vec<ContentStamp>,
+    /// What it reflected before it was asked, until that reload ends.
+    lighting_before: Option<Vec<ContentStamp>>,
+    lighting_references: super::edit::ScenarioLightingReferences,
+    /// The load in flight's, the level's once it lands.
+    loading_lighting: HashMap<String, ContentStamp>,
+    loading_references: Option<super::edit::ScenarioLightingReferences>,
     /// The subject table re-read after a change, by level.
     subjects: Option<(u64, Arc<SubjectTable>)>,
     overrides: HashMap<SubjectRef, PlacementPose>,
@@ -244,6 +265,64 @@ pub struct LiveSync {
 }
 
 impl LiveSync {
+    pub(in crate::app::model_preview::next) fn lighting_load_started(
+        &mut self, game: GameId, scenario: &TagFile, documents: &[LightingDocument],
+    ) {
+        if uses_scenario_lighting(game) {
+            self.loading_references = Some(super::edit::scenario_lighting_references(scenario));
+            self.loading_lighting = documents.iter().map(|doc| (doc.key.clone(), doc.stamp)).collect();
+        }
+    }
+
+    /// The contents of an open lighting tag do not change the scenario
+    /// model. Compare the consumed tag versions before trying a placement
+    /// patch, and recompose only when an actual input moved.
+    pub(in crate::app::model_preview::next) fn lighting_change(
+        &mut self,
+        loaded: &LoadedLevel,
+        stamp: DocumentStamp,
+        scenario: &TagFile,
+        documents: Option<&HashMap<String, TagDocument>>,
+    ) -> Option<&'static str> {
+        if !uses_scenario_lighting(loaded.level.scenario.game) {
+            return None;
+        }
+        let open = || self.lighting_keys.iter().filter_map(move |key| documents?.get(key));
+        // Once saved, the contents the level shows are the file's: closing
+        // the tag changes nothing either.
+        self.reflected_lighting.retain(|stamp| !open().any(|doc| doc.content_stamp() == *stamp && doc.matches_file()));
+        let current: Vec<_> = open()
+            .filter(|doc| doc.dirty.is_set() || self.reflected_lighting.contains(&doc.content_stamp()))
+            .map(TagDocument::content_stamp)
+            .collect();
+        if current != self.reflected_lighting {
+            // Record the attempt too, so a failed load doesn't retry every
+            // frame. A successful load replaces this with its own versions.
+            let before = std::mem::replace(&mut self.reflected_lighting, current);
+            self.lighting_before.get_or_insert(before);
+            self.rows_current = false;
+            return Some("open scenario lighting inputs changed");
+        }
+        if self.reflected != Some((loaded.id, stamp))
+            && self.lighting_references != super::edit::scenario_lighting_references(scenario)
+        {
+            self.rows_current = false;
+            return Some("authored scenario lighting references changed");
+        }
+        None
+    }
+
+    /// Keep the document's rows for a reload [`Self::sync`] did not ask for:
+    /// an ODST level can go on showing older poses than they say.
+    pub(in crate::app::model_preview::next) fn keep_reload_document(
+        &mut self, loaded: &LoadedLevel, provider: impl FnOnce() -> Option<BackendTags>,
+    ) {
+        let scenario = &loaded.level.scenario;
+        if scenario.game == GameId::Halo3Odst {
+            self.reload_document = provider().and_then(|provider| read_document_model(&provider, &scenario.path).ok());
+        }
+    }
+
     /// A load of the document as it stands at `stamp` started (the tab's
     /// first, or a zone-set change): the level it brings reflects `stamp`.
     pub fn load_started(&mut self, stamp: Option<DocumentStamp>) {
@@ -371,6 +450,13 @@ impl LiveSync {
         for revision in self.queued.iter_mut().filter(|revision| revision.before_merge) {
             revision.stamp = merged_revision_stamp(revision.scenario_revision, loaded, revision.resources.iter().map(|resource| &resource.version));
         }
+        self.lighting_keys = lighting_read_keys(loaded);
+        self.reflected_lighting = self.lighting_keys.iter().filter_map(|key| self.loading_lighting.get(key).copied()).collect();
+        self.loading_lighting.clear();
+        self.lighting_before = None;
+        if let Some(references) = self.loading_references.take() {
+            self.lighting_references = references;
+        }
         let carried = self.adopt(loaded.id);
         if let Some(document) = self.reload_document.take() {
             self.odst = OdstPlacementRefresh::capture_document(&loaded.level, &document).map(|state| (loaded.id, state));
@@ -390,11 +476,20 @@ impl LiveSync {
     /// the reload was asked for, so it is not asked again every frame.
     pub fn load_failed(&mut self, level: Option<u64>) {
         self.reload_document = None;
+        self.loading_lighting.clear();
+        self.loading_references = None;
         if self.initial_load.take().is_some() {
             self.queued.clear();
         }
         let stamp = self.loading.take();
         self.failed_load = stamp;
+        // A zone set picked meanwhile replaced the reload that would have
+        // shown the lighting asked for: ask again.
+        if let Some(before) = self.lighting_before.take()
+            && self.reloading.is_none()
+        {
+            self.reflected_lighting = before;
+        }
         if self.reloading.take().is_some() {
             // A settled preview kept for the reload ([`Self::settle_overrides`]) goes with it.
             self.clear_overrides();
@@ -410,7 +505,7 @@ impl LiveSync {
             self.base = Some(Base {
                 level: loaded.id,
                 index: Arc::new(PlacementIndex::build(&loaded.level, &loaded.scene)),
-                by_placement: Arc::new(object_placements(&loaded.level, &loaded.scene)),
+                by_placement: Arc::new(level_object_placements(&loaded.level, &loaded.scene)),
             });
         }
         let base = self.base.as_ref().expect("set above");
@@ -514,6 +609,7 @@ impl LiveSync {
                     level: loaded.id,
                     scene: Arc::new(patched.scene),
                     reflections: patched.reflections,
+                    followers: patched.followers,
                     index: Arc::new(patched.index),
                     placements: patched.placements,
                     touched: patched.touched,
@@ -610,39 +706,38 @@ impl LiveSync {
 
     /// The scene to draw over `loaded`: the patch's with the overrides on
     /// a copy (made once per override change); `None` draws the level's own.
+    /// The level's frame reads the lights, flares and shadows of the scene
+    /// returned from here on ([`Followers::show`]).
     pub fn frame_scene(&mut self, loaded: &LoadedLevel) -> Option<Arc<Scene>> {
         let patch = self.patch(loaded).cloned();
-        if self.overrides.is_empty() {
-            return patch.map(|p| Arc::clone(&p.scene));
+        if !self.overrides.is_empty() && self.shown_drag(loaded).is_none() {
+            let (index, by_placement) = self.base(loaded);
+            let last = self.drag.as_ref().filter(|d| d.level == loaded.id).map(|d| &d.reflections);
+            let base = match &patch {
+                Some(p) => DragBase {
+                    scene: &p.scene,
+                    index: &p.index,
+                    placements: &p.placements,
+                    followers: p.followers.as_ref(),
+                    reflections: last.or(Some(&p.reflections)),
+                },
+                None => DragBase { scene: &loaded.scene.scene, index: &index, placements: &loaded.level.scenario.placements, followers: None, reflections: last },
+            };
+            let DraggedScene { scene, touched, reflections, followers } = override_level(loaded, &base, &by_placement, &self.overrides);
+            self.drag = Some(DragFrame { level: loaded.id, generation: self.generation, scene: Arc::new(scene), reflections, followers, touched });
         }
-        if let Some(drag) = &self.drag
-            && drag.level == loaded.id
-            && drag.generation == self.generation
-        {
-            return Some(Arc::clone(&drag.scene));
-        }
-        let (index, _) = self.base(loaded);
-        let game = loaded.level.scenario.game;
-        let (mut scene, touched) = match &patch {
-            Some(p) => override_scene(game, &p.scene, &p.index, &p.placements, &self.overrides),
-            None => override_scene(game, &loaded.scene.scene, &index, &loaded.level.scenario.placements, &self.overrides),
-        };
-        let previous = self.drag.as_ref().filter(|d| d.level == loaded.id).map(|d| &d.reflections)
-            .or_else(|| patch.as_ref().map(|p| &p.reflections));
-        let reflections = H4ReflectionEdits::for_scene(loaded, &mut scene, &touched, previous);
-        let scene = Arc::new(scene);
-        self.drag = Some(DragFrame { level: loaded.id, generation: self.generation, scene: Arc::clone(&scene), reflections, touched });
-        Some(scene)
+        let drag = self.shown_drag(loaded);
+        Followers::show(&loaded.scene, drag.map_or_else(|| patch.as_ref().and_then(|p| p.followers.as_ref()), |d| d.followers.as_ref()));
+        drag.map(|d| Arc::clone(&d.scene)).or_else(|| patch.map(|p| Arc::clone(&p.scene)))
     }
 
     /// Correct a walk of the loaded scene for what [`Self::frame_scene`]
-    /// draws (call it after `frame_scene`, before the hierarchy's and the
-    /// object filters): the patch's moved, appended and retired instances
-    /// by their clusters, the drag's by the frustum, then `layers` again over
-    /// what came back.
-    pub fn fix_visible(&self, loaded: &LoadedLevel, visible: &mut VisibleLevel, view: &View, all_clusters: bool, layers: LevelLayers) {
+    /// draws (call it after `frame_scene`, before the hidden types and the
+    /// layers are taken out): the patch's moved, appended and retired
+    /// instances by their clusters, the drag's by the frustum.
+    pub fn fix_visible(&self, loaded: &LoadedLevel, visible: &mut VisibleLevel, view: &View, all_clusters: bool) {
         let patch = self.patch(loaded);
-        let drag = self.drag.as_ref().filter(|d| d.level == loaded.id && d.generation == self.generation && !self.overrides.is_empty());
+        let drag = self.shown_drag(loaded);
         if let Some(p) = patch {
             fix_visible(&p.scene, visible, view, &p.touched, &p.retired, Some(&p.clusters), all_clusters);
         }
@@ -651,7 +746,41 @@ impl LiveSync {
         }
         let drawn = drag.map(|d| &d.scene).or(patch.map(|p| &p.scene));
         if let Some(scene) = drawn {
-            LayerFilter::new(&loaded.scene, layers).filter_visible(scene, &mut visible.visible);
+            drop_zero_fades(loaded.level.scenario.game, scene, &loaded.scene.origins, &mut visible.visible);
+        }
+    }
+
+    /// The drag [`Self::frame_scene`] draws now, if one is in flight.
+    fn shown_drag(&self, loaded: &LoadedLevel) -> Option<&DragFrame> {
+        self.drag.as_ref().filter(|d| d.level == loaded.id && d.generation == self.generation && !self.overrides.is_empty())
+    }
+
+    /// What the patch and the drag did to `loaded`'s scene, for everything
+    /// but the draws themselves (`publish_visible`).
+    pub fn scene_edits(&self, loaded: &LoadedLevel) -> SceneEdits {
+        let mut edits = self.patch(loaded).map_or_else(SceneEdits::default, |patch| patch.edits());
+        if let Some(drag) = self.shown_drag(loaded) {
+            add_dragged(&mut edits, &drag.touched);
+        }
+        edits
+    }
+}
+
+impl LivePatch {
+    fn edits(&self) -> SceneEdits {
+        // `clusters` leaves out an instance no cluster holds.
+        let clusters = self.touched.iter().map(|index| (*index, self.clusters.get(index).cloned().unwrap_or_default())).collect();
+        SceneEdits { touched: self.touched.clone(), retired: self.retired.clone(), clusters, deleted: self.deleted.clone() }
+    }
+}
+
+/// Add the instances a drag moves to `edits`: where they are is not known
+/// until the drag ends, so what a patch located them in no longer holds.
+fn add_dragged(edits: &mut SceneEdits, dragged: &[u32]) {
+    for index in dragged {
+        edits.clusters.remove(index);
+        if !edits.touched.contains(index) {
+            edits.touched.push(*index);
         }
     }
 }
@@ -714,6 +843,38 @@ mod tests {
         assert!(live.carry.is_none() && live.reloading.is_none());
     }
 
+    /// A lighting edit's reload leaves the ODST document's rows as what the
+    /// next edit is compared with; other games compare with the level.
+    #[test]
+    fn a_lighting_reload_keeps_the_odst_documents_rows() {
+        use crate::app::loose_fixture::{LooseKit, definition};
+        use crate::app::model_preview::next::level::load::load_level_in_store;
+
+        for (layout, kept) in [("halo3odst_mcc", true), ("halo3_mcc", false)] {
+            let kit = LooseKit::new("lighting-reload-rows", layout);
+            let game = kit.game_id();
+            let definitions_root = crate::core::bundled::locate_definitions_root();
+            let scenario = TagFile::new(definition(layout, "scenario")).unwrap();
+            let loaded = load_level_in_store(blam_render::main::main_game::LevelRequest {
+                host: crate::app::model_preview::load::render_host::render_host(),
+                tags_root: kit.root.clone(), kit_root: None, game,
+                definitions_root: definitions_root.clone(),
+                scenario: "scene".to_owned(), document: Some(scenario.clone()), selection: None,
+            }).unwrap();
+            let mut live = LiveSync::default();
+            live.load_started(Some((1, 0)));
+            live.adopt_loaded(&loaded);
+            assert!(live.odst.is_none(), "{layout}: a first load has no other rows");
+            live.keep_reload_document(&loaded, || {
+                let provider = crate::core::source::store::loose_tags(&kit.root, game, &definitions_root);
+                Some(provider.with_document("scenario", "scene", scenario))
+            });
+            live.begin_reload(loaded.id, (1, 0), None, Default::default());
+            live.adopt_loaded(&loaded);
+            assert_eq!(live.odst.is_some(), kept, "{layout}");
+        }
+    }
+
     /// An override changes the generation only when it changes the pose;
     /// clearing drops them all.
     #[test]
@@ -729,6 +890,30 @@ mod tests {
         live.clear_overrides();
         assert!(!live.has_overrides());
         assert_ne!(live.generation, generation);
+    }
+
+    /// What everything but the draws is told of an edit: a moved instance in
+    /// no cluster has an empty list, one a drag holds no list at all.
+    #[test]
+    fn a_patch_says_where_its_instances_are_and_a_drag_that_it_does_not_know() {
+        let patch = LivePatch {
+            level: 1,
+            scene: Arc::default(),
+            reflections: H4ReflectionEdits::default(),
+            followers: None,
+            index: Arc::default(),
+            placements: Vec::new(),
+            touched: vec![3, 9],
+            retired: vec![4],
+            clusters: HashMap::from([(9, vec![(0, 2)])]),
+            deleted: vec![7],
+        };
+        let mut edits = patch.edits();
+        assert_eq!((edits.touched.as_slice(), edits.retired.as_slice(), edits.deleted.as_slice()), ([3, 9].as_slice(), [4].as_slice(), [7].as_slice()));
+        assert_eq!(edits.clusters, HashMap::from([(3, Vec::new()), (9, vec![(0, 2)])]));
+        add_dragged(&mut edits, &[9, 12]);
+        assert_eq!(edits.touched, [3, 9, 12]);
+        assert_eq!(edits.clusters, HashMap::from([(3, Vec::new())]), "the dragged ones are not located yet");
     }
 
     /// Kit levels: a scripted move of one placement, through the Tag Fields
@@ -755,6 +940,7 @@ mod tests {
         use blam_render::render::render_visibility::cull;
         use blam_tags::math::real_math::Aabb;
         use blam_render::render::render_instance::DrawableTags;
+        use blam_render::render::render_picking::Picked;
         use crate::core::document::TagDocument;
         use crate::core::document::apply::{DeferredOps, apply_deferred_ops, apply_field_edit_in_game};
         use crate::core::document::journal::StepState;
@@ -904,7 +1090,7 @@ mod tests {
             assert!((moved.position.x - (p.x + 2.0)).abs() < 1e-4, "{scenario}: the patch reads the moved position");
             let delta = placement_delta(game, loaded_placement, moved);
             let own: std::collections::HashSet<u32> = index.instances_of(&subject).iter().copied().collect();
-            let mut roots = 0;
+            let (mut roots, mut followers) = (0, 0);
             for (i, (now, was)) in patch.scene.instances.iter().zip(&base.instances).enumerate() {
                 if own.contains(&(i as u32)) {
                     assert!(near(&now.transform, &compose(&delta, &was.transform), 1e-4), "{scenario}: instance {i} moved with its object");
@@ -912,13 +1098,21 @@ mod tests {
                         assert!(near(&now.transform, &placement_transform_of(game, moved), 1e-3), "{scenario}: its root sits at the new placement");
                         roots += 1;
                     }
+                } else if now.transform != was.transform && matches!(was.pick.decode(), Picked::Other(..)) {
+                    // Its shadow, lights and flares go with it, each checked
+                    // by its own tests (`render_scene_followers`).
+                    followers += 1;
                 } else {
                     assert_eq!(now.transform, was.transform, "{scenario}: instance {i} is not the object's and must not move");
                     assert_eq!(now.mesh, was.mesh);
                 }
             }
             assert!(roots > 0);
-            assert_eq!(patch.scene.instances.len(), base.instances.len(), "a move appends nothing");
+            println!("{scenario}: {followers} instances followed it");
+            // The object draws with the instances it had. What its lights and
+            // shadow newly reach may add copies for their own stages.
+            let added = base.instances.len() as u32..patch.scene.instances.len() as u32;
+            assert!(patch.touched.iter().all(|i| !added.contains(i)), "{scenario}: a move appends nothing of the object's own");
             assert_eq!(live.index(&loaded).position_of(&subject), Some(moved.position.to_array()));
             println!("{scenario}: {} instances moved ({roots} at the placement), {} others unchanged", own.len(), base.instances.len() - own.len());
 
@@ -927,7 +1121,7 @@ mod tests {
             let target = Aabb { min: moved.position.to_array().map(|v| v - 3.0), max: moved.position.to_array().map(|v| v + 3.0) };
             let view = aim_at_bounds(&target).view([640, 400]);
             let mut walked = VisibleLevel { visible: cull(base, &view, None), clusters: Vec::new(), start: None, overflowed: false };
-            live.fix_visible(&loaded, &mut walked, &view, true, LevelLayers::default());
+            live.fix_visible(&loaded, &mut walked, &view, true);
             let culled = cull(&patch.scene, &view, None);
             let pick = |set: &[(u32, f32)]| {
                 let mut out: Vec<u32> = set.iter().map(|&(i, _)| i).filter(|i| own.contains(i)).collect();

@@ -25,7 +25,7 @@
 use blam_tags::game::GameId;
 use eframe::egui;
 
-use super::egui::paint_callback;
+use super::egui::{keep_callback, paint_callback};
 use blam_render::render::views::render_view::{LevelFrame, SceneUniforms, ViewCallback};
 use super::input::bindings::{HELP_ROWS, KEY_BINDINGS, LOOK_RADIANS_PER_POINT, MOVE_KEYS, help_text, speed_steps};
 use super::input::gestures::{FrameInput, Gesture, PressKind, Situation, WheelAction};
@@ -126,13 +126,17 @@ impl OrbitCamera {
 
 /// The level view's input over `rect`: its response (a click picks).
 pub fn level_response(ui: &mut egui::Ui, rect: egui::Rect, tag_key: &str) -> egui::Response {
-    let id = ui.scope_id().with(("next-host-level-viewport", tag_key));
-    ui.interact(rect, id, egui::Sense::click_and_drag())
+    ui.interact(rect, level_view_id(ui, tag_key), egui::Sense::click_and_drag())
+}
+
+pub(super) fn level_view_id(ui: &egui::Ui, tag_key: &str) -> egui::Id {
+    ui.scope_id().with(("next-host-level-viewport", tag_key))
 }
 
 /// Paint `scene` as `visible` from `camera` into `rect` (route A), as view
-/// `view` of the tab `owner` (`state::tab_owner`), in the debug frame's `colour`.
-pub fn add_level_callback(ui: &egui::Ui, rect: egui::Rect, view: u64, owner: Option<u64>, level: LevelFrame) {
+/// `view` of the tab `owner` (`state::tab_owner`). A covered frame prepares
+/// its targets but leaves presenting them to a later frame.
+pub fn add_level_callback(ui: &egui::Ui, rect: egui::Rect, view: u64, owner: Option<u64>, level: LevelFrame, covered: bool) {
     let call = ViewCallback {
         view,
         size_px: size_px(ui, rect),
@@ -142,7 +146,13 @@ pub fn add_level_callback(ui: &egui::Ui, rect: egui::Rect, view: u64, owner: Opt
         level: Some(level),
         owner,
     };
-    ui.painter().add(paint_callback(rect, call));
+    ui.painter().add(paint_callback(rect, call, covered));
+}
+
+/// Keep view `view`'s picture through a frame that covers `rect` with
+/// something else.
+pub(super) fn add_keep_callback(ui: &egui::Ui, rect: egui::Rect, view: u64) {
+    ui.painter().add(keep_callback(rect, view, ui.ctx().cumulative_frame_nr()));
 }
 
 /// `rect` in physical pixels: the view's target size.

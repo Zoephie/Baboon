@@ -33,6 +33,8 @@ use eframe::egui_wgpu;
 use blam_render::render::views::render_view::ViewportResources;
 use blam_render::rasterizer::rasterizer::Gpu;
 
+use crate::app::model_preview::hud::{HudViewLifecycle, HudViews};
+
 /// The renderer as installed: egui's device, and the format egui's own pass
 /// draws into, which the viewport's last pipeline is built for.
 pub struct Host {
@@ -51,6 +53,8 @@ pub struct Host {
     /// the next view drawn (which, with no preview left open, never comes).
     /// Weak: the resources' repaint hook holds the context, which holds this.
     renderer: OnceLock<Weak<eframe::epaint::mutex::RwLock<egui_wgpu::Renderer>>>,
+    /// The HUD views submitted to this device, independent of tab CPU state.
+    pub(in crate::app::model_preview) hud_views: eframe::epaint::mutex::Mutex<HudViews>,
     /// Tokens of [`GpuOwner`]s dropped since the last [`free_closed_tabs`].
     /// Carried over to the host installed after a lost device: owners that
     /// drew before keep pushing into the queue they took then.
@@ -159,8 +163,18 @@ fn install_host(ctx: &egui::Context, gpu: Gpu, target_format: wgpu::TextureForma
     resources.repaint_on_pipelines(Arc::new(move || repaint_ctx.request_repaint()));
     let failure = resources.failure().map(str::to_owned);
     let released = resources.release_queue();
-    let host = Arc::new(Host { gpu, target_format, failure, released, renderer: OnceLock::new(), dropped, generation });
+    let host = Arc::new(Host {
+        gpu,
+        target_format,
+        failure,
+        released,
+        renderer: OnceLock::new(),
+        hud_views: Default::default(),
+        dropped,
+        generation,
+    });
     ctx.data_mut(|data| data.insert_temp(host_id(), host));
+    ctx.add_plugin(HudViewLifecycle);
     resources
 }
 
@@ -320,9 +334,8 @@ pub fn free_tab(ctx: &egui::Context, tag_key: &str) -> bool {
     true
 }
 
-/// Free every tab here that `open` no longer has (the app's tab trees),
-/// and every object view whose [`GpuOwner`] was dropped. Run by the app
-/// once a frame, before it draws.
+/// Free closed tabs, retired HUD panes, and views whose [`GpuOwner`] was
+/// dropped. Run by the app once a frame, before it draws.
 pub fn free_closed_tabs(ctx: &egui::Context, open: impl Fn(&str) -> bool) {
     let closed: Vec<String> = ctx.data(|data| {
         data.get_temp::<TabRegistry>(registry_id())
@@ -334,6 +347,15 @@ pub fn free_closed_tabs(ctx: &egui::Context, open: impl Fn(&str) -> bool) {
     }
     let Some(host) = host(ctx) else { return };
     let dropped = std::mem::take(&mut *host.dropped.lock().unwrap_or_else(PoisonError::into_inner));
+    let retired_huds = ctx.input(|input| host.hud_views.lock().take_retired(&input.raw.viewports, &dropped));
+    if !retired_huds.is_empty()
+        && let Some(renderer) = host.renderer.get().and_then(Weak::upgrade)
+        && let Some(resources) = renderer.write().callback_resources.get_mut::<ViewportResources>()
+    {
+        for view in retired_huds {
+            resources.forget_hud_view(view);
+        }
+    }
     for owner in dropped {
         let values = ctx.data_mut(|data| {
             let slots = data.get_temp_mut_or_default::<TabRegistry>(registry_id()).objects.remove(&owner).unwrap_or_default();
@@ -359,10 +381,9 @@ fn release_gpu(ctx: &egui::Context, owner: u64) {
     }
 }
 
-/// An object view's claim on the renderer, held by the state that draws
-/// it (the GL preview's `ModelPreviewState`): its token notes what the
-/// view takes from the shared caches, and dropping it frees the view's
-/// state and what only it used ([`free_closed_tabs`]).
+/// An object or HUD preview's claim on the renderer, held by its panel state.
+/// The token notes what the preview takes from the shared caches. Dropping it
+/// frees the preview's views and what only it used ([`free_closed_tabs`]).
 pub struct GpuOwner {
     token: u64,
     /// The host's queue of dropped owners, once it drew there.

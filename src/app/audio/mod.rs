@@ -942,6 +942,8 @@ pub(super) struct AudioState {
     /// one, and those that do run on `tests::on_the_audio_thread`.
     #[cfg(test)]
     output: bool,
+    #[cfg(test)]
+    benchmark_output: bool,
     /// Which open set the PCM cache's (bank, subsound) indices belong to.
     active_banks: Option<(PathBuf, Option<String>)>,
     /// Bumped when the bank set changes so a late decode cannot be cached
@@ -2147,6 +2149,23 @@ impl AudioState {
         });
     }
 
+    /// Run scene sound through a paced offline sink for this benchmark.
+    #[cfg(test)]
+    pub(in crate::app) fn start_benchmark_output(&mut self) {
+        self.benchmark_output = true;
+        self.output = false;
+        if let Some(voice) = &mut self.voice {
+            voice.detach();
+        }
+        self.engine = None;
+    }
+
+    /// Active unpaused level worlds, their planned owners, and consumed mix frames.
+    #[cfg(test)]
+    pub(in crate::app) fn benchmark_audio(&self) -> (usize, usize, u64) {
+        self.scene.benchmark_audio()
+    }
+
     /// Scene sound's update (`scene::SceneAudio::process`): opens the output
     /// stream it plays on when scene sound is on (checked once a second, as
     /// the default device may change), then routes feedback, plans, the
@@ -2160,6 +2179,11 @@ impl AudioState {
     /// a growing wait until it gives up, which the card shows with a Retry;
     /// a new default endpoint starts it again.
     pub(super) fn process_scene(&mut self, ctx: &egui::Context, prefs: &mut scene::SceneSoundPrefs) {
+        #[cfg(test)]
+        if self.benchmark_output {
+            self.scene.process_benchmark(ctx, prefs);
+            return;
+        }
         let now = ctx.input(|input| input.time);
         if self.scene.wants_output(ctx, now) {
             let (default, endpoint) = self.default_output();

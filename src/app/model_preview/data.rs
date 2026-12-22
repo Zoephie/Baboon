@@ -55,6 +55,9 @@ pub(in crate::app) struct ModelPreviewData {
     /// loads (its functions, what it brings and what it can hold are the
     /// load's: `LoadedObject::ce`).
     pub(in crate::app) ce_effect_labels: super::ce::panel::CeEffectLabels,
+    /// The loaded vehicle's engine limits, independent of this tab's inputs.
+    pub(super) halo2_jeep: Option<blam_sim::objects::function_exports_halo2::Halo2JeepEngine>,
+    pub(super) gen3_jeep: Option<blam_sim::units::vehicle_type_human_jeep::JeepEngine>,
     /// `.model` tags only: the linked animation graph's animation list, once
     /// the worker has read it. `None` elsewhere and before it lands.
     pub(in crate::app) animations: Option<std::sync::Arc<Vec<PreviewAnimationEntry>>>,
@@ -99,6 +102,8 @@ impl ModelPreviewData {
             textures: None,
             textures_game_shaders: false,
             ce_effect_labels: Default::default(),
+            halo2_jeep: None,
+            gen3_jeep: None,
             animations: None,
             shader_inputs: Default::default(),
             editor_materials: Default::default(),

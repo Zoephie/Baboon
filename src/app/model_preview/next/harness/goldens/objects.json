@@ -1191,7 +1191,7 @@
       "options": "ShotOptions { game: Halo4, kind: None, biped: false, weapon: None, secondary_weapon: None, report_textures: false, dropped: [\"h4.lights\", \"h4.cheap_lights\", \"h4.flares\", \"h4.tracers\", \"particles\", \"gen3.cheap_emitters\", \"gen3.flares\", \"gen3.light_volumes\", \"gen3.strips\", \"gen3.screen_effects\"], fixed_light: false, variant: None, focus: None, scale: None, clip: None, hidden: [], time: 0.0, mode: None, light_theme: false, grid: false, markers: None, imposter: false, camo: false, bloom: true, shadow: false, no_prt: false, inputs: None, functions: [], forced: [], vision: false, play: None, fire: None, no_game: false, highlight: None, without_material: None, only_material: None, decorator_layout: Layout { size: 4.0, count: 250, seed: 1, fade: false, light: 1.0, sway: true, level: 0 }, screen_effect: None, skip_distortion_apply: false }"
     },
     "halo4_object_bloom_matches_the_gl_preview/halo4_mcc/storm_warthog-a29ab0f6951c": {
-      "sha256": "62d9286432f015f2d5bf3c6bfc6962e5b95540aad7cc0a58417769342c3c70c0",
+      "sha256": "4b158e05dfb906b52d392e04586a09d053257aa0585654182f7565374c25ea08",
       "size": [
         1000,
         760

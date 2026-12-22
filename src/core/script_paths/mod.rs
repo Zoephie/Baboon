@@ -367,7 +367,7 @@ pub(crate) fn fix_scripts(
                 })?;
         }
         transaction.will_modify(&path)?;
-        tag.write_atomic(&path).map_err(|error| {
+        crate::core::fs_atomic::save_tag(&tag, &path).map_err(|error| {
             format!(
                 "Could not update the scripts in {}: {error}",
                 entry.display_path

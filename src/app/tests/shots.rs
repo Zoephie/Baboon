@@ -1,6 +1,9 @@
 use crate::core::format::TagNameIndexExt as _;
 use super::*;
 
+mod scenario_rotation;
+mod object_rotation;
+
 #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
 impl Harness {
     /// A recording harness on a windowless wgpu device of its own, with the
@@ -42,8 +45,14 @@ impl Harness {
     fn shoot_settled(&mut self, render_state: &eframe::egui_wgpu::RenderState) -> image::RgbaImage {
         let started = Instant::now();
         loop {
-            let image = self.shoot_wgpu(render_state);
-            if self.views_settled(render_state) || started.elapsed() > SHOT_SETTLE {
+            let primitives = self.shot_primitives();
+            let image = self.shoot_primitives(render_state, &primitives);
+            let (other_views_ready, unsettled_huds) = self.view_readiness(render_state, &primitives);
+            if other_views_ready && unsettled_huds.is_empty() {
+                return image;
+            }
+            if started.elapsed() > SHOT_SETTLE {
+                assert!(unsettled_huds.is_empty(), "HUDs did not settle (view, frame): {unsettled_huds:?}");
                 return image;
             }
             self.frame(Vec::new());
@@ -51,19 +60,40 @@ impl Harness {
         }
     }
 
-    /// Whether the last frame's views are drawn whole: none queued a paint
-    /// callback, or every pipeline has landed and the object view is no
-    /// longer building or waiting.
-    fn views_settled(&self, render_state: &eframe::egui_wgpu::RenderState) -> bool {
-        if self.paint_callback_rects().is_empty() {
-            return true;
-        }
+    /// Whether the other previews settled, and which HUD callbacks still
+    /// need a complete report for the exact frame this pass painted.
+    fn view_readiness(
+        &self,
+        render_state: &eframe::egui_wgpu::RenderState,
+        primitives: &[egui::epaint::ClippedPrimitive],
+    ) -> (bool, Vec<(u64, u64)>) {
+        use blam_render::render::views::render_view::ViewportResources;
+
+        use crate::app::model_preview::hud::hud_callback_key;
+
         let renderer = render_state.renderer.read();
-        let idle = renderer
-            .callback_resources
-            .get::<blam_render::render::views::render_view::ViewportResources>()
-            .is_none_or(|resources| resources.pipelines_idle() && resources.hud_settled());
-        idle && crate::app::model_preview::next::host::object_view::last_view_settled(&self.ctx)
+        let resources = renderer.callback_resources.get::<ViewportResources>();
+        let mut other_views = false;
+        let mut unsettled_huds = Vec::new();
+        for clipped in primitives {
+            let egui::epaint::Primitive::Callback(callback) = &clipped.primitive else { continue };
+            let Some((view, frame)) = hud_callback_key(&self.ctx, callback) else {
+                other_views = true;
+                continue;
+            };
+            let report = resources.and_then(|resources| resources.hud_view_report(view, frame));
+            if let Some(report) = report {
+                assert!(report.errors.is_empty(), "HUD view {view} frame {frame}: {:#?}", report.errors);
+                if report.ready() {
+                    continue;
+                }
+            }
+            unsettled_huds.push((view, frame));
+        }
+        let other_views_ready = !other_views
+            || (resources.is_none_or(ViewportResources::pipelines_idle)
+                && crate::app::model_preview::next::host::object_view::last_view_settled(&self.ctx));
+        (other_views_ready, unsettled_huds)
     }
 }
 
@@ -1142,18 +1172,21 @@ fn app_shots_of_the_theme_editor() {
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_hud_draws_the_same_after_a_lost_device() {
+    use blam_render::render::views::render_view::ViewportResources;
+
+    use crate::app::model_preview::next::host::state::{generation, host, sync_render_state};
+    use crate::app::model_preview::state::ModelTagPanelTab;
+
     let root = crate::core::test_kits::kit_tags(GameId::HaloReach);
     if !root.is_dir() {
         return crate::core::test_kits::skip_missing_kit_file(GameId::HaloReach.as_str(), &root);
     }
     let Some(first) = wgpu_render_state() else {
+        eprintln!("a_hud_draws_the_same_after_a_lost_device: skipped, no adapter");
         return;
     };
-    let host = |h: &Harness, state: &eframe::egui_wgpu::RenderState, generation: u64| {
-        crate::app::model_preview::next::host::state::sync_render_state(&h.ctx, Some(state), generation)
-    };
     let mut h = Harness::recording();
-    assert!(host(&h, &first, 0));
+    assert!(sync_render_state(&h.ctx, Some(&first), 0));
     h.frame(Vec::new());
     let entries = install_kit_subtree(&mut h, &root, GameId::HaloReach, "ui/chud");
     let key = entry_ending_with(&entries, "ui/chud/assault_rifle.chud_definition").key.clone();
@@ -1161,7 +1194,7 @@ fn a_hud_draws_the_same_after_a_lost_device() {
     frames_until(&mut h, "the HUD Preview tab", |h| h.painted.iter().any(|text| text == "HUD Preview"));
     let id = h.app.model.kits[h.app.model.active].id;
     let preview = h.app.views[id].caches.model_previews.entry(key.clone()).or_default();
-    preview.active_tab = crate::app::model_preview::state::ModelTagPanelTab::HudPreview;
+    preview.active_tab = ModelTagPanelTab::HudPreview;
     preview.hud.open = true;
     frames_until(&mut h, "the HUD read", |h| h.app.views[id].caches.model_previews[&key].hud.is_read_for_shot());
     h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud.settle_clock_for_shot();
@@ -1169,20 +1202,153 @@ fn a_hud_draws_the_same_after_a_lost_device() {
     h.idle(400);
     let [screen] = h.paint_callback_rects()[..] else { panic!("the HUD alone is painted") };
     // The screen's own pixels: the status line clears in its own time.
-    let hud = |h: &mut Harness, state: &eframe::egui_wgpu::RenderState| {
+    let crop = |image: &image::RgbaImage, screen: egui::Rect| {
         let [left, top, width, height] = [screen.left(), screen.top(), screen.width(), screen.height()].map(|side| side as u32);
-        image::imageops::crop_imm(&h.shoot_settled(state), left, top, width, height).to_image()
+        image::imageops::crop_imm(image, left, top, width, height).to_image()
+    };
+    let hud = |h: &mut Harness, state: &eframe::egui_wgpu::RenderState| {
+        let shot = h.shoot_settled(state);
+        assert_eq!(h.paint_callback_rects(), [screen], "the HUD screen keeps its geometry");
+        crop(&shot, screen)
+    };
+    // Repaint the same frame with only the widget callbacks removed. The
+    // real background, border and every other egui shape stay in place.
+    let assert_widgets = |shot: &image::RgbaImage, background: &image::RgbaImage, label: &str| {
+        let inset = 2;
+        assert!(
+            shot.enumerate_pixels().any(|(x, y, pixel)| {
+                x >= inset && y >= inset && x + inset < shot.width() && y + inset < shot.height()
+                    && pixel != background.get_pixel(x, y)
+            }),
+            "{label}: HUD widgets must change the screen interior",
+        );
+    };
+    let cache_sizes = |state: &eframe::egui_wgpu::RenderState| {
+        let renderer = state.renderer.read();
+        assert!(!renderer.upload_failed(), "egui uploaded the frame without a GPU error");
+        let resources = renderer.callback_resources.get::<ViewportResources>().expect("the preview renderer is installed");
+        assert_eq!(resources.failure(), None, "preview renderer diagnostics");
+        resources.cache_sizes().expect("the HUD used the shared caches")
     };
     let before = hud(&mut h, &first);
-    assert!(before.pixels().any(|pixel| pixel != before.get_pixel(0, 0)), "the HUD is drawn");
+    assert_widgets(&before, &crop(&h.shoot_without_callbacks(&first), screen), "first device");
+    let before_sizes = cache_sizes(&first);
+    assert!(before_sizes.textures > 0 && before_sizes.pipelines > 0, "HUD cache diagnostics before loss: {before_sizes:?}");
     h.idle(3);
     assert!(before == hud(&mut h, &first), "it holds still with no loss");
 
+    // Hidden behind the tag's fields, then shown again: whole on its first frame.
+    h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud.open = false;
+    h.idle(3);
+    assert!(h.paint_callback_rects().is_empty(), "the HUD is hidden");
+    h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud.open = true;
+    h.frame(Vec::new());
+    assert_eq!(h.paint_callback_rects().len(), 1, "the HUD is shown again");
+    let returned = h.shot_primitives();
+    h.shoot_primitives(&first, &returned);
+    assert_eq!(h.view_readiness(&first, &returned), (true, Vec::new()), "a HUD that was only hidden comes back whole");
+    h.idle(3);
+    assert!(before == hud(&mut h, &first), "the same picture once shown again");
+
+    let old_gpu = host(&h.ctx).expect("the first preview host").gpu.id;
     first.device.destroy();
     let second = wgpu_render_state().expect("a second device");
-    assert!(host(&h, &second, 1), "installed again");
+    assert!(sync_render_state(&h.ctx, Some(&second), 1), "installed again");
+    assert_eq!(generation(&h.ctx), Some(1));
+    assert_ne!(host(&h.ctx).expect("the replacement preview host").gpu.id, old_gpu);
     h.idle(3);
-    assert!(before == hud(&mut h, &second), "the same picture on the new device");
+    assert!(h.app.views[id].caches.model_previews[&key].hud.is_read_for_shot(), "the HUD stays loaded after replacement");
+    let after = hud(&mut h, &second);
+    assert_widgets(&after, &crop(&h.shoot_without_callbacks(&second), screen), "replacement device");
+    assert!(before == after, "the same picture on the new device");
+    let after_sizes = cache_sizes(&second);
+    assert_eq!(after_sizes, before_sizes, "the new device rebuilt the same HUD cache entries");
+
+    // Open another HUD beside the restored one. Both have drawn with their
+    // own owners before either tab closes.
+    let other = entry_ending_with(&entries, "ui/chud/dmr.chud_definition").key.clone();
+    let active = h.app.model.active;
+    h.app.kit_and_view(active).open_tag_pane_beside(&other);
+    h.app.load_tag_in(active, other.clone(), &h.ctx.clone(), false);
+    frames_until(&mut h, "the second HUD document", |h| h.app.model.kits[active].parsed_tags.contains_key(&other));
+    let preview = h.app.views[id].caches.model_previews.entry(other.clone()).or_default();
+    preview.active_tab = ModelTagPanelTab::HudPreview;
+    preview.hud.open = true;
+    frames_until(&mut h, "the second HUD read", |h| h.app.views[id].caches.model_previews[&other].hud.is_read_for_shot());
+    h.app.views[id].caches.model_previews.get_mut(&other).unwrap().hud.settle_clock_for_shot();
+    h.idle(400);
+    let split = h.shoot_settled(&second);
+    let screens = h.paint_callback_rects();
+    assert_eq!(screens.len(), 2, "both HUDs are painted");
+    let background = h.shoot_without_callbacks(&second);
+    for screen in screens {
+        assert_widgets(&crop(&split, screen), &crop(&background, screen), "split HUD");
+    }
+
+    h.app.close_tab(&key);
+    h.frame(Vec::new());
+    assert!(!h.app.views[id].caches.model_previews.contains_key(&key), "closing the tab drops its HUD owner");
+    let retained = cache_sizes(&second);
+    assert!(retained.textures > 0 && retained.pipelines > 0, "the other HUD retains its resources before repainting: {retained:?}");
+    let remaining = h.shoot_settled(&second);
+    let [remaining_screen] = h.paint_callback_rects()[..] else { panic!("only the surviving HUD is painted") };
+    assert_widgets(
+        &crop(&remaining, remaining_screen),
+        &crop(&h.shoot_without_callbacks(&second), remaining_screen),
+        "surviving HUD",
+    );
+
+    h.app.close_tab(&other);
+    h.frame(Vec::new());
+    assert!(h.paint_callback_rects().is_empty(), "closing the HUD tab stops drawing it");
+    let closed_sizes = cache_sizes(&second);
+    assert!(closed_sizes.textures < retained.textures, "closing the last tab releases its HUD textures: {closed_sizes:?}");
+}
+
+/// Exercise the lazy picker, rather than injecting a weapon with `hold_for_shot`.
+#[test]
+fn ce_biped_hud_picker_loads_a_weapon_overlay() {
+    let game = GameId::HaloCe;
+    let root = crate::core::test_kits::kit_tags(game);
+    let tag = "characters/cyborg/cyborg.biped";
+    if !root.join(tag).is_file() {
+        return crate::core::test_kits::skip_missing_kit_file(game.as_str(), &root.join(tag));
+    }
+    let mut h = Harness::new();
+    h.frame(Vec::new());
+    let entries = install_kit_subtree(&mut h, &root, game, "characters/cyborg");
+    let key = entry_ending_with(&entries, tag).key.clone();
+    h.app.select_entry(key.clone(), &h.ctx.clone());
+    frames_until(&mut h, "the CE biped HUD tab", |h| h.painted_contains("HUD Preview"));
+    let id = h.app.model.kits[h.app.model.active].id;
+    let preview = h.app.views[id].caches.model_previews.entry(key.clone()).or_default();
+    preview.active_tab = crate::app::model_preview::state::ModelTagPanelTab::HudPreview;
+    preview.hud.open = true;
+    preview.hud.sidebar_for_shot("weapons");
+    frames_until(&mut h, "the CE weapon slots", |h| h.painted_contains("Backpack"));
+    h.idle(3);
+    let before = h.app.views[id].caches.model_previews[&key].hud.shown_huds();
+    let primary = h.painted_rect("Primary");
+    let button = h.painted_rects.iter().find(|(text, rect)| {
+        text == "None" && rect.right() > primary.right() && rect.y_range().contains(primary.center().y)
+    }).expect("an empty Primary slot").1;
+    h.click_at(button.center());
+    frames_until(&mut h, "the CE weapon list", |h| {
+        h.painted_contains("search weapons") || h.painted.iter().any(|text| text == "assault rifle")
+    });
+    if h.painted_contains("search weapons") {
+        h.idle(3);
+        h.click("search weapons…", 0);
+        h.frame(vec![egui::Event::Text("assault r".into())]);
+    }
+    frames_until(&mut h, "the assault rifle in the CE dropdown", |h| h.painted.iter().any(|text| text == "assault rifle"));
+    h.idle(3);
+    h.click("assault rifle", 0);
+    frames_until(&mut h, "the selected weapon HUD", |h| {
+        let hud = &h.app.views[id].caches.model_previews[&key].hud;
+        hud.is_read_for_shot() && hud.shown_huds().iter().any(|path| !before.contains(path))
+    });
+    assert!(h.painted_contains("assault rifle"));
 }
 
 /// Reach's assault rifle HUD in its HUD Preview tab, as `app_hud_ar.png` in
@@ -1443,6 +1609,26 @@ impl Harness {
     /// the last frame's textures and shapes, paint callbacks (route A)
     /// prepared and painted as eframe does, read back as an image.
     pub(super) fn shoot_wgpu(&self, render_state: &eframe::egui_wgpu::RenderState) -> image::RgbaImage {
+        self.shoot_primitives(render_state, &self.shot_primitives())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn shoot_without_callbacks(&self, render_state: &eframe::egui_wgpu::RenderState) -> image::RgbaImage {
+        let mut primitives = self.shot_primitives();
+        primitives.retain(|clipped| !matches!(&clipped.primitive, egui::epaint::Primitive::Callback(_)));
+        self.shoot_primitives(render_state, &primitives)
+    }
+
+    fn shot_primitives(&self) -> Vec<egui::epaint::ClippedPrimitive> {
+        let recording = self.recording.as_ref().expect("a recording harness");
+        self.ctx.tessellate(recording.shapes.clone(), recording.pixels_per_point)
+    }
+
+    fn shoot_primitives(
+        &self,
+        render_state: &eframe::egui_wgpu::RenderState,
+        primitives: &[egui::epaint::ClippedPrimitive],
+    ) -> image::RgbaImage {
         use eframe::egui_wgpu::ScreenDescriptor;
         let recording = self.recording.as_ref().expect("a recording harness");
         let pixels_per_point = recording.pixels_per_point;
@@ -1453,7 +1639,6 @@ impl Harness {
         for (id, delta) in &recording.textures {
             renderer.update_texture(device, queue, *id, delta);
         }
-        let primitives = self.ctx.tessellate(recording.shapes.clone(), pixels_per_point);
         let screen = ScreenDescriptor { size_in_pixels: [width, height], pixels_per_point };
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("app shot"),
@@ -1467,7 +1652,7 @@ impl Harness {
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("app shot") });
-        let prepared = renderer.update_buffers(device, queue, &mut encoder, &primitives, &screen);
+        let prepared = renderer.update_buffers(device, queue, &mut encoder, primitives, &screen);
         let background = self.ctx.global_style().visuals.panel_fill;
         let [r, g, b, _] = egui::Rgba::from(background).to_array();
         {
@@ -1488,7 +1673,7 @@ impl Harness {
                 multiview_mask: None,
             });
             let mut pass = pass.forget_lifetime();
-            renderer.render(&mut pass, &primitives, &screen);
+            renderer.render(&mut pass, primitives, &screen);
         }
         // Rows padded to the copy alignment, read back and unpadded.
         let row = width * 4;

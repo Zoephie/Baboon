@@ -47,19 +47,21 @@
 //!   the focus whatever claims it, until it is unpinned or its tab closes.
 //! - **Nothing is dropped** ([`Outbox`]): every batch reaches the session in
 //!   its world's order. While the session's queue is full the batches wait,
-//!   unbounded; a waiting world's batches merge (superseded listener and
-//!   spatial updates coalesce), and a batch the session handed back is sent
-//!   again ahead of the later ones, re-sequenced so it is never `Stale`
-//!   (`dispatch-restore.md`: "do not mark a request delivered before it
-//!   enters the queue"; the game drains and retries, it never discards).
+//!   unbounded; a waiting world's batches merge where the later batch
+//!   doesn't use its starting cursor (superseded listener updates coalesce).
+//!   A batch the session handed back is sent again ahead of the later ones,
+//!   re-sequenced so it is never `Stale` (`dispatch-restore.md`: "do not
+//!   mark a request delivered before it enters the queue"; the game drains
+//!   and retries, it never discards).
 //! - **Tabs closing** retire their worlds ([`SceneAudio::follow_tabs`],
 //!   driven with the sound player's from the workspace).
 //!
 //! The Sound Player's explicit audition is untouched: it keeps its own voice
 //! and sink, and stopping it never stops the scene (§10.2).
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -75,6 +77,7 @@ use blam_audio::{MIX_RATE, OutputLayout};
 use blam_sim::effects::effect_step_events::{EDGE_RUN_ORDINAL, EffectClock, EffectInputs, OwnerRemoval};
 use blam_sim::effects::effects::times::EffectTimes;
 use blam_sim::game::world_clock::{AnimationCueTable, Discontinuity, Step, StepEvent, StepEventKind, StepEvents, Tick, TickTime, WorldClock, device_motion_edge};
+use blam_sim::objects::object_functions::{FunctionValues, ParentValue, rest_value};
 use blam_sim::objects::object_marker_table::ObjectMarkerTable;
 use blam_sim::scenario::scenario::{MergeLog, Placement};
 use blam_sim::scenario::scenario_edit::{EditTag, PlacementAddress, address_of};
@@ -83,7 +86,7 @@ use blam_sim::game::game_time::AUTHORED_TICK_RATE;
 use blam_sim::sound::game_sound::{AnimationClip, AnimationSoundCue, AnimationSounds, cue_occurrences, footstep_materials};
 use blam_sim::sound::sound_commands::{BatchScope, Bus, FirstPersonArm, ListenerState, PlaybackFeedback, SoundBatch, SoundOp, SoundSettings};
 use blam_sim::sound::sound_environment_definitions::ListenerCluster;
-use blam_sim::sound::sound_ids::{OwnerId, RequestId, WorldId};
+use blam_sim::sound::sound_ids::{OwnerId, WorldId};
 use blam_sim::sound::sound_scene::{ObjectSceneInput, OwnerLocator, PrepareOptions, PreparedSoundScene, SceneInput, SoundPlan, prepare_sound_scene};
 use blam_sim::sound::sound_world::{DeviceEffectRequest, OwnerPose, OwnerRef, RowEdit, SoundStep, SoundWorld, WORLD_RETIRE_FADE_MS, WorldSnapshot};
 use blam_sim::tag_files::normalize_tag_path;
@@ -472,6 +475,10 @@ pub(in crate::app) enum SceneTickSource {
     Level(Option<LevelPlanStamp>),
 }
 
+/// The function values of one object under a root
+/// ([`SceneTick::nested_functions`]).
+pub(in crate::app) type NestedFunctions = (OwnerLocator, Vec<(String, f32)>);
+
 /// One preview's step for its world, published after its clock ticked.
 pub(in crate::app) struct SceneTick {
     pub(in crate::app) key: PlaybackKey,
@@ -497,11 +504,11 @@ pub(in crate::app) struct SceneTick {
     pub(in crate::app) raining: Option<bool>,
     /// Owners whose pose changed (an owner not listed keeps its pose).
     pub(in crate::app) owners: Vec<OwnerPose>,
-    /// Function values for answering ancestors by locator, owners or not
-    /// (`OwnerInputs::ancestors`): each sent when it changed, applied with
-    /// `SoundWorld::set_ancestor_functions` before the step (a non-finite
-    /// value withdraws the name).
-    pub(in crate::app) ancestor_functions: Vec<(OwnerLocator, Vec<(String, f32)>)>,
+    /// Function values of the objects under a root by locator, owners or
+    /// not (`OwnerInputs::nested`): each sent when it changed, applied with
+    /// `SoundWorld::set_object_functions` before the step (a non-finite
+    /// value: inactive).
+    pub(in crate::app) nested_functions: Vec<NestedFunctions>,
     /// Owners deleted this step.
     pub(in crate::app) removed: Vec<OwnerRef>,
     /// Owners the host's simulation did not refresh this step
@@ -956,6 +963,14 @@ pub(in crate::app) fn test_publish_level_view(ctx: &egui::Context, key: Playback
     hub(ctx).with(|hub| hub.views.insert(key, SceneView { level_id: Some(level_id), snapshot, ..SceneView::default() }));
 }
 
+/// Tests: `key`'s view once a plan asking its host for `inputs` landed as
+/// `revision`, without a job to run.
+#[cfg(test)]
+pub(in crate::app) fn test_publish_inputs(ctx: &egui::Context, key: PlaybackKey, revision: u64, inputs: Vec<OwnerInputs>, rest: Option<RestFunctionTable>) {
+    let view = SceneView { inputs: Arc::new(inputs), inputs_revision: revision, rest_functions: rest.map(Arc::new), ..SceneView::default() };
+    hub(ctx).with(|hub| hub.views.insert(key, view));
+}
+
 /// The scene's status line, if it has one.
 pub(in crate::app) fn status(ctx: &egui::Context) -> Option<String> {
     hub(ctx).with(|hub| hub.status.clone())
@@ -1084,35 +1099,37 @@ pub(in crate::app) struct OwnerInputs {
     /// (`ce-moving-marker.md`: a marker is posed, not baked; the world
     /// otherwise falls back to the object point).
     pub(in crate::app) markers: bool,
-    /// The object function names its attachments' loops read (`primary` and
-    /// `secondary scale`), lowercase, each once. Halo CE names its outputs
-    /// (`a out` … `d out`: [`ce_function_values`]).
+    /// The object function names its attachments' loops read (`primary scale`
+    /// and the alternate function), lowercase, each once; an inactive one is
+    /// sent as NaN, its `turn off with` included. Halo CE names its outputs (`a
+    /// out` … `d out`: [`ce_function_values_active`]).
     pub(in crate::app) functions: Vec<String>,
     /// The planned variant children under this root, parents before their
     /// children: the host poses them from the root's pose each time it sends
     /// one ([`child_poses`]), so they follow the root's animation and moves.
     pub(in crate::app) children: Vec<ChildMount>,
-    /// The variant children under this root that answer a function their
-    /// own children read (`SoundPlan::answering_ancestors`), owners or not:
-    /// the host evaluates each name on that child object and sends the
-    /// values by locator (`SceneTick::ancestor_functions`,
-    /// `SoundWorld::set_ancestor_functions`). A silent intermediate child
-    /// is no owner, yet the game's parent walk stops there
-    /// (`object_get_function_value`: Ares `objects.cpp:4076`).
-    pub(in crate::app) ancestors: Vec<AncestorInput>,
+    /// The variant children and held weapons under this root that read a
+    /// function of their own or answer one their children read, owners or
+    /// not, and the root itself where it answers one and is no owner
+    /// (`SoundPlan::nested_functions`): the host evaluates each name on
+    /// that object and sends the values by locator
+    /// (`SceneTick::nested_functions`, `SoundWorld::set_object_functions`).
+    /// A silent intermediate child is no owner, yet the game's parent walk
+    /// stops there (`object_get_function_value`: Ares `objects.cpp:4076`).
+    pub(in crate::app) nested: Vec<NestedInput>,
 }
 
-/// A variant child that answers names for its own children
-/// ([`OwnerInputs::ancestors`]).
+/// An object under a root whose functions the host evaluates
+/// ([`OwnerInputs::nested`]).
 #[derive(Debug, Clone, PartialEq)]
-pub(in crate::app) struct AncestorInput {
+pub(in crate::app) struct NestedInput {
     pub(in crate::app) locator: OwnerLocator,
     /// Its variant-child slots from the root, outermost first (each the
     /// element of its parent's variant's `objects`, the game's
     /// `child_variant_index`): the path a host walks in its object table.
+    /// None: the root itself.
     pub(in crate::app) slots: Vec<u16>,
-    /// The names it answers, lowercase, each once
-    /// (`SoundPlan::functions_answered_for_children`).
+    /// The names evaluated on it, lowercase, each once.
     pub(in crate::app) functions: Vec<String>,
 }
 
@@ -1293,15 +1310,12 @@ pub(in crate::app) fn owner_inputs_with(plan: &SoundPlan, silent: &SilentRoots) 
                 OwnerLocator::Child { .. } | OwnerLocator::Environment => continue,
             };
             let markers = owner.attachments.iter().any(|a| a.marker.as_deref().is_some_and(|m| !m.is_empty())) || !owner.effects.is_empty() || owner.animation_graph.is_some();
-            let mut functions: Vec<String> = Vec::new();
-            for attachment in &owner.attachments {
-                for name in [&attachment.primary_scale, &attachment.secondary_scale].into_iter().flatten() {
-                    let name = name.trim().to_ascii_lowercase();
-                    if !name.is_empty() && !functions.contains(&name) {
-                        functions.push(name);
-                    }
-                }
-            }
+            // Its scales (not their `turn off with`: a scale's own evaluation
+            // asks its gate and sends the scale inactive while that is off,
+            // in every title and view, `SoundWorld::activity_unavailable`)
+            // and, with Wwise, the functions its `Sound RTPCs` and `Sound
+            // Sweeteners` rows publish.
+            let mut functions = plan.functions_read_by(owner);
             // The names its model variant children ask it for
             // (`SoundPlan::functions_answered_for_children`): a child whose
             // definition does not answer a name reads its parent's value,
@@ -1362,22 +1376,18 @@ pub(in crate::app) fn owner_inputs_with(plan: &SoundPlan, silent: &SilentRoots) 
         }
         entry.children.push(ChildMount { locator: owner.locator.clone(), parent: parent_index, parent_marker, frame, parent_planned, planned: owner.transform, node_zero: owner.node_zero });
     }
-    // The variant children that answer their own children's names, owner
-    // or not (a root's are asked of it above), and a silent root that
-    // answers them: no owner to carry them on its pose, so by locator
-    // with no slots (the root object itself).
-    for locator in plan.answering_ancestors() {
+    // The variant children's and held weapons' own functions and those they
+    // answer their children, owner or not (a root's are asked of it above),
+    // and a silent root's answers: no owner to carry them on its pose, so
+    // by locator with no slots (the root object itself).
+    for (locator, functions) in plan.nested_functions() {
         let slots = match child_slots(&locator) {
             Some(slots) => slots,
-            None if silent.contains_key(&locator) => Vec::new(),
+            None if silent.contains_key(&locator) || matches!(locator, OwnerLocator::Standalone { .. }) => Vec::new(),
             None => continue,
         };
         let Some(root) = input_root(plan, silent, &locator) else { continue };
-        let functions = plan.functions_answered_for_children(&locator);
-        if functions.is_empty() {
-            continue;
-        }
-        inputs_entry(&mut out, root).ancestors.push(AncestorInput { locator, slots, functions });
+        inputs_entry(&mut out, root).nested.push(NestedInput { locator, slots, functions });
     }
     out
 }
@@ -1446,64 +1456,78 @@ pub(in crate::app) fn child_poses(
     out
 }
 
-/// `skipped` with every planned variant child under a skipped level object
-/// (`OwnerRef::LevelObject`) added: a child is refreshed with its root
-/// (`object_update` walks an object's children under it), so a root that
-/// misses its refresh takes its children with it. Children of the
-/// standalone root are never added (no host skips the root).
-pub(in crate::app) fn skipped_with_children(plan: &SoundPlan, silent: &SilentRoots, skipped: &[OwnerRef]) -> Vec<OwnerRef> {
-    if skipped.is_empty() {
-        return Vec::new();
-    }
-    let roots: Vec<u32> = skipped.iter().filter_map(|owner| if let OwnerRef::LevelObject(index) = owner { Some(*index) } else { None }).collect();
-    let mut out = skipped.to_vec();
+/// The planned variant children in plan order, with their placement rows.
+fn skipped_child_rows<'a>(plan: &'a SoundPlan, silent: &'a SilentRoots) -> impl Iterator<Item = (u32, &'a OwnerLocator)> {
+    // Keep input_root's first matching placement and silent-root fallback.
+    let placements: HashMap<_, _> = plan.owners.iter().rev().filter(|o| matches!(o.locator, OwnerLocator::Placement { .. })).map(|o| (&o.locator, o.level_object)).collect();
+    plan.owners.iter().filter_map(move |owner| {
+        let OwnerLocator::Child { parent, .. } = &owner.locator else { return None };
+        let mut root = parent.as_ref();
+        while let OwnerLocator::Child { parent, .. } = root {
+            root = parent.as_ref();
+        }
+        if !matches!(root, OwnerLocator::Placement { .. }) {
+            return None;
+        }
+        let index = placements.get(root).copied().flatten().or_else(|| silent.get(root).map(|s| s.level_object))?;
+        Some((index, &owner.locator))
+    })
+}
+
+/// A variant child is refreshed with its root (`object_update` walks an
+/// object's children under it), so a skipped root takes its children with it.
+fn skipped_with_children<'a, 'p, I>(skipped: &'a [OwnerRef], children: impl FnOnce() -> I) -> Cow<'a, [OwnerRef]>
+where
+    I: Iterator<Item = (u32, &'p OwnerLocator)>,
+{
+    let roots: HashSet<_> = skipped.iter().filter_map(|owner| if let OwnerRef::LevelObject(index) = owner { Some(*index) } else { None }).collect();
+    let mut out = Cow::Borrowed(skipped);
     if roots.is_empty() {
         return out;
     }
-    for owner in &plan.owners {
-        if !matches!(owner.locator, OwnerLocator::Child { .. }) || !under_placement(&owner.locator) {
-            continue;
-        }
-        if event_target(plan, silent, &owner.locator).is_some_and(|(root, _)| roots.contains(&root)) {
-            let child = OwnerRef::Locator(owner.locator.clone());
-            if !out.contains(&child) {
-                out.push(child);
-            }
+    let mut added: HashSet<_> = skipped.iter().filter_map(|r| match r {
+        OwnerRef::Locator(locator) => Some(locator),
+        _ => None,
+    }).collect();
+    for (index, locator) in children() {
+        if roots.contains(&index) && added.insert(locator) {
+            out.to_mut().push(OwnerRef::Locator(locator.clone()));
         }
     }
     out
 }
 
-/// Whether `locator` is a placement or a child under one.
-fn under_placement(locator: &OwnerLocator) -> bool {
-    match locator {
-        OwnerLocator::Placement { .. } => true,
-        OwnerLocator::Child { parent, .. } => under_placement(parent),
-        _ => false,
-    }
-}
-
-/// Halo CE's function names: an attachment's `primary`/`secondary scale`
-/// is an output of the object (`A out` … `D out`, the enum's options 1–4:
+/// Halo CE's function names: an attachment's `primary scale` is an output
+/// of the object (`A out` … `D out`, the enum's options 1–4:
 /// `producer-state.md`, the warthog's primary scale 3 selects zero-based
 /// output 2).
 const CE_OUTPUT_NAMES: [&str; 4] = ["a out", "b out", "c out", "d out"];
 
-/// The values of the Halo CE outputs `names` asks for, from the object's
-/// `outputs` this step (`A out` … `D out`). Each output's magnitude is
-/// supplied whatever its active bit (`producer-state.md`: CE's `0x803500`
-/// reads the magnitude and the active bit independently; with the bit
-/// clear the magnitude can still be nonzero). A name that is no CE output
-/// is left out.
-pub(in crate::app) fn ce_function_values(names: &[String], outputs: [f32; 4]) -> Vec<(String, f32)> {
+/// CE `0x803500` reads magnitude and activity separately. Both placed and
+/// standalone objects can have a nonzero, inactive output. Withdraw it
+/// using OwnerPose's convention; an active zero still requests a loop.
+pub(in crate::app) fn ce_function_values_active(names: &[String], outputs: [f32; 4], active: [bool; 4]) -> Vec<(String, f32)> {
     names
         .iter()
         .filter_map(|name| {
             let index = CE_OUTPUT_NAMES.iter().position(|output| name.trim().eq_ignore_ascii_case(output))?;
-            Some((name.clone(), outputs[index]))
+            Some((name.clone(), if active[index] { outputs[index] } else { f32::NAN }))
         })
         .collect()
 }
+
+#[cfg(test)]
+mod pelican_tests;
+#[cfg(test)]
+mod warthog_tests;
+#[cfg(test)]
+mod halo2_vehicle_tests;
+#[cfg(test)]
+mod gen3_vehicle_tests;
+#[cfg(test)]
+mod wwise_vehicle_tests;
+#[cfg(test)]
+mod wwise_playback_tests;
 
 /// A device the plan gives sounds to, as the card lists it for an audition.
 #[derive(Debug, Clone, PartialEq)]
@@ -2017,34 +2041,62 @@ pub(in crate::app) struct RestObject {
 impl RestObject {
     /// `object_get_function_value` of `name` asked of this object at rest,
     /// `time` seconds in: the value and whether it is on. The walk of
-    /// `LevelObjects::function_at_rest` for an object asked directly (a
-    /// root, or the variant child the plan found answering the name: Halo 2
-    /// `halo2_tag_test` `0x86F2F0`, Ares `objects.cpp:4022`): the shared
-    /// step (`blam_sim::objects::object_functions::rest_step`) with no
-    /// parent to ask: a name its definition answers is its own; else `""`
-    /// and `one` read 1 and on, anything else 0 and off.
-    pub(in crate::app) fn value(&self, name: &str, time: f32) -> (f32, bool) {
-        use blam_sim::objects::object_functions::{RestStep, rest_step};
-        match rest_step(self.functions.as_deref(), name, || &self.inputs, time, self.object, false) {
-            RestStep::Value(value, on) => (value, on),
-            // Asked directly: no parent walk (the plan named the answering
-            // ancestor already).
-            RestStep::AskParent => (0.0, false),
-        }
+    /// `LevelObjects::function_at_rest` (Halo 2 `halo2_tag_test`
+    /// `0x86F2F0`, Ares `objects.cpp:4022`), by the shared rule
+    /// (`blam_sim::objects::object_functions::rest_value`): a name its
+    /// definition answers is its own; else `""` and `one` read 1 and on,
+    /// anything else `parent`'s, or 0 and off with none.
+    fn value(&self, name: &str, time: f32, parent: Option<ParentValue<'_>>) -> (f32, bool) {
+        rest_value(self.functions.as_deref(), name, || &self.inputs, time, self.object, parent)
     }
 
-    /// `names` at rest at `time` seconds, an inactive one as NaN (the sound
-    /// world's "inactive": a looping attachment's gate is the active bit,
-    /// not the value; Ares `game_sound.cpp:4158`).
+    /// A root's `names` at rest at `time` seconds, an inactive one as NaN
+    /// ([`sound_values`]).
     pub(in crate::app) fn values(&self, names: &[String], time: f32) -> Vec<(String, f32)> {
-        names
-            .iter()
-            .map(|name| {
-                let (value, active) = self.value(name, time);
-                (name.clone(), if active { value } else { f32::NAN })
-            })
-            .collect()
+        sound_values(names, |name| self.value(name, time, None))
     }
+}
+
+/// `names` as the sound world takes them, `value` giving each and whether it
+/// is on: an inactive one as NaN, since a looping attachment's gate is the
+/// active bit and not the value (Ares `game_sound.cpp:4158`; a built-in is
+/// active only above 0, `objects.cpp` `object_compute_function_value`:
+/// guardian's lifts' `phantom_power` at rest is 0 and off, so
+/// `gaurdian_lift_up` stays silent).
+pub(in crate::app) fn sound_values(names: &[String], mut value: impl FnMut(&str) -> (f32, bool)) -> Vec<(String, f32)> {
+    names
+        .iter()
+        .map(|name| {
+            let (value, active) = value(name);
+            (name.clone(), if active { value } else { f32::NAN })
+        })
+        .collect()
+}
+
+/// Whether two function lists sent to the sound world are the same, NaN
+/// (an inactive function) equal to NaN.
+pub(in crate::app) fn same_functions(a: &[(String, f32)], b: &[(String, f32)]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|((an, av), (bn, bv))| an == bn && av.to_bits() == bv.to_bits())
+}
+
+/// Add `values` of the object at `locator` to `out`, unless they are those
+/// `sent` last.
+pub(in crate::app) fn send_nested(sent: &mut HashMap<OwnerLocator, Vec<(String, f32)>>, locator: &OwnerLocator, values: Vec<(String, f32)>, out: &mut Vec<NestedFunctions>) {
+    if sent.get(locator).is_some_and(|sent| same_functions(sent, &values)) {
+        return;
+    }
+    sent.insert(locator.clone(), values.clone());
+    out.push((locator.clone(), values));
+}
+
+/// An object under a root as [`RestFunctionTable`] holds it.
+#[derive(Debug, Clone)]
+pub(in crate::app) struct NestedRest {
+    object: RestObject,
+    /// A weapon its unit holds: it asks no parent for a name, and its type
+    /// gives these exports of the unit's (`held_weapon_unit_exports`).
+    /// `None`: a model variant's child, which asks its parent.
+    held: Option<&'static [&'static str]>,
 }
 
 /// The objects a host with no object table of its own evaluates at rest
@@ -2055,9 +2107,51 @@ pub(in crate::app) struct RestFunctionTable {
     /// every silent root, and every object whose effect attachments read a
     /// scale function.
     pub(in crate::app) roots: HashMap<u32, RestObject>,
-    /// The variant children the plan names as answering their own
-    /// children's names (`SoundPlan::answering_ancestors`), by locator.
-    pub(in crate::app) ancestors: HashMap<OwnerLocator, RestObject>,
+    /// The variant children and held weapons the plan's host is asked for
+    /// ([`OwnerInputs::nested`]), and every child between one and its root,
+    /// by locator.
+    nested: HashMap<OwnerLocator, NestedRest>,
+}
+
+impl RestFunctionTable {
+    /// Tests: the level object `root`, and variant children by locator.
+    #[cfg(test)]
+    pub(in crate::app) fn test_table(root: (u32, RestObject), children: Vec<(OwnerLocator, RestObject)>) -> Self {
+        let nested = children.into_iter().map(|(locator, object)| (locator, NestedRest { object, held: None })).collect();
+        Self { roots: HashMap::from([root]), nested }
+    }
+
+    /// `names` of the object at `locator` at `time` seconds, `root` giving
+    /// its root's values, an inactive one as NaN ([`sound_values`]).
+    pub(in crate::app) fn nested_values(&self, locator: &OwnerLocator, names: &[String], time: f32, root: ParentValue<'_>) -> Vec<(String, f32)> {
+        sound_values(names, |name| self.nested_value(locator, name, time, root))
+    }
+
+    /// The values `nested` asks for under the level object `owner`; `None`
+    /// where the root's definition did not read.
+    pub(in crate::app) fn level_values(&self, owner: u32, nested: &NestedInput, time: f32) -> Option<Vec<(String, f32)>> {
+        let root = self.roots.get(&owner)?;
+        let of_root = |name: &str| root.value(name, time, None);
+        Some(self.nested_values(&nested.locator, &nested.functions, time, &of_root))
+    }
+
+    /// `object_get_function_value` of `name` asked of the object at
+    /// `locator`: a variant child asks its parent for a name it does not
+    /// answer, up to `root`.
+    fn nested_value(&self, locator: &OwnerLocator, name: &str, time: f32, root: ParentValue<'_>) -> (f32, bool) {
+        let OwnerLocator::Child { parent, .. } = locator else { return root(name) };
+        let ask = |name: &str| self.nested_value(parent, name, time, root);
+        match self.nested.get(locator) {
+            Some(NestedRest { object, held: Some(exports) }) => {
+                let mut object = object.clone();
+                object.inputs.extend(exports.iter().map(|export| ((*export).to_owned(), root(export).0)));
+                object.value(name, time, None)
+            }
+            Some(NestedRest { object, held: None }) => object.value(name, time, Some(&ask)),
+            // Its definition did not read: it answers only the constants.
+            None => rest_value(None, name, FunctionValues::new, time, 0, Some(&ask)),
+        }
+    }
 }
 
 /// One object definition as [`RestDefinitions`] reads it: the sound
@@ -2124,22 +2218,6 @@ impl<'t> RestDefinitions<'t> {
         read.model = None;
         RestDefinition { functions: read.functions.take().map(Arc::new), read }
     }
-
-    /// The definition and variant of the variant child at `slots` under a
-    /// root of definition `root` made as `variant`: each slot the entry of
-    /// its parent's chosen variant's `objects` (`variant_children`, the
-    /// plan's `add_owner` walk), the child made as its `child variant
-    /// name`. `None` where a step is missing.
-    fn child(&mut self, root: Arc<RestDefinition>, variant: &str, slots: &[u16]) -> Option<(Arc<RestDefinition>, String)> {
-        let mut at = root;
-        let mut variant = variant.to_owned();
-        for slot in slots {
-            let child = at.read.child(&variant, *slot)?.clone();
-            at = self.by_reference(&child.child)?;
-            variant = child.child_variant;
-        }
-        Some((at, variant))
-    }
 }
 
 /// A Halo 2 level's objects as its host evaluates them at rest (the level
@@ -2147,9 +2225,7 @@ impl<'t> RestDefinitions<'t> {
 /// every silent root and every object whose effect attachments read a
 /// scale function, each by its placement (definition, variant, device
 /// state: `device_rest`, as the plan's `RestPlace`), and each variant
-/// child the plan names as answering its children's names, by the walk
-/// from its root (the root's handle standing in for its own, no device
-/// state: the plan's `add_owner`).
+/// child the plan's host is asked for ([`add_nested_rest`]).
 fn level_rest_functions(tags: &blam_sim::tag_files::BackendTags, level: &Level, plan: &SoundPlan, silent: &SilentRoots, effects: &EffectClock) -> RestFunctionTable {
     let mut definitions = RestDefinitions::new(tags);
     let mut out = RestFunctionTable::default();
@@ -2173,38 +2249,81 @@ fn level_rest_functions(tags: &blam_sim::tag_files::BackendTags, level: &Level, 
         out.roots.insert(index, definition.rest(&variant, index, device));
         root_definitions.insert(index, (definition, variant));
     }
-    for locator in plan.answering_ancestors() {
-        // A root's are its own values (above).
-        let Some(slots) = child_slots(&locator) else { continue };
+    for locator in nested_locators(plan, effects, silent) {
         let Some(Some(index)) = input_root(plan, silent, &locator) else { continue };
         let Some((root, variant)) = root_definitions.get(&index).cloned() else { continue };
-        let Some((child, child_variant)) = definitions.child(root, &variant, &slots) else { continue };
-        out.ancestors.insert(locator, child.rest(&child_variant, index, None));
+        add_nested_rest(&mut definitions, &mut out, &[], &locator, (&root, &variant), index);
     }
     out
 }
 
-/// A standalone object's answering variant children (the plan's
-/// `answering_ancestors` under its root), as its host evaluates them at
-/// rest: the preview keeps no object of their own (its loaded children are
-/// folded into the root's drawing), so each is read here by the plan's walk
-/// from the root `group` `path` made as `variant` (the handle 0, the
-/// standalone root's, standing in for each: the plan's `RestPlace`).
-fn object_rest_functions(tags: &blam_sim::tag_files::BackendTags, group: &str, path: &str, variant: &str, plan: &SoundPlan) -> RestFunctionTable {
+/// A standalone object's variant children and held weapons that its host
+/// is asked for, as it evaluates them at rest: the preview keeps no object
+/// of their own (its loaded children are folded into the root's drawing),
+/// so each is read here ([`add_nested_rest`]) from the root `group` `path`
+/// made as `variant` (the handle 0, the standalone root's, standing in for
+/// each: the plan's `RestPlace`).
+fn object_rest_functions(tags: &blam_sim::tag_files::BackendTags, group: &str, path: &str, variant: &str, plan: &SoundPlan, effects: &EffectClock) -> RestFunctionTable {
     let mut definitions = RestDefinitions::new(tags);
     let mut out = RestFunctionTable::default();
-    let ancestors = plan.answering_ancestors();
-    if !ancestors.iter().any(|locator| matches!(locator, OwnerLocator::Child { .. })) {
+    let locators = nested_locators(plan, effects, &SilentRoots::new());
+    if locators.is_empty() {
         return out;
     }
     let Some(root) = definitions.by_path(group, path) else { return out };
-    for locator in ancestors {
-        let Some(slots) = child_slots(&locator) else { continue };
-        let Some(None) = input_root(plan, &SilentRoots::new(), &locator) else { continue };
-        let Some((child, child_variant)) = definitions.child(Arc::clone(&root), variant, &slots) else { continue };
-        out.ancestors.insert(locator, child.rest(&child_variant, 0, None));
+    let held = held_weapon_effects(plan);
+    for locator in locators {
+        add_nested_rest(&mut definitions, &mut out, &held, &locator, (&root, variant), 0);
     }
     out
+}
+
+/// The variant children and held weapons a host is asked for
+/// ([`OwnerInputs::nested`]): the plan's (`SoundPlan::nested_functions`)
+/// and those whose effect attachments read a scale function.
+fn nested_locators(plan: &SoundPlan, effects: &EffectClock, silent: &SilentRoots) -> Vec<OwnerLocator> {
+    let mut out: Vec<OwnerLocator> = plan.nested_functions().into_iter().map(|(locator, _)| locator).filter(|locator| matches!(locator, OwnerLocator::Child { .. })).collect();
+    for (owner, child, _) in effects.scale_functions() {
+        if let Some(locator) = nested_run_owner(plan, silent, owner, &child)
+            && !out.contains(locator)
+        {
+            out.push(locator.clone());
+        }
+    }
+    out
+}
+
+/// The planned variant child or held weapon the effect clock's runs of
+/// `owner` at the path `child` are on; `None` for a root's own runs.
+fn nested_run_owner<'a>(plan: &'a SoundPlan, silent: &SilentRoots, owner: u32, child: &[u16]) -> Option<&'a OwnerLocator> {
+    if child.is_empty() {
+        return None;
+    }
+    plan.owners.iter().map(|planned| &planned.locator).find(|locator| {
+        child_slots(locator).as_deref() == Some(child) && event_target(plan, silent, locator).is_some_and(|(root, _)| root == owner)
+    })
+}
+
+/// Add the object at `locator` to `table`, and every one between it and its
+/// root, each read as the plan reads it (`add_owner`) from the root's
+/// definition and the variant it is made as (`root`): a held weapon
+/// (`held`, by its slot) by its own path and default variant, a variant
+/// child as the entry of its parent's variant's `objects`, made as its
+/// `child variant name`. `object`, the root's handle, stands in for each
+/// one's own, and none has a device state. The object's definition and
+/// variant; `None` where one does not read.
+fn add_nested_rest(definitions: &mut RestDefinitions<'_>, table: &mut RestFunctionTable, held: &[(String, u16)], locator: &OwnerLocator, root: (&Arc<RestDefinition>, &str), object: u32) -> Option<(Arc<RestDefinition>, String)> {
+    let OwnerLocator::Child { parent, slot } = locator else { return Some((Arc::clone(root.0), root.1.to_owned())) };
+    let (definition, variant, exports) = match held.iter().find(|(_, hand)| hand == slot) {
+        Some((weapon, _)) => (definitions.by_path("weapon", weapon)?, String::new(), Some(blam_sim::sound::sound_scene::held_weapon_unit_exports(definitions.game))),
+        None => {
+            let (parent, made_as) = add_nested_rest(definitions, table, held, parent, root, object)?;
+            let child = parent.read.child(&made_as, *slot)?.clone();
+            (definitions.by_reference(&child.child)?, child.child_variant, None)
+        }
+    };
+    table.nested.insert(locator.clone(), NestedRest { object: definition.rest(&variant, object, None), held: exports });
+    Some((definition, variant))
 }
 
 /// The function values a host last sent, per effect-clock owner: the
@@ -2304,33 +2423,50 @@ fn host_scale(functions: &OwnerFunctions, owner: u32, child: &[u16], primary: Op
 /// follows the host's functions, its overrides included: a running run
 /// reports `EffectScaled`, and its event-bound loops follow
 /// (effect-producers.md #8). A pose with no functions changes nothing.
-pub(in crate::app) fn apply_effect_scales(effects: &mut EffectClock, seen: &mut Arc<OwnerFunctions>, plan: &SoundPlan, silent: &SilentRoots, owners: &[OwnerPose]) {
-    for pose in owners.iter().filter(|pose| !pose.functions.is_empty()) {
+/// `nested`: those sent by locator (`SceneTick::nested_functions`).
+fn apply_effect_scales(effects: &mut EffectClock, seen: &mut Arc<OwnerFunctions>, plan: &SoundPlan, silent: &SilentRoots, (owners, nested): (&[OwnerPose], &[NestedFunctions]), scale_targets: Option<&HashSet<(u32, Vec<u16>)>>) {
+    let posed = owners.iter().filter(|pose| !pose.functions.is_empty()).map(|pose| {
         let target = match &pose.owner {
             OwnerRef::LevelObject(index) => Some((*index, Vec::new())),
             OwnerRef::Root => Some((0, Vec::new())),
             OwnerRef::Locator(locator) => event_target(plan, silent, locator),
         };
+        (target, &pose.functions)
+    });
+    // A silent root's answers to its children are no run's: its own scales
+    // go with its pose.
+    let nested = nested.iter().filter(|(locator, _)| matches!(locator, OwnerLocator::Child { .. })).map(|(locator, functions)| (event_target(plan, silent, locator), functions));
+    for (target, functions) in posed.chain(nested) {
         let Some(target) = target else { continue };
-        effects.set_scales(target.0, &target.1, &pose.functions);
-        Arc::make_mut(seen).insert(target, pose.functions.clone());
+        if scale_targets.is_none_or(|targets| targets.contains(&target)) {
+            effects.set_scales(target.0, &target.1, functions);
+        }
+        // Even without a matching run, a later plan may need these values.
+        Arc::make_mut(seen).insert(target, functions.clone());
     }
 }
 
 /// Add the effect clock's attachment scale functions
 /// (`EffectClock::scale_functions`) to what the plan asks its host for, so
 /// the host sends them ([`apply_effect_scales`]): a level object's under
-/// its index, a standalone object's (`standalone`) under the root. A
-/// variant child's are not asked: the host sends its children no
-/// functions, so their runs keep their A at rest.
-fn add_effect_scale_functions(inputs: &mut Vec<OwnerInputs>, effects: &EffectClock, standalone: bool) {
-    for (owner, child, name) in effects.scale_functions() {
-        if !child.is_empty() {
-            continue;
-        }
-        let entry = inputs_entry(inputs, if standalone { None } else { Some(owner) });
-        if !entry.functions.contains(&name) {
-            entry.functions.push(name);
+/// its index, a standalone object's (`standalone`) under the root, a
+/// planned variant child's or held weapon's under its locator there.
+fn add_effect_scale_functions(inputs: &mut Vec<OwnerInputs>, functions: &[(u32, Vec<u16>, String)], standalone: bool, plan: &SoundPlan, silent: &SilentRoots) {
+    for (owner, child, name) in functions {
+        let root = if standalone { None } else { Some(*owner) };
+        let names = if child.is_empty() {
+            &mut inputs_entry(inputs, root).functions
+        } else {
+            let Some(locator) = nested_run_owner(plan, silent, *owner, child) else { continue };
+            let nested = &mut inputs_entry(inputs, root).nested;
+            let row = nested.iter().position(|known| &known.locator == locator).unwrap_or(nested.len());
+            if row == nested.len() {
+                nested.push(NestedInput { locator: locator.clone(), slots: child.clone(), functions: Vec::new() });
+            }
+            &mut nested[row].functions
+        };
+        if !names.contains(name) {
+            names.push(name.clone());
         }
     }
 }
@@ -2401,12 +2537,12 @@ pub(in crate::app) fn object_job(kit: KitRoots, source: ObjectJobSource, functio
         let (device_effects, device_notes) = plan.as_ref().map(|prepared| device_effect_times(&tags, &prepared.plan)).unwrap_or_default();
         let device_travel = plan.as_ref().map(|prepared| device_transition_times(&tags, &prepared.plan)).unwrap_or_default();
         notes.extend(device_notes);
-        // The variant children that answer their own children's names
-        // (Halo 2 on; Halo CE has neither children nor a parent walk): the
-        // preview keeps no object for them, so their functions are read
-        // here, with the plan's reading.
+        // The variant children and held weapons (Halo 2 on; Halo CE's held
+        // weapon is the preview's own object): the preview keeps no object
+        // for them, so their functions are read here, with the plan's
+        // reading.
         let rest_functions = match &plan {
-            Ok(prepared) if kit.game != GameId::HaloCe => Some(Arc::new(object_rest_functions(&tags, &group, &path, variant.as_deref().unwrap_or_default(), &prepared.plan))),
+            Ok(prepared) if kit.game != GameId::HaloCe => Some(Arc::new(object_rest_functions(&tags, &group, &path, variant.as_deref().unwrap_or_default(), &prepared.plan, &effects))),
             _ => None,
         };
         PreparedScene { plan, effects, notes, footstep_materials, markers: None, reach_weather: None, deleted: Vec::new(), device_effects, device_travel, silent_roots: SilentRoots::new(), rest_functions, level_animations: None, level_rows: None, level_owners: Default::default() }
@@ -2949,10 +3085,10 @@ pub(in crate::app) struct ObjectSoundState {
     /// The root's node zero as last sent (`OwnerPose::node_zero`): a node
     /// that moved sends the pose again even when no marker did.
     pub(in crate::app) sent_node_zero: Option<[f32; 12]>,
-    /// The answering variant children's values as last sent by locator
-    /// (`SceneTick::ancestor_functions`), each sent again only when it
-    /// changes.
-    pub(in crate::app) sent_ancestors: HashMap<OwnerLocator, Vec<(String, f32)>>,
+    /// The variant children's and held weapons' values as last sent by
+    /// locator (`SceneTick::nested_functions`), each sent again only when
+    /// it changes.
+    pub(in crate::app) sent_nested: HashMap<OwnerLocator, Vec<(String, f32)>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -2973,12 +3109,9 @@ pub(in crate::app) struct SendOutcome {
 /// a failed allocation, the request still runs once; "do not mark a request
 /// delivered before it enters the queue").
 ///
-/// - A new batch of a world merges into that world's newest waiting one
-///   when it continues it (same epoch and rate, no discontinuity, neither a
-///   `Full` install): its ops follow in order, so Stops, Releases and
-///   Cancels keep their place, and a listener or spatial update a later one
-///   supersedes is dropped ([`coalesce_superseded`]). A burst therefore
-///   costs one batch per world, not one per step.
+/// - A new batch of a world can merge into that world's newest waiting one
+///   if every op keeps the time it has in its own batch ([`continues`]).
+///   Listener updates coalesce; scheduled spatial updates keep their place.
 /// - A batch the session handed back (its own queue was full) is older than
 ///   anything waiting: it goes first.
 /// - A batch is re-sequenced before it is sent so it is never older than
@@ -3109,11 +3242,27 @@ impl Outbox {
     }
 }
 
-/// Whether `next` continues `waiting` closely enough to be one batch: the
-/// same world, epoch and tick rate, no discontinuity at its start (a seek
-/// re-anchors the session's time map) and neither a `Full` install (a
-/// request absent from it is released).
+/// The time by which `op` also dates the undated ops after it in its batch
+/// (`AudioSession::ingest`'s cursor).
+fn cursor_time(op: &SoundOp) -> Option<TickTime> {
+    match op {
+        SoundOp::Start { at, .. } | SoundOp::Release { at, .. } | SoundOp::PostEvent { at, .. } => Some(*at),
+        _ => None,
+    }
+}
+
+/// Merge only when no undated op would then take another time. The session
+/// starts each batch's cursor at its `from`; a Start, Release or PostEvent
+/// moves it, unless it lies past the batch's `to` (a one-shot still
+/// travelling), which dates that op alone. So:
+/// - the later batch must not read its initial cursor: its undated ops
+///   before the first one that moves the cursor would be timed at the
+///   preceding batch's;
+/// - no op past its own step may fall inside the merged one: it would start
+///   moving the cursor and hold back the moves and stops after it.
 fn continues(waiting: &SoundBatch, next: &SoundBatch) -> bool {
+    let end = TickTime::at(waiting.to.max(next.to));
+    let starts_dating = |batch: &SoundBatch| batch.ops.iter().filter_map(cursor_time).any(|at| at > TickTime::at(batch.to) && at <= end);
     waiting.world == next.world
         && waiting.epoch == next.epoch
         && waiting.tick_rate == next.tick_rate
@@ -3121,43 +3270,46 @@ fn continues(waiting: &SoundBatch, next: &SoundBatch) -> bool {
         && matches!(waiting.scope, BatchScope::Delta)
         && matches!(next.scope, BatchScope::Delta)
         && next.sequence >= waiting.sequence
+        && !starts_dating(waiting)
+        && !starts_dating(next)
+        && next
+            .ops
+            .iter()
+            .take_while(|op| cursor_time(op).is_none_or(|at| at > TickTime::at(next.to)))
+            .all(|op| {
+                matches!(
+                    op,
+                    // Past the step's end: at their own time.
+                    SoundOp::Start { .. }
+                        | SoundOp::Release { .. }
+                        | SoundOp::PostEvent { .. }
+                        | SoundOp::RegisterMedia(_)
+                        | SoundOp::Prefetch { .. }
+                        | SoundOp::SetListener(_)
+                        | SoundOp::LoadBanks { .. }
+                        | SoundOp::RestartHalo2BodyFade { .. }
+                        | SoundOp::ExpireWwiseRetry { .. }
+                        | SoundOp::CancelUnstarted { .. }
+                )
+            })
 }
 
 /// `next`'s ops after `waiting`'s; the merged batch covers both steps and
 /// carries `next`'s sequence.
 fn merge_batch(waiting: &mut SoundBatch, next: SoundBatch) {
     waiting.sequence = next.sequence;
-    waiting.to = next.to;
+    waiting.to = waiting.to.max(next.to);
     waiting.ops.extend(next.ops);
-    coalesce_superseded(&mut waiting.ops);
-}
-
-/// Drop the listener and spatial updates a later one of the same batch
-/// replaces: they are immediate ops ("latest value wins"), so only the last
-/// of each reaches the mix. A request's `Start`/`PostEvent` bounds its
-/// updates (one before it is for another life of the id). Nothing else is
-/// touched.
-pub(in crate::app) fn coalesce_superseded(ops: &mut Vec<SoundOp>) {
-    let mut listener_seen = false;
-    let mut spatial_seen: std::collections::HashSet<RequestId> = std::collections::HashSet::new();
-    let mut keep = vec![true; ops.len()];
-    for (index, op) in ops.iter().enumerate().rev() {
-        match op {
-            SoundOp::SetListener(_) => {
-                keep[index] = !listener_seen;
-                listener_seen = true;
-            }
-            SoundOp::SetSpatial { request, .. } => {
-                keep[index] = spatial_seen.insert(*request);
-            }
-            SoundOp::Start { request, .. } | SoundOp::PostEvent { request, .. } => {
-                spatial_seen.remove(request);
-            }
-            _ => {}
-        }
+    // The session takes listeners at ingest; SetSpatial is scheduled at the
+    // cursor and can be audible before a later update to the same request.
+    if let Some(last_listener) = waiting.ops.iter().rposition(|op| matches!(op, SoundOp::SetListener(_))) {
+        let mut index = 0;
+        waiting.ops.retain(|op| {
+            let keep = index == last_listener || !matches!(op, SoundOp::SetListener(_));
+            index += 1;
+            keep
+        });
     }
-    let mut flags = keep.into_iter();
-    ops.retain(|_| flags.next().unwrap_or(true));
 }
 
 // ---------------------------------------------------------------------------
@@ -3218,6 +3370,49 @@ impl Source for SceneSource {
 
     fn total_duration(&self) -> Option<Duration> {
         None
+    }
+}
+
+/// A device-paced reader of the normal render ring, with no hardware output.
+#[cfg(test)]
+struct BenchmarkOutput {
+    stop: Sender<()>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(test)]
+impl BenchmarkOutput {
+    fn start(runtime: &Runtime) -> Self {
+        let output = Arc::clone(&runtime.output);
+        let channels = runtime.layout.channels();
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("scene-audio-benchmark-output".to_owned())
+            .spawn(move || {
+                let mut buffer = vec![0.0; SOURCE_FRAMES * channels];
+                let interval = Duration::from_secs_f64(SOURCE_FRAMES as f64 / f64::from(MIX_RATE));
+                let mut next = std::time::Instant::now();
+                loop {
+                    output.read(&mut buffer);
+                    let now = std::time::Instant::now();
+                    next = (next + interval).max(now);
+                    if stopped.recv_timeout(next - now) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                        break;
+                    }
+                }
+            })
+            .expect("start the benchmark audio sink");
+        Self { stop, worker: Some(worker) }
+    }
+}
+
+#[cfg(test)]
+impl Drop for BenchmarkOutput {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(worker) = self.worker.take() {
+            worker.join().expect("join the benchmark audio sink");
+        }
     }
 }
 
@@ -3406,6 +3601,23 @@ impl EndingEffects {
     }
 }
 
+/// Queries shared by all ticks against one accepted level plan.
+struct LevelFrameCache {
+    skipped_children: Vec<(u32, OwnerLocator)>,
+    /// Only attachment runs have a primary scale function. One-shot runs
+    /// started during a tick (device edges, cues, footsteps) have none.
+    scale_targets: HashSet<(u32, Vec<u16>)>,
+}
+
+impl LevelFrameCache {
+    fn new(plan: &SoundPlan, silent: &SilentRoots, scale_functions: Vec<(u32, Vec<u16>, String)>) -> Self {
+        Self {
+            skipped_children: skipped_child_rows(plan, silent).map(|(row, locator)| (row, locator.clone())).collect(),
+            scale_targets: scale_functions.into_iter().map(|(row, child, _)| (row, child)).collect(),
+        }
+    }
+}
+
 /// One playback instance.
 #[derive(Default)]
 struct PlaybackWorld {
@@ -3433,6 +3645,7 @@ struct PlaybackWorld {
     /// the roots its step events, removals and function values resolve
     /// through ([`event_target`]).
     silent_roots: SilentRoots,
+    level_frame_cache: Option<LevelFrameCache>,
     /// The level objects the current plan was read without
     /// ([`PreparedScene::deleted`]).
     deleted: Vec<u32>,
@@ -3602,6 +3815,8 @@ fn reconcile_animation_auditions(
 /// See the module documentation. Owned by [`super::AudioState`].
 #[derive(Default)]
 pub(in crate::app) struct SceneAudio {
+    #[cfg(test)]
+    benchmark_output: Option<BenchmarkOutput>,
     runtime: Option<Runtime>,
     worlds: HashMap<PlaybackKey, PlaybackWorld>,
     slots: WorldSlots,
@@ -3862,6 +4077,35 @@ impl SceneAudio {
                 runtime.token.fetch_add(1, Ordering::AcqRel);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn process_benchmark(&mut self, ctx: &egui::Context, prefs: &mut SceneSoundPrefs) {
+        self.recovery = OutputRecovery::default();
+        self.process(ctx, prefs, None);
+        if prefs.enabled {
+            if self.benchmark_output.is_none() {
+                self.benchmark_output = self.runtime.as_ref().map(BenchmarkOutput::start);
+            }
+        } else {
+            self.benchmark_output = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn benchmark_audio(&self) -> (usize, usize, u64) {
+        let mut worlds = 0;
+        let mut owners = 0;
+        for entry in self.worlds.values() {
+            if entry.installed && entry.level_id.is_some() && entry.applied_pause == Some(false)
+                && let Some(world) = &entry.world
+            {
+                worlds += 1;
+                owners += world.plan().owners.len();
+            }
+        }
+        let frames = self.runtime.as_ref().map_or(0, |runtime| runtime.control.progress().consumed_frames);
+        (worlds, owners, frames)
     }
 
     /// One update (module documentation). `prefs` are the preferences'
@@ -4166,7 +4410,9 @@ impl SceneAudio {
             }
             let mut inputs = owner_inputs_with(&plan.plan, &silent_roots);
             let standalone = plan.plan.owners.iter().any(|o| matches!(o.locator, OwnerLocator::Standalone { .. }));
-            add_effect_scale_functions(&mut inputs, &entry.effects, standalone);
+            let scale_functions = entry.effects.scale_functions();
+            add_effect_scale_functions(&mut inputs, &scale_functions, standalone, &plan.plan, &silent_roots);
+            entry.level_frame_cache = level_animations.is_some().then(|| LevelFrameCache::new(&plan.plan, &silent_roots, scale_functions));
             entry.inputs = Arc::new(inputs);
             entry.inputs_revision += 1;
             entry.devices = devices;
@@ -4269,6 +4515,8 @@ impl SceneAudio {
         let Some(entry) = self.worlds.get_mut(&tick.key) else { return };
         let pose_pending = entry.pose_pending();
         let Some(world) = entry.world.as_mut() else { return };
+        let frame_cache = entry.level_frame_cache.as_ref()
+            .filter(|_| !blam_render::render::render::frame_caches_off("campaign_audio"));
         let mut events = StepEvents::default();
         // A replaced clock's cancelled runs end first (their instances may
         // be the new clock's too: the end goes before a start).
@@ -4280,7 +4528,7 @@ impl SceneAudio {
         // child's by its runs).
         cancel_removed(&mut entry.effects, world.plan(), &entry.silent_roots, &tick.removed);
         // The host's function values this step: the attachment runs' A.
-        apply_effect_scales(&mut entry.effects, &mut entry.functions_seen, world.plan(), &entry.silent_roots, &tick.owners);
+        apply_effect_scales(&mut entry.effects, &mut entry.functions_seen, world.plan(), &entry.silent_roots, (tick.owners.as_slice(), tick.nested_functions.as_slice()), frame_cache.map(|cache| &cache.scale_targets));
         entry.effects.events(&tick.step, &mut events);
         // Device auditions (preview overrides), while the world runs. A
         // placed machine's audition also moves its door occluders over the
@@ -4358,13 +4606,18 @@ impl SceneAudio {
         let poses = scripted_pose::poses(world, &entry.inputs, &entry.animation_auditions, &mut entry.posed_units, &tick.owners);
         entry.animation_auditions.retain(|audition| !audition.done());
         events.sort();
-        // Answering ancestors' values (a silent intermediate variant
-        // child's included), read at this step's function resolution.
-        for (locator, values) in &tick.ancestor_functions {
-            world.set_ancestor_functions(locator, values);
+        // The variant children's and held weapons' values (a silent
+        // intermediate child's included), read at this step's function
+        // resolution.
+        for (locator, values) in &tick.nested_functions {
+            world.set_object_functions(locator, values);
         }
         // A skipped root's variant children miss the refresh with it.
-        let skipped = skipped_with_children(world.plan(), &entry.silent_roots, &tick.skipped);
+        let skipped = match frame_cache {
+            Some(cache) if cache.skipped_children.is_empty() => Cow::Borrowed(tick.skipped.as_slice()),
+            Some(cache) => skipped_with_children(&tick.skipped, || cache.skipped_children.iter().map(|(row, locator)| (*row, locator))),
+            None => skipped_with_children(&tick.skipped, || skipped_child_rows(world.plan(), &entry.silent_roots)),
+        };
         let input = SoundStep {
             step: tick.step,
             listener: tick.listener,
@@ -4379,10 +4632,8 @@ impl SceneAudio {
             underwater: prefs.listener_underwater.resolve(None),
             owners: &poses,
             removed: &tick.removed,
-            // What the host stopped refreshing (`SceneTick::skipped`): the
-            // preview simulates no object activation or listener
-            // connectivity of its own, so only the owners its host reports
-            // miss a refresh (reach-expiry.md; `SoundStep::skipped`).
+            // Host activation (reach-expiry.md). CE also checks the
+            // observer's sound PAS against the placed object's root.
             skipped: &skipped,
             events: &events,
         };
@@ -4538,7 +4789,9 @@ pub(in crate::app) fn draw_scene_sound(ui: &mut egui::Ui, key: Option<&PlaybackK
         if game == Some(GameId::Halo2) {
             ui.baboon_checkbox(&mut prefs.h2_remastered, "H2 remastered sounds");
         }
-        ui.baboon_checkbox(&mut prefs.player_controlled, "Player controlled").on_hover_text("Units read as player controlled (a preview input).");
+        ui.baboon_checkbox(&mut prefs.player_controlled, "Player controlled").on_hover_text(
+            "Marks units as player controlled for sound rules. This does not supply driving inputs or put a driver in a seat.",
+        );
         ui.baboon_checkbox(&mut prefs.frame_audition, "Frame audition").on_hover_text("Scrubbing an animation plays the sound cues of the frames passed over (a preview input; off, a scrub is a seek and plays nothing).");
         let materials = key.and_then(|key| view(&ctx, key)).map(|view| view.footstep_materials).unwrap_or_default();
         let shown = prefs.footstep_material.clone().unwrap_or_else(|| "(none)".to_owned());
@@ -4671,6 +4924,9 @@ pub(in crate::app) fn draw_scene_sound(ui: &mut egui::Ui, key: Option<&PlaybackK
     });
     let recent: Vec<_> = snapshot.recent.iter().rev().take(24).collect();
     egui::CollapsingHeader::new(format!("Recent outcomes ({})", snapshot.recent.len())).id_salt(("scene-sound-recent", world.slot, world.generation)).show(ui, |ui| {
+        if recent.iter().any(|outcome| outcome.reason == blam_sim::sound::sound_commands::SilenceReason::InputUnavailable) {
+            small(ui, "InputUnavailable means a sound needs game state the preview lacks. To hear the audio separately, open its .sound_looping or .sound tag.");
+        }
         for outcome in recent {
             let role = outcome.role.map_or_else(String::new, |role| format!(" {role}"));
             small(ui, &format!("{} {}{role} {}", outcome.at.tick, outcome.reason.label(), outcome.detail));
@@ -4875,6 +5131,7 @@ fn leaf(path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::sound::sound_ids::RequestId;
 
     #[test]
     fn a_retired_slot_comes_back_with_a_new_generation() {
@@ -5076,12 +5333,71 @@ mod tests {
     }
 
     #[test]
-    fn only_superseded_listener_and_spatial_updates_coalesce() {
+    fn merged_batches_keep_spatial_updates_at_both_event_times() {
         let spatial = |serial: u64, distance: f32| SoundOp::SetSpatial { request: request(serial), spatial: blam_sim::sound::sound_commands::VoiceSpatial { distance, ..Default::default() } };
         let listener = |x: f32| SoundOp::SetListener(ListenerState { position: [x, 0.0, 0.0], ..ListenerState::default() });
-        let mut ops = vec![listener(1.0), spatial(1, 1.0), release(2), spatial(1, 2.0), spatial(3, 1.0), listener(2.0)];
-        coalesce_superseded(&mut ops);
-        assert_eq!(ops, vec![release(2), spatial(1, 2.0), spatial(3, 1.0), listener(2.0)]);
+        let stop = |serial, at| SoundOp::Release { request: request(serial), at: TickTime::at(Tick(at)), fade_ms: 20.0 };
+        let mut outbox = Outbox::default();
+        outbox.push(batch(world(0), 1, vec![listener(1.0), stop(2, 1), spatial(1, 1.0)]));
+        outbox.push(batch(world(0), 2, vec![listener(2.0), stop(3, 2), spatial(1, 2.0)]));
+        assert_eq!(outbox.pending.len(), 1);
+        assert_eq!(outbox.pending[0].ops, vec![stop(2, 1), spatial(1, 1.0), listener(2.0), stop(3, 2), spatial(1, 2.0)]);
+    }
+
+    /// A start still travelling past its step dates only itself; merged into
+    /// a step that reaches it, it would hold back the moves and stops after
+    /// it. Far enough ahead, or inside its own step, it merges.
+    #[test]
+    fn a_delayed_start_is_not_merged_into_the_step_it_lands_in() {
+        let start = |serial: u64, at: u64| SoundOp::Start {
+            request: request(serial),
+            role: blam_sim::sound::sound_ids::RoleId { owner: OwnerId { world: world(0), slot: 0, generation: 0 }, producer: blam_sim::sound::sound_ids::ProducerKind::Attachment, ordinal: 0, part: 0 },
+            at: TickTime::at(Tick(at)),
+            voice: Default::default(),
+            generation: Default::default(),
+            pieces: Vec::new(),
+        };
+        let stop = |serial: u64, at: u64| SoundOp::Release { request: request(serial), at: TickTime::at(Tick(at)), fade_ms: 20.0 };
+        let cut = SoundOp::Cancel { request: request(1), fade_ms: 0.0 };
+        // Batch 1 covers ticks 1 to 2, batch 2 ticks 2 to 3.
+        for (what, first, second, batches) in [
+            ("inside its step", vec![start(2, 2), cut.clone()], vec![stop(3, 2)], 1),
+            ("landing in the next step", vec![start(2, 3), cut.clone()], vec![stop(3, 2)], 2),
+            ("landing after both", vec![start(2, 90), cut.clone()], vec![stop(3, 2)], 1),
+            ("a later batch's cut after its own delayed start", vec![stop(3, 1)], vec![start(2, 90), cut.clone()], 2),
+        ] {
+            let mut outbox = Outbox::default();
+            let ops: Vec<SoundOp> = first.iter().chain(&second).cloned().collect();
+            outbox.push(batch(world(0), 1, first));
+            outbox.push(batch(world(0), 2, second));
+            assert_eq!(outbox.pending.len(), batches, "{what}");
+            assert_eq!(outbox.pending.iter().flat_map(|b| b.ops.iter().cloned()).collect::<Vec<_>>(), ops, "{what}: every op, in order");
+        }
+        // Merged once, it's checked again against each step that follows.
+        let mut outbox = Outbox::default();
+        outbox.push(batch(world(0), 1, vec![start(2, 4), cut]));
+        outbox.push(batch(world(0), 2, vec![stop(3, 2)]));
+        outbox.push(batch(world(0), 3, vec![stop(4, 3)]));
+        assert_eq!(outbox.pending.iter().map(|b| b.sequence).collect::<Vec<_>>(), vec![2, 3]);
+    }
+
+    #[test]
+    fn a_queued_cut_keeps_its_tick_after_an_unrelated_future_event() {
+        let mut outbox = Outbox::default();
+        let future = SoundOp::Release { request: request(2), at: TickTime::at(Tick(90)), fade_ms: 20.0 };
+        let cut = SoundOp::Cancel { request: request(1), fade_ms: 0.0 };
+        let listener = SoundOp::SetListener(ListenerState::default());
+        let earlier = batch(world(0), 1, vec![future]);
+        let outside = batch(world(0), 2, vec![listener, cut]);
+        outbox.push(earlier.clone());
+        assert_eq!(outbox.send(|batch| Err(UnacceptedBatch { batch, reason: UnacceptedReason::QueueFull })).waiting, 1);
+        outbox.push(outside.clone());
+        let mut taken = Vec::new();
+        assert_eq!(outbox.send(|batch| {
+            taken.push(batch);
+            Ok(())
+        }), SendOutcome::default());
+        assert_eq!(taken, vec![earlier, outside]);
     }
 
     fn device_step(from: u64, to: u64) -> Step {
@@ -5664,7 +5980,7 @@ mod tests {
         let mut tick = SceneTick {
             key: key.clone(), source: SceneTickSource::Level(None), step: step(0, 2),
             listener: ListenerState::default(), listener_teleported: false, listener_cluster: Default::default(),
-            weather: None, raining: None, owners: Vec::new(), ancestor_functions: Vec::new(),
+            weather: None, raining: None, owners: Vec::new(), nested_functions: Vec::new(),
             removed: vec![OwnerRef::LevelObject(0)], skipped: Vec::new(), clip: ClipMotion::None,
             paused: false, focused: true,
         };
@@ -5715,7 +6031,7 @@ mod tests {
         let tick = SceneTick {
             key: key.clone(), source, step: step(0, 4),
             listener: ListenerState::default(), listener_teleported: false, listener_cluster: Default::default(),
-            weather: None, raining: None, ancestor_functions: Vec::new(), paused: false, focused: true,
+            weather: None, raining: None, nested_functions: Vec::new(), paused: false, focused: true,
             owners: vec![OwnerPose {
                 owner: OwnerRef::LevelObject(0), transform, markers: Vec::new(), functions: Vec::new(),
                 node_zero: None, teleported: true, speed: None,
@@ -6027,11 +6343,44 @@ mod tests {
         let root = planned(OwnerLocator::Standalone { path: "p".to_owned() }, None);
         let root_child = planned(OwnerLocator::Child { parent: Box::new(root.locator.clone()), slot: 0 }, None);
         plan.owners = vec![hog, turret.clone(), gunner.clone(), other, other_child, root, root_child];
-        let skipped = skipped_with_children(&plan, &SilentRoots::new(), &[OwnerRef::LevelObject(5)]);
-        assert_eq!(skipped, vec![OwnerRef::LevelObject(5), OwnerRef::Locator(turret.locator), OwnerRef::Locator(gunner.locator)]);
-        assert!(skipped_with_children(&plan, &SilentRoots::new(), &[]).is_empty());
+        let silent = SilentRoots::new();
+        let roots = [OwnerRef::LevelObject(5)];
+        let skipped = skipped_with_children(&roots, || skipped_child_rows(&plan, &silent));
+        assert_eq!(skipped.as_ref(), &[OwnerRef::LevelObject(5), OwnerRef::Locator(turret.locator), OwnerRef::Locator(gunner.locator)]);
+        assert!(skipped_with_children(&[], || skipped_child_rows(&plan, &silent)).is_empty());
         // Object 0 is not the standalone root: its children stay.
-        assert_eq!(skipped_with_children(&plan, &SilentRoots::new(), &[OwnerRef::LevelObject(0)]), vec![OwnerRef::LevelObject(0)]);
+        let roots = [OwnerRef::LevelObject(0)];
+        assert_eq!(skipped_with_children(&roots, || skipped_child_rows(&plan, &silent)).as_ref(), &roots);
+    }
+
+    #[test]
+    fn cached_skipped_children_preserve_plan_order_and_silent_root_fallback() {
+        let mut plan = SoundPlan::empty(GameId::HaloReach);
+        let first = placement_locator(0);
+        let second = placement_locator(1);
+        let child = |parent: &OwnerLocator, slot| OwnerLocator::Child { parent: Box::new(parent.clone()), slot };
+        let first_child = child(&first, 0);
+        let nested = child(&first_child, 1);
+        let second_child = child(&second, 0);
+        plan.owners = vec![
+            planned(first, Some(9)),
+            planned(second.clone(), None),
+            planned(first_child.clone(), None),
+            planned(second.clone(), Some(2)),
+            planned(second_child.clone(), None),
+            planned(nested.clone(), None),
+            planned(second_child.clone(), None),
+        ];
+        let silent = SilentRoots::from([(second, SilentRoot { level_object: 4, transform: translation([0.0; 3]) })]);
+        let cache = LevelFrameCache::new(&plan, &silent, Vec::new());
+        // Include a duplicate root and a child already explicitly skipped.
+        let skipped = [OwnerRef::LevelObject(4), OwnerRef::LevelObject(9), OwnerRef::LevelObject(4), OwnerRef::Locator(first_child)];
+        let uncached = skipped_with_children(&skipped, || skipped_child_rows(&plan, &silent));
+        let cached_result = skipped_with_children(&skipped, || cache.skipped_children.iter().map(|(row, locator)| (*row, locator)));
+        let mut expected = skipped.to_vec();
+        expected.extend([OwnerRef::Locator(second_child), OwnerRef::Locator(nested)]);
+        assert_eq!(uncached.as_ref(), expected.as_slice());
+        assert_eq!(cached_result, uncached);
     }
 
     /// A device entry carries its definition's authored transition time
@@ -6280,25 +6629,29 @@ mod tests {
 
     /// A silent intermediate variant child that answers its own child's
     /// name is asked for it by locator, under its root, with its slot path
-    /// (`SoundPlan::answering_ancestors`): the turret makes no sound and so
+    /// (`SoundPlan::nested_functions`): the turret makes no sound and so
     /// is no owner, yet the light's `spin` is the turret's
     /// (`object_get_function_value` stops the parent walk at the first
-    /// ancestor that answers). A root ancestor is asked with its own
-    /// functions, never as an ancestor entry.
+    /// ancestor that answers). A child's own function is asked of the child
+    /// the same way. A root ancestor is asked with its own functions, never
+    /// as a nested entry.
     #[test]
-    fn a_silent_intermediate_child_is_asked_for_by_locator() {
+    fn a_child_is_asked_by_locator_for_its_own_and_its_childrens_names() {
         let root = placement_locator(4);
         let turret = OwnerLocator::Child { parent: Box::new(root.clone()), slot: 2 };
         let light = OwnerLocator::Child { parent: Box::new(turret.clone()), slot: 1 };
         let mut plan = SoundPlan::empty(GameId::HaloReach);
         let mut l = planned(light.clone(), None);
-        l.attachments = vec![attachment(None, Some("spin"))];
+        l.attachments = vec![attachment(None, Some("spin")), attachment(None, Some("glow"))];
         plan.owners = vec![planned(root.clone(), Some(7)), l];
-        plan.function_sources.insert(light, vec![("spin".to_owned(), turret.clone()), ("engine".to_owned(), root)]);
+        plan.function_sources.insert(light.clone(), vec![("spin".to_owned(), turret.clone()), ("engine".to_owned(), root)]);
         let inputs = owner_inputs(&plan);
         let entry = inputs.iter().find(|i| i.level_object == Some(7)).expect("the root's entry");
         assert_eq!(entry.functions, vec!["engine".to_owned()], "the root answers `engine` itself");
-        assert_eq!(entry.ancestors, vec![AncestorInput { locator: turret, slots: vec![2], functions: vec!["spin".to_owned()] }]);
+        assert_eq!(entry.nested, vec![
+            NestedInput { locator: light, slots: vec![2, 1], functions: vec!["glow".to_owned()] },
+            NestedInput { locator: turret, slots: vec![2], functions: vec!["spin".to_owned()] },
+        ]);
     }
 
     /// A placement root that makes no sound is no owner, yet the plan
@@ -6324,7 +6677,7 @@ mod tests {
         let inputs = owner_inputs_with(&plan, &silent);
         let entry = inputs.iter().find(|i| i.level_object == Some(11)).expect("the silent root's entry");
         assert_eq!(entry.children.iter().map(|m| (&m.locator, m.parent_planned)).collect::<Vec<_>>(), vec![(&turret, placed)], "mounted from where the root is placed");
-        assert_eq!(entry.ancestors, vec![AncestorInput { locator: root, slots: Vec::new(), functions: vec!["spin".to_owned()] }], "its answer asked of the root object itself");
+        assert_eq!(entry.nested, vec![NestedInput { locator: root, slots: Vec::new(), functions: vec!["spin".to_owned()] }], "its answer asked of the root object itself");
         assert!(entry.functions.is_empty(), "a root that is no owner carries no functions on a pose");
     }
 
@@ -6337,16 +6690,70 @@ mod tests {
     fn a_rest_object_answers_as_function_at_rest() {
         let functions = blam_sim::objects::object_functions::halo3::halo3_test_functions(*b"scen", 0, &[("", "spin", 0.25), ("", "off", 0.0)]);
         let rest = RestObject { functions: Some(Arc::new(functions)), inputs: Default::default(), object: 4 };
-        assert_eq!(rest.value("spin", 0.0), (0.25, true));
-        assert_eq!(rest.value("one", 0.0), (1.0, true));
-        assert_eq!(rest.value("", 0.0), (1.0, true));
-        assert_eq!(rest.value("engine", 0.0), (0.0, false), "a name it does not answer");
+        assert_eq!(rest.value("spin", 0.0, None), (0.25, true));
+        assert_eq!(rest.value("one", 0.0, None), (1.0, true));
+        assert_eq!(rest.value("", 0.0, None), (1.0, true));
+        assert_eq!(rest.value("engine", 0.0, None), (0.0, false), "a name it does not answer");
         let values = rest.values(&["spin".to_owned(), "off".to_owned()], 0.0);
         assert_eq!(values[0], ("spin".to_owned(), 0.25));
         assert!(values[1].1.is_nan(), "an inactive function goes as NaN");
         let none = RestObject { functions: None, inputs: Default::default(), object: 0 };
-        assert_eq!(none.value("spin", 0.0), (0.0, false));
-        assert_eq!(none.value("one", 0.0), (1.0, true));
+        assert_eq!(none.value("spin", 0.0, None), (0.0, false));
+        assert_eq!(none.value("one", 0.0, None), (1.0, true));
+    }
+
+    /// An object under a root answers its own names and, a variant child,
+    /// asks its parents for the rest, what its own functions read included,
+    /// up to the root's live value: a silent turret between them answers
+    /// first, and one whose definition did not read passes the question on.
+    /// Control: a held weapon asks its unit for nothing, but gives the
+    /// unit's camouflage as its own.
+    #[test]
+    fn a_nested_object_asks_its_parents_but_a_held_weapon_only_for_camouflage() {
+        use blam_sim::objects::object_functions::halo3::halo3_test_functions;
+        // Each is on as its import is: a constant scaled by it.
+        let made = |group: [u8; 4], rows: &[(&str, &str, f32)]| {
+            let mut functions = halo3_test_functions(group, 0, rows);
+            for function in &mut functions.functions {
+                function.scale_by.clone_from(&function.import);
+            }
+            RestObject { functions: Some(Arc::new(functions)), inputs: Default::default(), object: 0 }
+        };
+        let root = OwnerLocator::Standalone { path: "objects\\a\\a".to_owned() };
+        let child = |parent: &OwnerLocator, slot: u16| OwnerLocator::Child { parent: Box::new(parent.clone()), slot };
+        let (turret, unread) = (child(&root, 0), child(&root, 1));
+        let (light, lamp, weapon) = (child(&turret, 0), child(&unread, 0), child(&root, 2));
+        let lit = made(*b"scen", &[("engine", "glow", 1.0), ("", "own", 0.25)]);
+        let mut table = RestFunctionTable::default();
+        for (locator, object, held) in [
+            (&turret, made(*b"scen", &[("", "spin", 0.5)]), None),
+            (&light, lit.clone(), None),
+            (&lamp, lit, None),
+            (&weapon, made(*b"weap", &[("active_camouflage", "faded", 1.0), ("engine", "glow", 1.0)]), Some(blam_sim::sound::sound_scene::held_weapon_unit_exports(GameId::Halo3))),
+        ] {
+            table.nested.insert(locator.clone(), NestedRest { object, held });
+        }
+        for live in [0.0, 1.0] {
+            let of_root = |name: &str| if ["engine", "active_camouflage", "spin"].contains(&name) { (live, live > 0.0) } else { (0.0, false) };
+            let on = live > 0.0;
+            for (locator, name, expected) in [
+                (&light, "own", (0.25, true)),
+                (&light, "spin", (0.5, true)),
+                (&light, "engine", (live, on)),
+                (&light, "glow", (live, on)),
+                (&lamp, "spin", (live, on)),
+                (&lamp, "nothing", (0.0, false)),
+                (&weapon, "active_camouflage", (live, on)),
+                (&weapon, "faded", (live, on)),
+                (&weapon, "engine", (0.0, false)),
+                (&weapon, "glow", (0.0, false)),
+                (&root, "engine", (live, on)),
+            ] {
+                assert_eq!(table.nested_value(locator, name, 0.0, &of_root), expected, "{locator:?} `{name}` at {live}");
+            }
+            let sent = table.nested_values(&light, &["glow".to_owned()], 0.0, &of_root);
+            assert_eq!(sent[0].1.is_nan(), !on, "an inactive one goes as NaN");
+        }
     }
 
     /// Halo 2 kit (01b): the locator the host gives a level object
@@ -6394,7 +6801,7 @@ mod tests {
                 if !rest.functions.as_ref().is_some_and(|functions| functions.answers(&name)) {
                     continue;
                 }
-                let (value, active) = rest.value(&name, 0.0);
+                let (value, active) = rest.value(&name, 0.0, None);
                 assert_eq!(attachment.primary_rest, active.then_some(value.clamp(0.0, 1.0)), "{:?} `{name}`", owner.definition);
                 compared += 1;
             }
@@ -6403,12 +6810,17 @@ mod tests {
     }
 
     /// Halo CE's scales name outputs: `C out` is the third (zero-based 2),
-    /// supplied whatever its active bit; other names are not CE outputs.
+    /// an inactive one sent as NaN whatever its magnitude; other names are
+    /// not CE outputs.
     #[test]
     fn ce_scales_read_the_named_outputs() {
         let names = vec!["c out".to_owned(), "a out".to_owned(), "engine_hum".to_owned()];
-        assert_eq!(ce_function_values(&names, [0.1, 0.2, 0.3, 0.4]), vec![("c out".to_owned(), 0.3), ("a out".to_owned(), 0.1)]);
-        assert!(ce_function_values(&[], [1.0; 4]).is_empty());
+        assert_eq!(ce_function_values_active(&names, [0.1, 0.2, 0.3, 0.4], [true; 4]), vec![("c out".to_owned(), 0.3), ("a out".to_owned(), 0.1)]);
+        assert!(ce_function_values_active(&[], [1.0; 4], [true; 4]).is_empty());
+        let live = ce_function_values_active(&names, [0.5, 0.0, 0.0, 0.0], [false, false, true, false]);
+        assert_eq!(live[0], ("c out".to_owned(), 0.0), "active zero is a supplied scale");
+        assert!(live[1].1.is_nan(), "an inactive nonzero output is sent inactive");
+        assert_eq!(live.len(), 2);
     }
 
     #[test]
@@ -6640,9 +7052,9 @@ mod tests {
             looping: "sound\\hum".to_owned(),
             marker: marker.map(str::to_owned),
             primary_scale: primary.map(str::to_owned),
-            secondary_scale: None,
+            alternate_function: None,
             primary_rest: None,
-            secondary_rest: None,
+            alternate_rest: None,
             turn_off_with: None,
         }
     }
@@ -6667,7 +7079,7 @@ mod tests {
         assert_eq!(
             inputs,
             vec![
-                OwnerInputs { level_object: Some(5), markers: true, functions: vec!["engine_hum".to_owned()], children: Vec::new(), ancestors: Vec::new() },
+                OwnerInputs { level_object: Some(5), markers: true, functions: vec!["engine_hum".to_owned()], children: Vec::new(), nested: Vec::new() },
                 OwnerInputs {
                     level_object: None,
                     markers: true,
@@ -6681,13 +7093,90 @@ mod tests {
                         planned: child_transform,
                         node_zero: None,
                     }],
-                    ancestors: Vec::new(),
+                    nested: Vec::new(),
                 },
             ],
             "b reads nothing; the child is listed under its root to be posed from it"
         );
         let devices = device_entries(&plan, &SilentRoots::new(), &HashMap::new());
         assert_eq!(devices.iter().map(|d| (d.owner, d.child.clone())).collect::<Vec<_>>(), vec![(0, Vec::new()), (0, vec![2])]);
+    }
+
+    /// A loop's `turn off with` is part of its scale function, so in every
+    /// title and view the host is asked for a gated loop's scales and never
+    /// for the gate: a placed object, a standalone one of any kind, and a
+    /// variant child whose scales its root answers.
+    #[test]
+    fn every_view_asks_for_a_gated_loops_scales_and_not_its_gate() {
+        use blam_sim::objects::object_placement::ObjectType;
+        let gated = |locator: OwnerLocator, level_object: Option<u32>, kind: ObjectType| blam_sim::sound::sound_scene::PlannedOwner {
+            kind: Some(kind.into()),
+            attachments: vec![blam_sim::sound::sound_scene::PlannedAttachment {
+                alternate_function: Some("Speed".to_owned()),
+                turn_off_with: Some("my_gate".to_owned()),
+                ..attachment(None, Some("Audio"))
+            }],
+            ..planned(locator, level_object)
+        };
+        let (placed, standalone) = (placement_locator(3), OwnerLocator::Standalone { path: "objects\\a\\a".to_owned() });
+        let child_of = |root: &OwnerLocator| OwnerLocator::Child { parent: Box::new(root.clone()), slot: 0 };
+        let views = [
+            ("a placed crate", Some(5), vec![gated(placed.clone(), Some(5), ObjectType::Crate)]),
+            ("a placed vehicle", Some(5), vec![gated(placed.clone(), Some(5), ObjectType::Vehicle)]),
+            ("a standalone vehicle", None, vec![gated(standalone.clone(), None, ObjectType::Vehicle)]),
+            ("a standalone crate", None, vec![gated(standalone.clone(), None, ObjectType::Crate)]),
+            ("a placed root's child", Some(5), vec![planned(placed.clone(), Some(5)), gated(child_of(&placed), None, ObjectType::Weapon)]),
+            ("a standalone root's child", None, vec![planned(standalone.clone(), None), gated(child_of(&standalone), None, ObjectType::Weapon)]),
+        ];
+        for game in [GameId::HaloCe, GameId::Halo2, GameId::Halo3, GameId::Halo3Odst, GameId::HaloReach, GameId::Halo4, GameId::Halo2Amp] {
+            for (view, level_object, owners) in &views {
+                let mut plan = SoundPlan::empty(game);
+                plan.owners = owners.clone();
+                for owner in owners {
+                    if let OwnerLocator::Child { parent, .. } = &owner.locator {
+                        let answered = ["audio", "speed"].map(|name| (name.to_owned(), (**parent).clone()));
+                        plan.function_sources.insert(owner.locator.clone(), answered.to_vec());
+                    }
+                }
+                let inputs = owner_inputs(&plan);
+                let root = inputs.iter().find(|i| i.level_object == *level_object).unwrap_or_else(|| panic!("{game:?}: {view} is asked for nothing"));
+                assert_eq!(root.functions, ["audio", "speed"], "{game:?}: {view}");
+            }
+        }
+    }
+
+    /// The value a host sends for a scale carries its gate: off, the scale
+    /// goes as NaN (inactive) whatever its magnitude, in an object view
+    /// (`values_with_activity`) and at rest in a level (`RestObject`), by
+    /// Halo 2's rule and the later titles'. Halo CE's outputs do the same
+    /// (`CeObjectFunctions::outputs_active`; sent as
+    /// `ce_scales_read_the_named_outputs` checks).
+    #[test]
+    fn a_gated_scale_is_sent_inactive_while_its_gate_is_off() {
+        use blam_sim::objects::object_functions::{FunctionInputs, FunctionRules, halo3::halo3_test_functions};
+        const GEOMETRY_ID: u64 = 1;
+        let names = ["audio".to_owned()];
+        for rules in [FunctionRules::LastOfNameStands, FunctionRules::FirstOfNameAnswers] {
+            let mut functions = halo3_test_functions(*b"bloc", 0, &[("my_power", "audio", 0.5)]);
+            functions.rules = rules;
+            functions.functions[0].turn_off_with = "my_gate".to_owned();
+            let functions = Arc::new(functions);
+            for gate in [0.0, 1.0] {
+                let set = [("my_power", 1.0), ("my_gate", gate)];
+                let mut inputs = FunctionInputs::new();
+                for (name, value) in set {
+                    inputs.insert(GEOMETRY_ID, name, value);
+                }
+                let live = functions.values_with_activity(&inputs, GEOMETRY_ID, &names, 0.0, 0);
+                let (name, value, active) = &live[0];
+                let live = inputs.sound_value(GEOMETRY_ID, name, *value, *active);
+                let rest = RestObject { functions: Some(Arc::clone(&functions)), inputs: set.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(), object: 4 };
+                for sent in [live, rest.values(&names, 0.0)[0].1] {
+                    assert_eq!(sent.is_finite(), gate > 0.0, "the gate at {gate} sends {sent}");
+                    assert!(sent.is_nan() || (sent - 0.5).abs() < 1e-6, "{sent}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -7082,11 +7571,16 @@ mod tests {
         // index and the child's path.
         let mut clock = EffectClock::default();
         let mut seen = Arc::new(OwnerFunctions::new());
-        let pose = OwnerPose { owner: OwnerRef::Locator(turret), transform: blam_tags::math::matrix_math::IDENTITY_TRANSFORM, markers: Vec::new(), functions: vec![("spin".to_owned(), 0.5)], node_zero: None, teleported: false, speed: None };
-        apply_effect_scales(&mut clock, &mut seen, &plan, &SilentRoots::new(), std::slice::from_ref(&pose));
+        let pose = OwnerPose { owner: OwnerRef::Locator(turret.clone()), transform: blam_tags::math::matrix_math::IDENTITY_TRANSFORM, markers: Vec::new(), functions: vec![("spin".to_owned(), 0.5)], node_zero: None, teleported: false, speed: None };
+        apply_effect_scales(&mut clock, &mut seen, &plan, &SilentRoots::new(), (std::slice::from_ref(&pose), &[]), None);
         assert!(seen.is_empty(), "the control: no target without the silent roots");
-        apply_effect_scales(&mut clock, &mut seen, &plan, &silent, &[pose]);
+        apply_effect_scales(&mut clock, &mut seen, &plan, &silent, (&[pose], &[]), None);
         assert_eq!(seen.get(&(11, vec![1])), Some(&vec![("spin".to_owned(), 0.5)]));
+        // So do those the host sends by locator; the silent root's answers
+        // to its children are no run's.
+        let nested = [(turret, vec![("spin".to_owned(), 0.75)]), (root, vec![("engine".to_owned(), 1.0)])];
+        apply_effect_scales(&mut clock, &mut seen, &plan, &silent, (&[], &nested), None);
+        assert_eq!(*seen, OwnerFunctions::from([((11, vec![1]), vec![("spin".to_owned(), 0.75)])]));
         // Deleting the silent root drops its child; the other owner stays.
         let mut control = plan.clone();
         drop_level_objects(&mut control, &SilentRoots::new(), &[11]);
@@ -7103,9 +7597,10 @@ mod tests {
     /// follows the function values the host sends (the card's overrides
     /// included). The clock's scale functions are asked of the host
     /// (under the root for a standalone object, under the level object
-    /// otherwise; a child's are not), a job's clock starts from the last
-    /// values seen, and a value sent while the run plays reaches it as
-    /// `EffectScaled`; an inactive one gives back the value at rest.
+    /// otherwise; a planned child's by its locator there, an unplanned
+    /// one's not), a job's clock starts from the last values seen, and a
+    /// value sent while the run plays reaches it as `EffectScaled`, a
+    /// child's as a root's; an inactive one gives back the value at rest.
     #[test]
     fn effect_scales_follow_the_hosts_function_values() {
         let running = || blam_sim::effects::effects::times::EffectTimes::of_events(&[([0.0, 0.0], [1.0, 1.0])], false);
@@ -7113,12 +7608,21 @@ mod tests {
         clock.push_scaled_by(0, Vec::new(), "fx\\hum", 0, running(), Some(0.25), "engine_hum");
         clock.push_scaled_by(0, vec![1], "fx\\child_hum", 0, running(), Some(0.25), "child_power");
         clock.push(0, Vec::new(), "fx\\plain", 1, running());
+        clock.push_scaled_by(0, vec![2], "fx\\unplanned", 0, running(), Some(0.25), "unplanned");
         // What the host is asked for.
-        for (standalone, level_object) in [(true, None), (false, Some(0))] {
+        for (root, standalone, level_object) in [(OwnerLocator::Standalone { path: "objects\\a\\a".to_owned() }, true, None), (placement_locator(0), false, Some(0))] {
+            let child = OwnerLocator::Child { parent: Box::new(root.clone()), slot: 1 };
+            let mut plan = SoundPlan::empty(GameId::Halo3);
+            plan.owners = vec![planned(root, level_object), planned(child.clone(), None)];
             let mut inputs = Vec::new();
-            add_effect_scale_functions(&mut inputs, &clock, standalone);
+            add_effect_scale_functions(&mut inputs, &clock.scale_functions(), standalone, &plan, &SilentRoots::new());
             assert_eq!(inputs.len(), 1);
             assert_eq!((inputs[0].level_object, inputs[0].functions.clone()), (level_object, vec!["engine_hum".to_owned()]));
+            assert_eq!(inputs[0].nested, vec![NestedInput { locator: child.clone(), slots: vec![1], functions: vec!["child_power".to_owned()] }]);
+            // The child's value reaches its run, and no other.
+            let (mut clock, mut seen) = (clock.clone(), Arc::new(OwnerFunctions::new()));
+            apply_effect_scales(&mut clock, &mut seen, &plan, &SilentRoots::new(), (&[], &[(child, vec![("child_power".to_owned(), 0.75)])]), None);
+            assert_eq!([0, 1].map(|run| clock.run_scale(run)), [Some(0.25), Some(0.75)]);
         }
         // A job's clock starts from the values last seen; an inactive or
         // unsent one keeps the value at rest.
@@ -7138,20 +7642,57 @@ mod tests {
             StepEventKind::EffectScaled { instance: 0, scale, .. } => Some(Some(*scale)),
             _ => None,
         }).collect::<Vec<_>>();
-        apply_effect_scales(&mut clock, &mut seen, &plan, &SilentRoots::new(), &[pose(0.5)]);
+        apply_effect_scales(&mut clock, &mut seen, &plan, &SilentRoots::new(), (&[pose(0.5)], &[]), None);
         assert_eq!(seen.get(&(0, Vec::new())), Some(&vec![("engine_hum".to_owned(), 0.5)]));
         let mut world_clock = WorldClock::new(60.0);
         let mut out = StepEvents::default();
         clock.events(&world_clock.advance_ticks(2), &mut out);
         assert_eq!(scaled(&out), vec![Some(0.5)], "the start carries the host's value");
-        apply_effect_scales(&mut clock, &mut seen, &plan, &SilentRoots::new(), &[pose(0.9)]);
+        apply_effect_scales(&mut clock, &mut seen, &plan, &SilentRoots::new(), (&[pose(0.9)], &[]), None);
         let mut out = StepEvents::default();
         clock.events(&world_clock.advance_ticks(2), &mut out);
         assert_eq!(scaled(&out), vec![Some(0.9)], "the override reaches the running run");
-        apply_effect_scales(&mut clock, &mut seen, &plan, &SilentRoots::new(), &[pose(f32::NAN)]);
+        apply_effect_scales(&mut clock, &mut seen, &plan, &SilentRoots::new(), (&[pose(f32::NAN)], &[]), None);
         let mut out = StepEvents::default();
         clock.events(&world_clock.advance_ticks(2), &mut out);
         assert_eq!(scaled(&out), vec![Some(0.25)], "inactive: back at rest");
+    }
+
+    #[test]
+    fn cached_effect_scales_preserve_events_and_function_history_in_mcc() {
+        for game in GameId::ALL.into_iter().filter(|game| *game != GameId::CampaignEvolved) {
+            let plan = SoundPlan::empty(game);
+            let silent = SilentRoots::new();
+            let mut cached = EffectClock::default();
+            let running = EffectTimes::of_events(&[([0.0, 0.0], [1.0, 1.0])], false);
+            cached.push_scaled_by(3, Vec::new(), "effects\\attachment", 0, running, Some(0.25), "scale");
+            let cache = LevelFrameCache::new(&plan, &silent, cached.scale_functions());
+            // A later one-shot has explicit scale but no live scale function.
+            cached.start_effect_scaled(7, Vec::new(), "effects\\edge", times(), TickTime::at(Tick(0)), 60.0, Some(0.5), None);
+            let mut uncached = cached.clone();
+            let mut cached_seen = Arc::new(OwnerFunctions::new());
+            let mut uncached_seen = Arc::new(OwnerFunctions::new());
+            let mut clock = WorldClock::new(60.0);
+            for (value, scale) in [(0.6, 0.6), (0.8, 0.8), (f32::INFINITY, 0.25)] {
+                let poses = [3, 7].map(|row| OwnerPose {
+                    owner: OwnerRef::LevelObject(row), transform: translation([0.0; 3]),
+                    markers: Vec::new(), functions: vec![("scale".to_owned(), value)],
+                    node_zero: None, teleported: false, speed: None,
+                });
+                apply_effect_scales(&mut cached, &mut cached_seen, &plan, &silent, (&poses, &[]), Some(&cache.scale_targets));
+                apply_effect_scales(&mut uncached, &mut uncached_seen, &plan, &silent, (&poses, &[]), None);
+                assert_eq!(cached_seen, uncached_seen, "{game:?}");
+                assert_eq!(cached_seen.get(&(7, Vec::new())), Some(&poses[1].functions));
+                assert_eq!(cached.run_scale(0), Some(scale));
+                assert_eq!(cached.run_scale(1), Some(0.5));
+                let step = clock.advance_ticks(2);
+                let mut actual = StepEvents::default();
+                let mut expected = StepEvents::default();
+                cached.events(&step, &mut actual);
+                uncached.events(&step, &mut expected);
+                assert_eq!(actual, expected, "{game:?}");
+            }
+        }
     }
 
     /// A deleted child's runs are found by its path (and those below it);

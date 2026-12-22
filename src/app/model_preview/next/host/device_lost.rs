@@ -150,7 +150,7 @@ impl Harness {
             ..Default::default()
         };
         let (render_state, generation) = (&self.render_state, self.generation);
-        let output = self.ctx.run_ui(input, |ui| {
+        let mut output = self.ctx.run_ui(input, |ui| {
             // `App::logic`'s hook, before the views draw.
             sync_render_state(ui.ctx(), Some(render_state), generation);
             egui::CentralPanel::default().show(ui, |ui| views.draw(ui));
@@ -206,6 +206,7 @@ impl Harness {
         for id in &output.textures_delta.free {
             renderer.free_texture(id);
         }
+        output.textures_delta.clear();
         upload_failed
     }
 

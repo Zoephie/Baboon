@@ -215,8 +215,10 @@ fn note_game(ctx: &egui::Context, tab_key: &str, game: Option<GameId>) {
 /// The toolbar in `rect` for `cx`'s tab, with `registry`'s cards' menu items.
 pub fn draw_toolbar(ui: &mut Ui, rect: Rect, registry: &[CardDef], cx: &mut CardCx<'_, '_>) {
     // The tab's queued edit (P3-B): one a frame, inside the card scope.
-    edit::flush(cx);
-    draw_edit_dialogs(cx);
+    if !cx.view.switching_zone() {
+        edit::flush(cx);
+        draw_edit_dialogs(cx);
+    }
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("scenario_toolbar", cx.tab_key))
@@ -331,16 +333,18 @@ fn menu_contents(ui: &mut Ui, menu: ToolbarMenu, registry: &[CardDef], page_widt
         ToolbarMenu::Scenario => scenario_menu(ui, cx),
         ToolbarMenu::Tools => tools_menu(ui, cx),
     }
-    let game = cx.game;
-    for card in registry.iter().filter(|card| card.games.admits(game)) {
-        if let Some(items) = card.menu {
-            items(ui, menu, cx);
+    if !cx.view.switching_zone() {
+        let game = cx.game;
+        for card in registry.iter().filter(|card| card.games.admits(game)) {
+            if let Some(items) = card.menu {
+                items(ui, menu, cx);
+            }
         }
     }
 }
 
 fn file_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
-    let enabled = cx.loaded.is_some() && cx.view.job.is_none();
+    let enabled = cx.loaded.is_some() && !cx.view.switching_zone() && cx.view.job.is_none();
     if ui
         .add_enabled(enabled, egui::Button::new("Reload level"))
         .on_hover_text("Load the level again from the open scenario, unsaved edits and all.")
@@ -377,7 +381,7 @@ fn view_menu(ui: &mut Ui, registry: &[CardDef], page_width: f32, cx: &mut CardCx
 }
 
 fn scenario_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
-    let loaded = cx.loaded.is_some();
+    let loaded = cx.loaded.is_some() || cx.view.switching_zone();
     if shortcut_menu_button(ui, "Switch zone set / BSP…", None, egui::Modifiers::COMMAND, egui::Key::B, loaded).clicked() {
         cx.reveal(CardId::LEVEL);
         level::open_picker(&cx.ctx, cx.tab_key);
@@ -501,6 +505,9 @@ fn scenario_menu_commands(game: Option<GameId>) -> Vec<EditCommand> {
 
 /// Whether `command` can run now, and why not.
 fn command_state(cx: &CardCx<'_, '_>, command: EditCommand, selected: usize) -> Result<(), String> {
+    if cx.view.switching_zone() {
+        return Err("wait for the zone switch to finish".to_owned());
+    }
     if command.structural()
         && let Some(why) = edit::why_refused(cx, &[], true)
     {
@@ -596,6 +603,10 @@ struct EditDialogs {
     ai: AiPicks,
     from_bsp: u8,
     to_bsp: u8,
+}
+
+pub(super) fn cancel_edit_dialog(ctx: &egui::Context, key: &str) {
+    with_tab_state::<EditDialogs, _>(ctx, key, |state| state.open = None);
 }
 
 impl DialogKind {

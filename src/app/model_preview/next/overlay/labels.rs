@@ -14,7 +14,7 @@ use eframe::egui;
 use super::occlusion::LabelOcclusion;
 use super::{FrameOverlay, LabelRole, WorldLabel};
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::editor::selection::project_to_screen;
+use crate::app::model_preview::next::editor::selection::{project_to_screen, project_with_matrix};
 
 /// The most labels drawn in one view (the occlusion probe's capacity).
 pub use blam_render::render::render_debug_label_occlusion::MAX_LABELS;
@@ -35,22 +35,49 @@ pub struct PlacedLabel<'a> {
 /// The labels `view` shows, nearest first: in front of the eye, inside the
 /// view and within [`MAX_LABEL_DISTANCE`], at most [`MAX_LABELS`].
 pub fn place_labels<'a>(view: &View, labels: &'a [WorldLabel]) -> Vec<PlacedLabel<'a>> {
-    let [w, h] = view.size.map(|side| side as f32);
-    let mut placed: Vec<PlacedLabel<'a>> = labels
-        .iter()
-        .filter_map(|label| {
-            let d: [f32; 3] = std::array::from_fn(|k| label.at[k] - view.position[k]);
-            let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            if distance > MAX_LABEL_DISTANCE || d[0] * view.forward[0] + d[1] * view.forward[1] + d[2] * view.forward[2] <= 0.0 {
-                return None;
-            }
-            let pixel = project_to_screen(view, label.at)?;
-            (pixel[0] >= 0.0 && pixel[1] >= 0.0 && pixel[0] <= w && pixel[1] <= h).then_some(PlacedLabel { pixel, distance, label })
-        })
-        .collect();
-    placed.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-    placed.truncate(MAX_LABELS);
+    let cached = !blam_render::render::render::frame_caches_off("campaign_pick");
+    place_labels_impl(view, labels, cached)
+}
+
+fn place_labels_impl<'a>(view: &View, labels: &'a [WorldLabel], cached: bool) -> Vec<PlacedLabel<'a>> {
+    if !cached {
+        let mut placed: Vec<_> = project_labels(view, labels, |at| project_to_screen(view, at)).collect();
+        placed.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        placed.truncate(MAX_LABELS);
+        return placed;
+    }
+
+    let matrix = view.view_projection();
+    let mut placed: Vec<_> = project_labels(view, labels, |at| project_with_matrix(&matrix, view.size, at)).collect();
+    // All labels borrow elements of the same slice, so address order is
+    // input order. This matches the stable sort when the cap splits a tie
+    // at equal rounded distances, without storing a separate index.
+    let nearest_first = |a: &PlacedLabel<'_>, b: &PlacedLabel<'_>| {
+        a.distance.total_cmp(&b.distance).then_with(|| std::ptr::from_ref(a.label).addr().cmp(&std::ptr::from_ref(b.label).addr()))
+    };
+    if placed.len() > MAX_LABELS {
+        placed.select_nth_unstable_by(MAX_LABELS, nearest_first);
+        placed.truncate(MAX_LABELS);
+    }
+    placed.sort_unstable_by(nearest_first);
     placed
+}
+
+fn project_labels<'a>(
+    view: &View,
+    labels: &'a [WorldLabel],
+    project: impl Fn([f32; 3]) -> Option<[f32; 2]>,
+) -> impl Iterator<Item = PlacedLabel<'a>> {
+    let [w, h] = view.size.map(|side| side as f32);
+    labels.iter().filter_map(move |label| {
+        let d: [f32; 3] = std::array::from_fn(|k| label.at[k] - view.position[k]);
+        let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if distance > MAX_LABEL_DISTANCE || d[0] * view.forward[0] + d[1] * view.forward[1] + d[2] * view.forward[2] <= 0.0 {
+            return None;
+        }
+        let pixel = project(label.at)?;
+        (pixel[0] >= 0.0 && pixel[1] >= 0.0 && pixel[0] <= w && pixel[1] <= h).then_some(PlacedLabel { pixel, distance, label })
+    })
 }
 
 /// The labels `view` draws of `frame`'s, nearest first: those it places
@@ -140,5 +167,30 @@ mod tests {
         assert_eq!(placed[0].label.text, "0");
         assert!(placed.windows(2).all(|w| w[0].distance <= w[1].distance));
         assert!(!placed.iter().any(|p| p.label.text == (MAX_LABELS + 10).to_string()), "control: a far one past the cap is dropped");
+    }
+
+    #[test]
+    fn cached_label_projection_keeps_pixel_bits_and_ties_at_the_cap() {
+        let mut camera = FlyingCamera { position: RealPoint3d { x: 1.25, y: -2.5, z: 3.0 }, yaw: 0.17, pitch: -0.34, fov_y: 0.0, speed: 1.0 };
+        let mut labels = vec![label([-10.0, 0.0, 0.0], "behind"), label([8.0, -2.5, 2.0], "near")];
+        labels.extend((0..MAX_LABELS + 9).map(|i| label([10.0, -2.5, 2.0], &format!("tie {i}"))));
+        labels.push(label([8.0, -2.5, 2.0], "equally near"));
+        for size in [[641, 361], [1, 0], [800, 600]] {
+            let view = camera.view(size);
+            let expected = place_labels_impl(&view, &labels, false);
+            let actual = place_labels_impl(&view, &labels, true);
+            assert_eq!(actual, expected);
+            for (a, b) in actual.iter().zip(&expected) {
+                assert!(std::ptr::eq(a.label, b.label));
+                assert_eq!(a.pixel.map(f32::to_bits), b.pixel.map(f32::to_bits));
+                assert_eq!(a.distance.to_bits(), b.distance.to_bits());
+            }
+            if size == [641, 361] {
+                assert_eq!(actual.len(), MAX_LABELS);
+                assert_eq!(actual[1].label.text, "equally near");
+                assert_eq!(actual.last().unwrap().label.text, format!("tie {}", MAX_LABELS - 3));
+            }
+            camera.yaw += 0.09;
+        }
     }
 }

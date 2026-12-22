@@ -16,7 +16,7 @@ pub(in crate::app::model_preview) fn weapon_picker_scrolls(
     weapons: &[&blam_sim::units::units::WeaponOption],
     row_height: f32,
 ) -> bool {
-    let classes = weapons.chunk_by(|a, b| a.class == b.class).count();
+    let classes = weapons.chunk_by(|a, b| a.class == b.class).filter(|group| !group[0].class.is_empty()).count();
     (1 + classes + weapons.len()) as f32 * row_height > WEAPON_PICKER_HEIGHT
 }
 
@@ -121,7 +121,7 @@ pub(in crate::app::model_preview) fn weapon_dropdown(
                         continue;
                     }
                     shown += 1;
-                    if class != Some(&weapon.class) {
+                    if !weapon.class.is_empty() && class != Some(&weapon.class) {
                         class = Some(&weapon.class);
                         ui.label(RichText::new(&weapon.class).color(subtle_dark()));
                     }

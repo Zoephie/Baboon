@@ -182,11 +182,10 @@ fn write_shipped_entry(
     let relative = contained_path(&entry.display_path)
         .map_err(|refused| anyhow::anyhow!("no usable file name: {refused}"))?;
     let path = output.join(relative);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    fs::write(&path, &bytes).with_context(|| format!("failed to write {}", path.display()))?;
+    // A whole install is tens of thousands of files, too many to wait for the
+    // disk after each, and they can be extracted again.
+    crate::core::fs_atomic::write_atomic_unsynced(&path, &bytes)
+        .with_context(|| format!("failed to write {}", path.display()))?;
     Ok(Some(bytes.len() as u64))
 }
 

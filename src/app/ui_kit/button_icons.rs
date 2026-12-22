@@ -1579,14 +1579,15 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
+                    // One theme for every pass, whatever other tests install.
+                    with_built_in(themes::BuiltIn::Dark, || egui::CentralPanel::default().show(ui, |ui| {
                         let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::splat(BUTTON_ICON_SIZE));
                         paint_button_icon_at(ui, ButtonIcon::Clear, rect, destructive_icon());
                         if (1..3).contains(&pass) || (5..7).contains(&pass) {
                             ui.add_space(40.0);
                             icon_text_button(ui, ButtonIcon::Clear, "Cancel", true);
                         }
-                    });
+                    }));
                 },
             );
             freed.extend(output.textures_delta.free.iter().copied());

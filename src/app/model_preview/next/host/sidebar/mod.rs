@@ -211,9 +211,10 @@ pub const REGISTRY: &[CardDef] = &[
 /// What the panel is asked for by its cards and toolbar this pass.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct PanelRequests {
-    /// Load the level again with this zone set or BSP (`None`: Sapien's
-    /// initial selection).
+    /// Reload (e.g. changed object creation options) keeping the current picture.
     pub selection: Option<Option<BspSelection>>,
+    /// Explicitly switch to this zone set or BSP.
+    pub zone_switch: Option<BspSelection>,
 }
 
 /// What a card draws from.
@@ -554,7 +555,7 @@ fn draw_card(
             BoxPart::Trailing => {
                 // Right to left: the card's own menu at the far right.
                 card_menu(ui, card, in_flyout, pinned, action);
-                if let Some(header) = card.header {
+                if !cx.view.switching_zone() && cx.requests.zone_switch.is_none() && let Some(header) = card.header {
                     header(ui, cx);
                 }
             }
@@ -570,6 +571,10 @@ fn draw_card(
 }
 
 fn draw_card_body(ui: &mut Ui, card: &CardDef, cx: &mut CardCx<'_, '_>) {
+    if (cx.view.switching_zone() || cx.requests.zone_switch.is_some()) && !matches!(card.id, CardId::LEVEL | CardId::LOG) {
+        ui.label(egui::RichText::new("Waiting for the level…").color(subtle_dark()));
+        return;
+    }
     if card.needs_level && cx.loaded.is_none() {
         let text = match &cx.view.error {
             Some(_) => "The level did not load.",

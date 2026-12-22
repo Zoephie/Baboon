@@ -14,6 +14,7 @@ use eframe::egui::Ui;
 use std::sync::Arc;
 
 use blam_render::render::render::ModelGpuFrame;
+use blam_render::render::render_halo2::H2Frame;
 
 mod visibility;
 pub(in crate::app::model_preview) use visibility::*;
@@ -88,7 +89,7 @@ pub(in crate::app::model_preview) fn build_frame(
         visr: state.visr,
         light_follows_camera: state.light_follows_camera,
         time,
-        h2: Default::default(),
+        h2: H2Frame { variant: state.selected_variant, ..Default::default() },
         ce: Default::default(),
         object_moves: object_moves(data, functions_move, function_values.as_ref()),
         function_values,
@@ -266,5 +267,83 @@ mod tests {
             blam_sim::models::render_model_markers::ModelRegionSelection { enabled: false, permutation: "base".to_owned() },
         );
         assert!(frame_of(&state).highlight.is_empty(), "hidden parts stay dark");
+    }
+
+    /// A Halo 2 object's transparent parts sort where its render model puts
+    /// them, carried by their nodes as the pose moves, their regions moved by
+    /// the shown variant's `sort order`s, in their shader's sort layer. A
+    /// change of variant builds the parts again.
+    #[test]
+    fn a_halo_2_objects_transparents_sort_by_node_and_variant() {
+        use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
+        use blam_render::render::views::object_view_halo2::h2_object_scene_with;
+        use blam_render::render::views::render_object_view_draws::scene_key;
+        use blam_render::render_methods::render_method_submit::SortLayer;
+        use blam_render::render_methods::render_method_submit_dx9::Dx9DrawPass;
+        use blam_sim::models::models::{BatchSortPosition, RenderModelVertex};
+        use blam_sim::render_methods::render_state_dx9::Dx9Depth;
+
+        const PIXEL: &str = "#version 330\nin vec4 v_color0;\nin vec4 v_tc0;\nin float v_fog;\nout vec4 out_color;\nuniform vec4 c1;\nuniform sampler2D s0;\nvec4 pixel_main() {\n    return texture(s0, v_tc0.xy) * v_color0 * c1;\n}\nvoid main() { out_color = pixel_main(); }\n";
+
+        let mut state = ModelPreviewState::loaded_with_shaders_for_test(
+            "objects\\pane.render_model",
+            &[(b"shad", "shaders\\near"), (b"shad", "shaders\\far")],
+        );
+        state.region_selections.insert(
+            "body".to_owned(),
+            blam_sim::models::render_model_markers::ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
+        );
+        state.selected_variant = Some(0);
+        let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
+        let mut preview = (*data.model).clone();
+        preview.game = Some(blam_tags::game::GameId::Halo2);
+        preview.vertices = vec![RenderModelVertex::default(); 3];
+        preview.indices = vec![0, 1, 2, 0, 1, 2];
+        for (index, batch) in preview.batches.iter_mut().enumerate() {
+            batch.index_start = index as u32 * 3;
+            batch.index_count = 3;
+            batch.sort_position = Some(BatchSortPosition { point: [index as f32, 0.0, 0.0], node: index, farther: 0.0 });
+        }
+        preview.h2.region_sort_orders = vec![[("body".to_owned(), 0.25)].into()];
+        data.model = Arc::new(preview);
+
+        // The second part's node stands `along` x from where it rests.
+        let bones = |along: f32| {
+            let node = |x: f32| [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+            Some(Arc::new([node(0.0), node(along)].concat()))
+        };
+        let mut frame = frame_of(&state);
+        assert_eq!(frame.h2.variant, Some(0));
+        let mut pane = ResolvedMaterial { h2_sort_layer: Some(1), ..Default::default() };
+        pane.dx9_layers[Dx9Layer::Transparent as usize].push(Dx9DrawPass::new(Dx9VertexStage::Default, PIXEL.to_owned(), Dx9Depth::default()));
+        frame.textures = Some(Arc::new(vec![pane.clone(), pane]));
+        frame.game_shaders = true;
+        frame.bones = bones(5.0);
+
+        let built = h2_object_scene_with(&frame, None).unwrap();
+        let sorts = |built: &blam_render::render::views::object_view_halo2::H2ObjectScene| -> Vec<([f32; 3], f32)> {
+            let parts = built.scene.meshes[0].desc.parts.iter().enumerate();
+            parts
+                .map(|(part, desc)| {
+                    let sort = desc.sort.unwrap();
+                    (built.scene.moving[&0].pose_sort_point(part, sort.position, 0.0), sort.farther)
+                })
+                .collect()
+        };
+        assert_eq!(sorts(&built), [([0.0; 3], 0.25), ([6.0, 0.0, 0.0], 0.25)]);
+        assert_eq!(built.scene.placed(0), Some(built.scene.instances[0].transform), "the object stays put");
+        let material = built.scene.meshes[0].desc.parts[0].material.0 as usize;
+        assert_eq!(built.scene.materials[material].passes.sort_layer(), SortLayer(1));
+
+        let posed = ModelGpuFrame { bones: bones(2.0), ..frame.clone() };
+        built.bake(&posed, [64, 64]);
+        assert_eq!(sorts(&built)[1].0, [3.0, 0.0, 0.0], "the next pose, on the same parts");
+        assert!(scene_key(&posed, false) == scene_key(&frame, false));
+
+        let mut custom = frame.clone();
+        custom.h2.variant = None;
+        assert!(scene_key(&custom, false) != scene_key(&frame, false));
+        let built = h2_object_scene_with(&custom, None).unwrap();
+        assert_eq!(sorts(&built)[1], ([6.0, 0.0, 0.0], 0.0), "control: no variant moves no region");
     }
 }

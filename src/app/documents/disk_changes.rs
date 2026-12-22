@@ -14,7 +14,8 @@
 //! missed a change the timed browser refresh found is started again.
 
 use super::*;
-use crate::core::source::reads::file_key;
+use crate::core::source::reads::{ReadFiles, file_key};
+use crate::core::source::watch::Burst;
 
 /// How long a folder watch is trusted after it last reported anything. A
 /// quieter one may have stopped, so the browser goes back to the 30-second
@@ -26,6 +27,14 @@ pub(in crate::app) struct OpenTagCheck {
     pub(in crate::app) key: String,
     pub(in crate::app) checked: TagFileStamp,
     pub(in crate::app) result: TagFileCheck,
+}
+
+/// A dependency check is specific to the preview load that recorded its
+/// reads. A replacement preview may already have picked up the new bytes.
+#[derive(Default)]
+pub(in crate::app) struct ExternalChanges {
+    burst: Burst,
+    stale: Vec<(String, ReadFiles)>,
 }
 
 /// Why an open tag is being read again from its file.
@@ -71,6 +80,10 @@ pub(in crate::app) struct DiskWatch {
     /// A check of the open tags was put off while Baboon moved files: run
     /// it once the move is done, or changes made meanwhile go unseen.
     pub(in crate::app) check_due: bool,
+    /// Only one watcher/dependency check per kit. New events accumulate in
+    /// the folder watch; focus requests coalesce until this worker answers.
+    checking_changes: bool,
+    recheck_previews: bool,
     /// Files Baboon itself just wrote, by [`file_key`], as it wrote them.
     /// The burst they cause is not a change: the save already updated the
     /// browser, the tag and its previews.
@@ -111,24 +124,6 @@ impl DiskWatch {
         {
             self.own_writes.insert(file_key(path), stamp);
         }
-    }
-
-    /// Whether `path` in a burst is only Baboon's own write: the file as
-    /// Baboon left it, the temporary file a save writes first, or a folder
-    /// holding one (Windows reports the folder as modified too).
-    fn own_write(&self, path: &Path) -> bool {
-        let saving = format!(".blam-save-{}-", std::process::id());
-        if path.file_name().is_some_and(|name| name.to_string_lossy().contains(&saving)) {
-            return true;
-        }
-        let key = file_key(path);
-        if self.saving.values().any(|saving| file_key(saving) == key) {
-            return true;
-        }
-        if let Some(stamp) = self.own_writes.get(&key) {
-            return stamp.check(path) == TagFileCheck::Same;
-        }
-        path.is_dir() && self.own_writes.keys().any(|written| written.starts_with(&format!("{key}{}", std::path::MAIN_SEPARATOR)))
     }
 
     /// A renamed tag keeps its read in flight and its banner.
@@ -189,7 +184,8 @@ impl Baboon {
                 // Without a watch it trusts, nothing named what changed
                 // meanwhile.
                 if !self.model.kits[index].disk.trusted() {
-                    self.reload_previews_reading(index, &Changed::Anything, ctx);
+                    self.model.kits[index].disk.recheck_previews = true;
+                    self.check_external_files(index, ctx);
                 }
             }
         }
@@ -200,37 +196,92 @@ impl Baboon {
     pub(in crate::app) fn check_open_tags_on_watch(&mut self, ctx: &egui::Context) {
         for index in 0..self.model.kits.len() {
             self.check_sound_folders(index, ctx);
-            let Some(burst) = self.model.kits[index]
-                .disk
-                .folder
-                .as_ref()
-                .and_then(|folder| folder.settled(WATCH_QUIET))
-            else {
-                if self.model.kits[index].disk.check_due && self.tag_ops.folder_refactor.is_none() {
-                    self.check_open_tags_in(index, ctx);
-                }
-                continue;
-            };
+            if self.model.kits[index].disk.check_due && self.tag_ops.folder_refactor.is_none() {
+                self.check_open_tags_in(index, ctx);
+            }
+            self.check_external_files(index, ctx);
+        }
+    }
+
+    /// Tool may be replacing many bitmaps while the user returns to Baboon.
+    /// Statting those files, validating stamps and waiting for the shared
+    /// instance table must never hold up a frame, even on an untrusted watch
+    /// where every dependency of every open model needs to be checked.
+    fn check_external_files(&mut self, index: usize, ctx: &egui::Context) {
+        let kit = &mut self.model.kits[index];
+        if kit.disk.checking_changes { return; }
+        let burst = kit.disk.folder.as_ref().and_then(|folder| folder.settled(WATCH_QUIET));
+        let all = std::mem::take(&mut kit.disk.recheck_previews);
+        if burst.is_none() && !all { return; }
+        let Some(source) = kit.source.as_ref().filter(|s| s.source.is_loose_folder()) else { return };
+        let previews: Vec<_> = self.views[kit.id].caches.model_previews.iter().filter_map(|(key, state)| {
+            if state.reads_changed || state.loaded_key.as_deref() != Some(key) { return None; }
+            let own = kit.entry_for_key(key).and_then(|entry| match &entry.location {
+                TagEntryLocation::LooseFile(path) => Some(file_key(path)),
+                _ => None,
+            });
+            Some((key.clone(), state.reads.clone(), own))
+        }).collect();
+        if burst.is_none() && previews.is_empty() { return; }
+        let source = source.source.clone();
+        let (id, session) = (kit.id, kit.source_session);
+        let own = if burst.is_some() { std::mem::take(&mut kit.disk.own_writes) } else { HashMap::new() };
+        let saving: std::collections::HashSet<_> = kit.disk.saving.values().map(|p| file_key(p)).collect();
+        kit.disk.checking_changes = true;
+        if burst.is_some() {
             // A commit's own records aside, Git sees a save as a change.
             self.git_review_refresh_due(index);
-            let disk = &mut self.model.kits[index].disk;
-            let paths: Vec<&Path> =
-                burst.paths.iter().map(PathBuf::as_path).filter(|path| !disk.own_write(path)).collect();
-            disk.own_writes.clear();
-            // The tag instance table forgets what it kept of the files the
-            // watch named (its stamp check would find them too, on next use).
-            if let Some(source) = self.model.kits[index].source.as_ref() {
-                crate::core::source::store::instances().mark_changed(&source.source, &paths);
+        }
+        let reply = move |result| WorkerMessage::ExternalFilesChecked { kit: id, session, result };
+        spawn_worker(&self.tx, ctx, move || {
+            let mut burst = burst.unwrap_or_default();
+            let temp = format!(".blam-save-{}-", std::process::id());
+            burst.paths.retain(|path| {
+                if path.file_name().is_some_and(|name| name.to_string_lossy().contains(&temp)) { return false; }
+                let key = file_key(path);
+                if saving.contains(&key) { return false; }
+                if let Some(stamp) = own.get(&key) { return stamp.check(path) != TagFileCheck::Same; }
+                // Windows may also name the directory containing our save.
+                if own.is_empty() || !path.is_dir() { return true; }
+                let prefix = format!("{key}{}", std::path::MAIN_SEPARATOR);
+                !own.keys().any(|written| written.starts_with(&prefix))
+            });
+            let paths: Vec<_> = burst.paths.iter().map(PathBuf::as_path).collect();
+            if !paths.is_empty() {
+                crate::core::source::store::instances().mark_changed(&source, &paths);
             }
-            if paths.is_empty() && !burst.incomplete {
-                continue;
-            }
+            let changed = if all || burst.incomplete { Changed::Anything } else { Changed::Files(&paths) };
+            let stale = previews.into_iter().filter_map(|(key, reads, own)| {
+                reads.any_changed(&changed, own.as_deref()).then_some((key, reads))
+            }).collect();
+            reply(Ok(ExternalChanges { burst, stale }))
+        }, move |panic| reply(Err(panic)));
+    }
+
+    pub(in crate::app) fn handle_external_files_checked(
+        &mut self, kit: KitId, session: u64, result: Result<ExternalChanges, String>, ctx: &egui::Context,
+    ) {
+        let Some(index) = self.model.resolve_kit(kit) else { return };
+        if self.model.kits[index].source_session != session { return; }
+        self.model.kits[index].disk.checking_changes = false;
+        let ExternalChanges { burst, stale } = result.unwrap_or_else(|why| {
+            self.model.error(format!("Could not check changed files: {why}"));
+            ExternalChanges { burst: Burst { incomplete: true, ..Default::default() }, ..Default::default() }
+        });
+        if !burst.paths.is_empty() || burst.incomplete {
             self.check_open_tags_in(index, ctx);
             self.refresh_entry_index_soon(index, ctx);
-            let changed = if burst.incomplete { Changed::Anything } else { Changed::Files(&paths) };
-            self.reload_previews_reading(index, &changed, ctx);
-            // Scene sound: changed banks, packages and sound tags.
-            crate::app::audio::scene::files_changed(ctx, self.model.kits[index].id, &paths, burst.incomplete);
+            let paths: Vec<_> = burst.paths.iter().map(PathBuf::as_path).collect();
+            crate::app::audio::scene::files_changed(ctx, kit, &paths, burst.incomplete);
+        }
+        for (key, reads) in stale {
+            if let Some(state) = self.views[kit].caches.model_previews.get_mut(&key)
+                && state.loaded_key.as_deref() == Some(key.as_str())
+                && state.reads.same_recording(&reads)
+            {
+                state.reads_changed = true;
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -280,7 +331,8 @@ impl Baboon {
         self.start_folder_watch(index);
         self.check_open_tags_in(index, ctx);
         self.git_review_refresh_due(index);
-        self.reload_previews_reading(index, &Changed::Anything, ctx);
+        self.model.kits[index].disk.recheck_previews = true;
+        self.check_external_files(index, ctx);
     }
 
     /// Start watching a newly loaded loose kit's folder. Without a watch
@@ -807,9 +859,10 @@ mod tests {
         let ctx = ctx();
         let started = DISK_CHECKS_STARTED.with(std::cell::Cell::get);
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while !app.model.kits[0].disk.own_writes.is_empty() {
+        while !app.model.kits[0].disk.own_writes.is_empty() || app.model.kits[0].disk.checking_changes {
             assert!(std::time::Instant::now() < deadline, "timed out waiting for the save's burst");
             app.check_open_tags_on_watch(&ctx);
+            app.process_worker_messages(&ctx);
             std::thread::sleep(Duration::from_millis(20));
         }
 
@@ -999,8 +1052,45 @@ mod tests {
         while !preview(&app, &key).reads_changed {
             assert!(std::time::Instant::now() < deadline, "the watch never reached the preview");
             app.check_open_tags_on_watch(&ctx);
+            app.process_worker_messages(&ctx);
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn refocusing_does_not_wait_for_a_busy_preview_or_invalidate_its_replacement() {
+        use std::sync::mpsc;
+        let (_fixture, mut app, key, shader) = previewed_rock("preview-focus-busy");
+        let kit = app.model.kits[0].id;
+        app.model.kits[0].disk.folder = None;
+        app.documents.window_focused = false;
+        bump_modified(&shader);
+        let old = preview(&app, &key).reads.clone();
+        let ctx = ctx();
+        std::thread::scope(|scope| {
+            let (locked, ready) = mpsc::channel();
+            let (release, wait) = mpsc::channel();
+            scope.spawn(move || old.while_recording_is_busy(|| {
+                locked.send(()).unwrap();
+                // Fail instead of hanging the suite if the UI waits on us.
+                wait.recv_timeout(Duration::from_secs(5)).expect("the frame must finish first");
+            }));
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            app.check_open_tags_on_focus(&ctx);
+            assert!(app.model.kits[0].disk.checking_changes);
+            // Another request before the reply is coalesced. The new
+            // recording, even on the very same tab, is already up to date.
+            app.documents.window_focused = false;
+            app.check_open_tags_on_focus(&ctx);
+            assert!(app.model.kits[0].disk.recheck_previews);
+            app.views[kit].caches.model_previews.get_mut(&key).unwrap().reads = ReadFiles::default();
+            release.send(()).expect("return to the UI while a dependency is locked");
+        });
+        pump_until(&mut app, "first dependency check", |app| !app.model.kits[0].disk.checking_changes);
+        assert!(!preview(&app, &key).reads_changed);
+        app.check_open_tags_on_watch(&ctx);
+        pump_until(&mut app, "coalesced check", |app| !app.model.kits[0].disk.checking_changes);
+        assert!(!app.model.kits[0].disk.recheck_previews && !preview(&app, &key).reads_changed);
     }
 
     /// A tag edited to 3 whose file was then rewritten with 7.5, checked: the

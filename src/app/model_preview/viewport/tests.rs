@@ -14,6 +14,51 @@ use super::draw_model_viewport;
 use eframe::egui;
 use eframe::egui::Vec2;
 
+#[test]
+fn scrolling_camo_keeps_static_h4_family_previews_redrawing() {
+    use crate::app::model_preview::{harness::kit::kit_source, load::TagReader};
+    use crate::core::game::GameId;
+    use blam_render::render::render::RenderMode;
+    use blam_sim::render::render_active_camo_halo4::H4Camo;
+    use std::sync::Arc;
+
+    let Some(source) = kit_source(GameId::Halo4) else { return };
+    let reader = TagReader::new(&source);
+    let camo = H4Camo::read(&reader).expect("globals' active camo");
+    let data = bent_arm(UNTURNED);
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
+    let mut frame = super::build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
+    frame.active_camo = true;
+    frame.game_shaders = true;
+    frame.render_mode = RenderMode::Textured;
+    frame.textures = Some(Arc::new(Vec::new()));
+    Arc::make_mut(&mut frame.preview).h4.camo = Some(Arc::new(camo));
+    assert!(!frame.moves(), "the object has no other animation");
+    for game in [GameId::Halo4, GameId::Halo2Amp] {
+        Arc::make_mut(&mut frame.preview).game = Some(game);
+        assert!(super::has_scrolling_camo(&frame), "{game:?}");
+    }
+
+    frame.active_camo = false;
+    assert!(!super::has_scrolling_camo(&frame));
+    frame.active_camo = true;
+    frame.game_shaders = false;
+    assert!(!super::has_scrolling_camo(&frame));
+    frame.game_shaders = true;
+    frame.render_mode = RenderMode::Solid;
+    assert!(!super::has_scrolling_camo(&frame));
+    frame.render_mode = RenderMode::Textured;
+    let textures = frame.textures.take();
+    assert!(!super::has_scrolling_camo(&frame));
+    frame.textures = textures;
+    Arc::make_mut(&mut frame.preview).game = Some(GameId::HaloReach);
+    assert!(!super::has_scrolling_camo(&frame));
+    let preview = Arc::make_mut(&mut frame.preview);
+    preview.game = Some(GameId::Halo4);
+    Arc::get_mut(preview.h4.camo.as_mut().unwrap()).unwrap().texture = None;
+    assert!(!super::has_scrolling_camo(&frame));
+}
+
 /// A bent arm: a root, an elbow up and out, a hand back down level, the
 /// hand turned by `hand_rotation` (x, y, z, w) at bind.
 fn bent_arm(hand_rotation: [f32; 4]) -> ModelPreviewData {

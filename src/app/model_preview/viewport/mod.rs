@@ -8,6 +8,8 @@ use crate::app::{
     model_preview::{common::camera::{MAX_PREVIEW_SCALE, min_preview_scale, preview_center_radius, unrotate_view_vector}, viewport::camera::PreviewCamera, data::ModelPreviewData, state::ModelPreviewState, animation::{armature_node_matrices, armature_node_positions, pose_beneath}, frame::{build_frame, preview_clock}, common::grid::preview_background},
     ui_kit::wheel::viewport_wheel_zoom,
 };
+use blam_render::render::render::ModelGpuFrame;
+use blam_render::render::views::render_object_view_draws::{ObjectRoute, draws_game_passes, route};
 use eframe::egui;
 use eframe::egui::{Align2, Color32, FontId, Sense, Stroke, Ui, Vec2};
 use std::sync::Arc;
@@ -26,6 +28,18 @@ mod screen;
 pub(in crate::app::model_preview) use screen::*;
 #[cfg(test)]
 mod tests;
+
+/// Asks for the next frame of something that moves. Let vsync pace a visible,
+/// active object just as it does a level: the old timer alone left moving
+/// models at roughly 30 fps even when their entire frame took only a few
+/// milliseconds. A window without focus keeps that timer.
+pub(in crate::app::model_preview) fn request_moving_frame(ctx: &egui::Context) {
+    if ctx.input(|input| input.focused) {
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    }
+}
 
 pub(in crate::app::model_preview) fn draw_model_viewport(
     ui: &mut Ui,
@@ -58,9 +72,8 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     let running = super::panel::games::game_panel(data.model.game)
         .runs_on
         .is_some_and(|runs_on| runs_on(data, state, time));
-    if frame.moves() || running {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(33));
+    if ui.is_rect_visible(rect) && (frame.moves() || running || has_scrolling_camo(&frame)) {
+        request_moving_frame(ui.ctx());
     }
     // A snapshot asked for: the frame on screen, which the last pass drew,
     // drawn before this pass's frame so nothing has moved on.
@@ -130,6 +143,18 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     if let Some(face) = &inspected {
         inspect::draw_inspected(ui, &painter, data, face, rect);
     }
+}
+
+/// Camo can animate the distortion texture on an otherwise static object.
+fn has_scrolling_camo(frame: &ModelGpuFrame) -> bool {
+    frame.active_camo
+        && route(&frame.preview) == ObjectRoute::Halo4
+        && draws_game_passes(frame)
+        && frame.preview.h4.camo.as_ref().is_some_and(|camo| {
+            // At one second the UV translation is the authored scroll speed.
+            let draw = camo.draw(1.0, 1.0);
+            draw.textured && (draw.transform[2] != 0.0 || draw.transform[3] != 0.0)
+        })
 }
 
 /// `frame` painted into `rect` by the wgpu renderer as view `view`

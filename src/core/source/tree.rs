@@ -353,7 +353,7 @@ pub fn load_folder_node_entries(
 // The scan itself (walking, probing, which file errors it passes over) is
 // the engine's loose-folder backend; here its paths become entries.
 pub(crate) use blam_tags::tag_file_backends::tag_files_scan::{
-    is_hidden_folder, parallel_file_pass, skippable_file_error, walk_item,
+    is_hidden_folder, is_probed_file, parallel_file_pass, skippable_file_error, walk_item,
 };
 use blam_tags::tag_file_backends::tag_files_scan::{find_tag_files, find_tag_files_in_folder};
 

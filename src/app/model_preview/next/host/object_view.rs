@@ -12,8 +12,9 @@
 //!   built on a worker from the frame the GL preview would paint
 //!   (`ModelGpuFrame`), and built again only when what the builders read
 //!   changes (`object_draws::scene_key`). While a build runs the last draws
-//!   of the same model keep drawing; with none, the viewport shows the
-//!   loading rings.
+//!   of the same model keep drawing the features they were built for, at the
+//!   live camera, pose and time; with none, the viewport shows the loading
+//!   rings.
 //! - **Every frame**: each draw bakes the frame (its camera, the pose the
 //!   animation player or pose mode put in `frame.bones`, functions, time) at
 //!   the view's size, then the paint callback ([`ObjectCallback`]) runs the
@@ -156,12 +157,12 @@ impl ObjectViewReport {
 static NEXT_DRAWS_ID: AtomicU64 = AtomicU64::new(1);
 
 /// `frame`'s draws built for `key` over `previous`.
-fn build(source: Option<&TagSource>, frame: &ModelGpuFrame, previous: &[Arc<dyn ObjectDraw>], key: ObjectSceneKey) -> Result<Built, String> {
-    let (draws, notes) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), source, frame, previous)?;
+fn build(source: Option<&TagSource>, frame: Arc<ModelGpuFrame>, previous: &[Arc<dyn ObjectDraw>], key: ObjectSceneKey) -> Result<Built, String> {
+    let (draws, notes) = build_object_draws(&crate::app::model_preview::load::render_host::render_host(), source, &frame, previous)?;
     Ok(Built {
         id: NEXT_DRAWS_ID.fetch_add(1, Ordering::Relaxed),
         key,
-        model: [frame.geometry_id, frame.mesh_id, frame.textures_id],
+        frame,
         draws: Arc::from(draws),
         notes,
     })
@@ -172,19 +173,20 @@ struct Built {
     /// Told apart in the view's resources, which register each once.
     id: u64,
     key: ObjectSceneKey,
-    /// The model they were built from: its geometry, vertices and materials.
-    model: [u64; 3],
+    /// The last frame used with these draws, or the frame they were built from.
+    frame: Arc<ModelGpuFrame>,
     draws: Arc<[Arc<dyn ObjectDraw>]>,
     notes: Vec<String>,
 }
 
 impl Built {
     fn draws_model_of(&self, frame: &ModelGpuFrame) -> bool {
-        self.model == [frame.geometry_id, frame.mesh_id, frame.textures_id]
+        self.frame.geometry_id == frame.geometry_id && self.frame.mesh_id == frame.mesh_id && self.frame.textures_id == frame.textures_id
     }
 }
 
 type BuildResult = Result<Built, String>;
+type DrawableFrame = (u64, Arc<[Arc<dyn ObjectDraw>]>, Arc<ModelGpuFrame>);
 
 /// A build on a worker, and the key it builds.
 struct BuildJob {
@@ -200,6 +202,8 @@ struct ObjectViewInner {
     build_error: Option<String>,
     /// The key whose build failed, not tried again until the key moves.
     failed_key: Option<ObjectSceneKey>,
+    /// The last finished build came too late and was not shown.
+    passed_over: bool,
     report: Arc<Mutex<FrameReport>>,
     drawing: bool,
     /// The draws whose bake panicked: they draw no more, and the report
@@ -217,38 +221,61 @@ fn view_state(ctx: &egui::Context, view: egui::Id) -> ObjectViewState {
 }
 
 impl ObjectViewInner {
-    /// Take a finished build.
-    fn poll(&mut self) {
+    fn install(&mut self, built: Built) {
+        self.built = Some(built);
+        self.build_error = None;
+        self.failed_key = None;
+        self.passed_over = false;
+    }
+
+    /// Take a finished build if the view still wants it. One that comes too
+    /// late is passed over, but not two in a row: where the key keeps moving
+    /// (a sweep, an ammunition count) none would ever be shown.
+    fn poll(&mut self, wanted: &ObjectSceneKey) {
         let Some(job) = &self.job else { return };
         let result = match job.rx.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err("the object's scene build ended without a result".to_owned()),
         };
-        let key = self.job.take().map(|job| job.key);
-        match result {
-            Ok(built) => {
-                self.built = Some(built);
-                self.build_error = None;
-                self.failed_key = None;
+        let mut key = self.job.take().expect("polled a build job").key;
+        // The first CE flag scene comes from the worker. Time can move
+        // before it lands; the synchronous rebuild below will step it to now.
+        if key.every_frame.is_some() && wanted.every_frame.is_some() {
+            key.every_frame = wanted.every_frame;
+        }
+        if &key != wanted {
+            let model = |key: &ObjectSceneKey| (key.geometry_id, key.mesh_id, key.textures_id);
+            if let Ok(built) = result
+                && model(&key) == model(wanted)
+            {
+                if self.passed_over {
+                    self.install(built);
+                } else {
+                    self.passed_over = true;
+                }
             }
+            return;
+        }
+        match result {
+            Ok(built) => self.install(built),
             Err(why) => {
                 self.build_error = Some(why);
-                self.failed_key = key;
+                self.failed_key = Some(key);
             }
         }
     }
 
     /// Build `frame`'s draws for `key` on a worker.
-    fn start(&mut self, ctx: &egui::Context, key: ObjectSceneKey, frame: &ModelGpuFrame, source: Option<TagSource>) {
+    fn start(&mut self, ctx: &egui::Context, key: ObjectSceneKey, frame: &Arc<ModelGpuFrame>, source: Option<TagSource>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        let frame = frame.clone();
+        let frame = Arc::clone(frame);
         let built_key = key.clone();
         let previous = self.previous_draws(&frame);
         crate::app::shell::worker::spawn_worker(
             &tx,
             ctx,
-            move || build(source.as_ref(), &frame, &previous, built_key),
+            move || build(source.as_ref(), frame, &previous, built_key),
             |panic| Err(format!("building the object's scene panicked: {panic}")),
         );
         self.job = Some(BuildJob { key, rx });
@@ -262,19 +289,26 @@ impl ObjectViewInner {
 
     /// Build `frame`'s draws for `key` now, on this thread: a scene built
     /// every frame (it reads no tag, and a worker would lag a frame behind).
-    fn build_now(&mut self, key: ObjectSceneKey, frame: &ModelGpuFrame, source: Option<&TagSource>) {
+    fn build_now(&mut self, key: ObjectSceneKey, frame: &Arc<ModelGpuFrame>, source: Option<&TagSource>) {
         let previous = self.previous_draws(frame);
-        match build(source, frame, &previous, key.clone()) {
-            Ok(built) => {
-                self.built = Some(built);
-                self.build_error = None;
-                self.failed_key = None;
-            }
+        match build(source, Arc::clone(frame), &previous, key.clone()) {
+            Ok(built) => self.install(built),
             Err(why) => {
                 self.build_error = Some(why);
                 self.failed_key = Some(key);
             }
         }
+    }
+
+    /// The draws to show for `frame`, and the frame to show them with: for
+    /// draws built for another key their own, as `frame` sees and poses it.
+    fn drawable(&self, wanted: &ObjectSceneKey, frame: &Arc<ModelGpuFrame>) -> Option<DrawableFrame> {
+        let built = self.built.as_ref()?;
+        if !built.draws_model_of(frame) || self.panicked == Some(built.id) {
+            return None;
+        }
+        let shown = if &built.key == wanted { Arc::clone(frame) } else { Arc::new(built.frame.moved_to(frame)) };
+        Some((built.id, Arc::clone(&built.draws), shown))
     }
 
     fn report(&self) -> ObjectViewReport {
@@ -307,28 +341,34 @@ pub(in crate::app::model_preview) fn draw_object_view(ui: &egui::Ui, rect: egui:
     }
     let mut inner = state.0.lock().unwrap_or_else(PoisonError::into_inner);
     let key = scene_key(frame, input.source.is_some());
-    inner.poll();
+    inner.poll(&key);
+    if inner.failed_key.as_ref().is_some_and(|failed| failed != &key) {
+        inner.failed_key = None;
+        inner.build_error = None;
+    }
     let stale = inner.built.as_ref().is_none_or(|built| built.key != key);
     if stale && inner.job.is_none() && inner.failed_key.as_ref() != Some(&key) {
         let same_model = inner.built.as_ref().is_some_and(|built| built.draws_model_of(frame));
         if same_model && rebuilds_every_frame(frame) {
-            inner.build_now(key, frame, input.source.as_ref());
+            inner.build_now(key.clone(), frame, input.source.as_ref());
         } else {
-            inner.start(&ctx, key, frame, input.source);
+            inner.start(&ctx, key.clone(), frame, input.source);
         }
     }
     let size = size_px(ui, rect);
-    let drawable = inner.built.as_ref().filter(|built| built.draws_model_of(frame)).map(|built| (built.id, Arc::clone(&built.draws)));
-    let drawable = drawable.filter(|(draws_id, _)| inner.panicked != Some(*draws_id));
+    let drawable = inner.drawable(&key, frame);
     inner.drawing = drawable.is_some();
-    if let Some((draws_id, draws)) = drawable {
-        if let Err(failure) = bake_draws(&draws, frame, size) {
+    if let Some((draws_id, draws, draw_frame)) = drawable {
+        if let Err(failure) = bake_draws(&draws, &draw_frame, size) {
             *inner.report.lock().unwrap_or_else(PoisonError::into_inner) = FrameReport { failure: Some(failure), ..FrameReport::default() };
             inner.panicked = Some(draws_id);
             inner.drawing = false;
             let report = inner.report();
             keep_model_notes(&ctx, frame.geometry_id, &report);
             return report;
+        }
+        if let Some(built) = inner.built.as_mut() {
+            built.frame = Arc::clone(&draw_frame);
         }
         // Until a frame of the model leaves nothing out, its loading card,
         // under the view (POP-IN): the callback shows nothing till then.
@@ -349,8 +389,8 @@ pub(in crate::app::model_preview) fn draw_object_view(ui: &egui::Ui, rect: egui:
             object: ObjectFrame {
                 draws,
                 draws_id,
-                frame: Arc::clone(frame),
-                view: View::of_orbit(&frame.camera, size),
+                view: View::of_orbit(&draw_frame.camera, size),
+                frame: draw_frame,
                 report: Arc::clone(&inner.report),
                 snapshot: input.snapshot,
             },
@@ -480,7 +520,202 @@ mod tests {
     use blam_render::render::render_visibility::VisibleSet;
     use blam_render::render::render_stages::FrameDesc;
     use blam_render::render::render_stages::TargetRef;
+    use blam_sim::models::models::LoadedRenderModel;
 
+    fn preview_frame(game: GameId, preview: LoadedRenderModel) -> ModelGpuFrame {
+        use crate::app::model_preview::{data::model_preview_data, frame::build_frame, state::ModelPreviewState};
+        let data = model_preview_data("test.model".to_owned(), "test".to_owned(), LoadedRenderModel { game: Some(game), ..preview }, Vec::new());
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
+        build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[])
+    }
+
+    fn finish_build(inner: &mut ObjectViewInner, key: ObjectSceneKey, result: BuildResult) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(tx.send(result).is_ok());
+        inner.job = Some(BuildJob { key, rx });
+    }
+
+    #[test]
+    fn superseded_object_builds_keep_the_previous_coherent_frame() {
+        let mut first = preview_frame(GameId::HaloReach, LoadedRenderModel::default());
+        first.game_shaders = true;
+        first.render_mode = blam_render::render::render::RenderMode::Textured;
+        first.textures = Some(Arc::new(Vec::new()));
+        first.bloom = false;
+        first.highlight = vec![0];
+        let first = Arc::new(first);
+        let mut middle = (*first).clone();
+        middle.bloom = true;
+        middle.highlight = vec![1];
+        let middle = Arc::new(middle);
+        let mut latest = (*middle).clone();
+        latest.highlight.clear();
+        latest.visible_batches = vec![2];
+        latest.time = 1.0;
+        latest.camera.yaw += 0.5;
+        latest.bones = Some(Arc::new(vec![[1.0; 4]; 3]));
+        let latest = Arc::new(latest);
+
+        let built = |id, frame: &Arc<ModelGpuFrame>| Built {
+            id,
+            key: scene_key(frame, true),
+            frame: Arc::clone(frame),
+            draws: Arc::from(Vec::new()),
+            notes: Vec::new(),
+        };
+        let latest_key = scene_key(&latest, true);
+        let middle_key = scene_key(&middle, true);
+        let mut inner = ObjectViewInner { built: Some(built(1, &first)), ..Default::default() };
+        for stale in [Ok(built(2, &middle)), Err("superseded build failed".to_owned())] {
+            finish_build(&mut inner, middle_key.clone(), stale);
+            inner.poll(&latest_key);
+            assert!(inner.job.is_none());
+            assert!(inner.build_error.is_none());
+            let (id, _, frame) = inner.drawable(&latest_key, &latest).expect("old picture");
+            assert_eq!(id, 1);
+            assert!(scene_key(&frame, true) == scene_key(&first, true), "old scene keeps its own feature, visibility and highlight inputs");
+            assert_eq!((frame.camera, frame.time), (latest.camera, latest.time), "the camera and time move on");
+            assert_eq!(frame.bones, latest.bones, "and so does the pose");
+        }
+
+        // A build that fails leaves the old scene, still followed by the camera.
+        finish_build(&mut inner, latest_key.clone(), Err("build failed".to_owned()));
+        inner.poll(&latest_key);
+        assert_eq!(inner.build_error.as_deref(), Some("build failed"));
+        let (id, _, frame) = inner.drawable(&latest_key, &latest).expect("old picture");
+        assert_eq!((id, frame.camera), (1, latest.camera));
+
+        let mut new_model = (*latest).clone();
+        new_model.mesh_id += 1;
+        assert!(inner.drawable(&scene_key(&new_model, true), &Arc::new(new_model)).is_none());
+        finish_build(&mut inner, latest_key.clone(), Ok(built(3, &latest)));
+        inner.poll(&latest_key);
+        let (id, _, frame) = inner.drawable(&latest_key, &latest).expect("new picture");
+        assert_eq!(id, 3);
+        assert!(Arc::ptr_eq(&frame, &latest));
+
+        let mut moved = (*latest).clone();
+        moved.time += 1.0;
+        let moved = Arc::new(moved);
+        let (id, _, frame) = inner.drawable(&scene_key(&moved, true), &moved).expect("live frame for the same scene");
+        assert_eq!(id, 3);
+        assert!(Arc::ptr_eq(&frame, &moved));
+    }
+
+    /// While the key moves faster than a build (a function sweep over a
+    /// model's numeric passes) every build comes late: every second one is
+    /// shown, with the features it was built for.
+    #[test]
+    fn a_key_that_keeps_moving_still_shows_new_draws() {
+        for game in [GameId::HaloCe, GameId::Halo2, GameId::Halo3, GameId::Halo3Odst, GameId::HaloReach, GameId::Halo4, GameId::Halo2Amp] {
+            let start = preview_frame(game, LoadedRenderModel::default());
+            let step = |highlight: usize| {
+                let mut frame = start.clone();
+                frame.highlight = vec![highlight];
+                Arc::new(frame)
+            };
+            let mut inner = ObjectViewInner::default();
+            let mut shown = Vec::new();
+            for id in 1..=4 {
+                let (frame, wanted) = (step(id), step(id + 1));
+                let key = scene_key(&frame, true);
+                finish_build(&mut inner, key.clone(), Ok(Built {
+                    id: id as u64, key, frame, draws: Arc::from(Vec::new()), notes: Vec::new(),
+                }));
+                let wanted_key = scene_key(&wanted, true);
+                inner.poll(&wanted_key);
+                shown.push(inner.drawable(&wanted_key, &wanted).map(|(id, _, frame)| (id, frame.highlight.clone())));
+            }
+            let second = Some((2, vec![2]));
+            assert_eq!(shown, [None, second.clone(), second, Some((4, vec![4]))], "{game:?}");
+
+            // One for another model never is.
+            let mut other = start.clone();
+            other.mesh_id += 1;
+            let other = Arc::new(other);
+            for id in [5, 6] {
+                let frame = step(9);
+                let key = scene_key(&frame, true);
+                finish_build(&mut inner, key.clone(), Ok(Built { id, key, frame, draws: Arc::from(Vec::new()), notes: Vec::new() }));
+                inner.poll(&scene_key(&other, true));
+                assert_eq!(inner.built.as_ref().map(|built| built.id), Some(4), "{game:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ce_flag_build_can_land_after_its_clock_moves() {
+        let frame = Arc::new(preview_frame(GameId::HaloCe, LoadedRenderModel::default()));
+        let mut key = scene_key(&frame, true);
+        key.every_frame = Some(0.0f32.to_bits());
+        let mut later = key.clone();
+        later.every_frame = Some(1.0f32.to_bits());
+        let mut inner = ObjectViewInner::default();
+        finish_build(&mut inner, key.clone(), Ok(Built {
+            id: 1, key: key.clone(), frame, draws: Arc::from(Vec::new()), notes: Vec::new(),
+        }));
+        inner.poll(&later);
+        assert_eq!(inner.built.expect("the first flag scene can be stepped synchronously now").key, key);
+    }
+
+    #[test]
+    fn an_empty_base_mesh_keeps_slots_or_an_intentionally_hidden_model() {
+        use blam_render::rasterizer::dx9::compile_vertex_shaders::vertex_stage::Dx9VertexStage;
+        use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+        use blam_render::render_methods::render_method_submit_dx9::{Dx9Depth, Dx9DrawPass};
+        use blam_sim::models::models::{RenderModelBatch, RenderModelVertex};
+        use blam_sim::render::pass_animation_halo1::CeNumeric;
+        use blam_sim::render::render_layers_dx9::Dx9Layer;
+        let triangle = || LoadedRenderModel {
+            vertices: vec![
+                RenderModelVertex::default(),
+                RenderModelVertex { position: [1.0, 0.0, 0.0], ..Default::default() },
+                RenderModelVertex { position: [0.0, 1.0, 0.0], ..Default::default() },
+            ],
+            indices: vec![0, 1, 2],
+            batches: vec![RenderModelBatch { index_count: 3, ..Default::default() }],
+            ..Default::default()
+        };
+        let requested = |game| {
+            let mut frame = preview_frame(game, triangle());
+            frame.game_shaders = true;
+            frame.bloom = false;
+            frame.render_mode = blam_render::render::render::RenderMode::Textured;
+            frame.textures = Some(Arc::new(vec![Default::default()]));
+            frame.visible_batches = vec![0];
+            frame
+        };
+        let host = crate::app::model_preview::load::render_host::render_host();
+        let h2 = requested(GameId::Halo2);
+        let (draws, notes) = build_object_draws(&host, None, &h2, &[]).unwrap();
+        assert_eq!(draws[0].name(), "Halo 2");
+        assert!(draws[0].scene().meshes[0].desc.parts.is_empty());
+        assert!(draws[0].frame_desc(&h2, [64, 64]).stages.iter().any(|stage| stage.name == "h2 slots"));
+        assert!(!notes.iter().any(|note| note.contains("drawn plainly")));
+
+        let mut ce = requested(GameId::HaloCe);
+        let (draws, notes) = build_object_draws(&host, None, &ce, &[]).unwrap();
+        assert_eq!(draws[0].name(), "plain", "a requested batch with no supported CE material still falls back");
+        assert!(notes.iter().any(|note| note.contains("drawn plainly")));
+
+        // One whose passes are all switched off now (a numeric display's
+        // other digits, a shield under camouflage) draws nothing instead.
+        let mut off = Dx9DrawPass::new(Dx9VertexStage::Default, String::from("void main() {}"), Dx9Depth::default());
+        off.numeric = Some(Arc::new(CeNumeric { map: String::new(), count: 10, limit: 0, digit: 3, place: 0, timer: false }));
+        let mut material = ResolvedMaterial::default();
+        material.dx9_layers[Dx9Layer::Transparent as usize].push(off);
+        ce.textures = Some(Arc::new(vec![material]));
+        let (draws, notes) = build_object_draws(&host, None, &ce, &[]).unwrap();
+        assert_eq!(draws[0].name(), "Halo CE");
+        assert!(draws[0].scene().meshes[0].desc.parts.is_empty());
+        assert!(!notes.iter().any(|note| note.contains("drawn plainly") || note.contains("left out")), "{notes:?}");
+
+        ce.visible_batches.clear();
+        let (draws, _) = build_object_draws(&host, None, &ce, &[]).unwrap();
+        assert_eq!(draws[0].name(), "Halo CE");
+        assert!(draws[0].scene().meshes[0].desc.parts.is_empty());
+        assert!(draws[0].frame_desc(&ce, [64, 64]).stages.iter().any(|stage| stage.name == "sprites"));
+    }
 
     /// The viewport's note: a validation error first; a failed build only
     /// while nothing draws; failed pipelines and errors; nothing for a clean

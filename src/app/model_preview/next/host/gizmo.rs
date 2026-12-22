@@ -58,6 +58,7 @@ use super::state::with_tab_state;
 use super::toolbar::{self, ToolMode};
 use {blam_sim::camera::flying_camera::FlyingCamera, blam_sim::render::render_view::View};
 use crate::app::model_preview::next::editor::edit::{self, EditAction, ResetZDirection, ResetZParams, ToolRequest};
+use crate::app::model_preview::next::editor::sync::LivePatch;
 use blam_render::render::render_picking_placements::PlacementIndex;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, Selection, project_to_screen};
 use blam_sim::scenario::scenario_subjects::SubjectBlockId;
@@ -673,7 +674,7 @@ fn slope_degrees(normal: V3) -> f32 {
 }
 
 /// What a drag's update needs beyond the drag.
-pub struct DragInputs<'a> {
+pub struct DragInputs<'a, 'snap> {
     pub eye: Eye<'a>,
     pub family: GameFamily,
     pub options: &'a GizmoOptions,
@@ -682,14 +683,14 @@ pub struct DragInputs<'a> {
     /// Alt held: Halo 3's decal snap is off.
     pub alt: bool,
     pub collision: &'a dyn Fn(V3, V3, Faces) -> Option<SurfaceHit>,
-    pub snap: &'a SnapTargets,
+    pub snap: &'snap dyn Fn() -> &'snap SnapTargets,
 }
 
 /// The edits a drag gives with the pointer at `now` (view pixels). `None`:
 /// this pointer gives no answer (a ray parallel to the constraint, a free
 /// move off the collision or onto too steep a slope), so the last edits
 /// stay.
-pub fn drag_edits(drag: &Drag, now: [f32; 2], inputs: &DragInputs<'_>) -> Option<Vec<TransformEdit>> {
+pub fn drag_edits(drag: &Drag, now: [f32; 2], inputs: &DragInputs<'_, '_>) -> Option<Vec<TransformEdit>> {
     let eye = &inputs.eye;
     let axes = drag.axes(inputs.local);
     let (o0, d0) = eye.ray(drag.origin_px);
@@ -785,7 +786,7 @@ fn translate_all(drag: &Drag, delta: V3) -> Vec<SubjectTransform> {
 /// `delta` snapped so the anchor lands on a marker within
 /// [`SNAP_RADIUS_PT`] on screen, when the options ask (`axis`: only along
 /// it). The dragged subjects' own markers are skipped.
-fn snap_delta(drag: &Drag, delta: V3, axis: Option<V3>, inputs: &DragInputs<'_>) -> V3 {
+fn snap_delta(drag: &Drag, delta: V3, axis: Option<V3>, inputs: &DragInputs<'_, '_>) -> V3 {
     let options = inputs.options;
     if !options.snap_to_markers && !options.snap_to_object_markers {
         return delta;
@@ -794,8 +795,9 @@ fn snap_delta(drag: &Drag, delta: V3, axis: Option<V3>, inputs: &DragInputs<'_>)
     let view = inputs.eye.view();
     let Some(at) = project_to_screen(&view, add(anchor.position, delta)) else { return delta };
     let dragged = |s: &SubjectRef| drag.start.iter().any(|(d, _)| d == s);
-    let markers = inputs.snap.markers.iter().filter(|_| options.snap_to_markers);
-    let objects = inputs.snap.object_markers.iter().filter(|_| options.snap_to_object_markers);
+    let snap = (inputs.snap)();
+    let markers = snap.markers.iter().filter(|_| options.snap_to_markers);
+    let objects = snap.object_markers.iter().filter(|_| options.snap_to_object_markers);
     let best = markers
         .chain(objects)
         .filter(|(s, _)| !dragged(s))
@@ -1035,35 +1037,59 @@ pub fn level_transform(loaded: &LoadedLevel, index: &PlacementIndex, markers: &[
     markers.iter().find(|m| m.subject == *subject).map(|m| SubjectTransform { position: m.origin, rotation: None, scale: None })
 }
 
-/// The snap targets: the overlays' marker subjects, and the object model
-/// markers of a Halo 3 / ODST level (its lighting rig's objects: each
-/// drawn marker of each placed object, in the default pose). Other
-/// families give none until their object tables are exposed.
-pub fn snap_targets(loaded: &LoadedLevel, markers: &[AnalyticSubject]) -> SnapTargets {
-    use blam_tags::math::matrix_math::compose;
+/// The overlays' markers and Halo 3 / ODST's placed model markers in their
+/// default pose, using the drawn objects' current transforms and region masks.
+pub(super) fn snap_targets(
+    loaded: &LoadedLevel,
+    scene: &blam_render::render::render_scene::Scene,
+    patch: Option<&LivePatch>,
+    markers: &[AnalyticSubject],
+) -> SnapTargets {
     let mut out = SnapTargets { markers: markers.iter().map(|m| (m.subject, m.origin)).collect(), object_markers: Vec::new() };
     let placements = &loaded.level.scenario.placements;
-    let Some(rig) = loaded.scene.halo3.as_ref().and_then(|part| part.rig.as_ref()) else { return out };
+    let Some(part) = &loaded.scene.halo3 else { return out };
+    let Some(rig) = &part.rig else { return out };
     let objects = &rig.objects;
-    for object in &objects.objects {
-        let Some(placement) = placements.get(object.placement as usize) else { continue };
-        let Some(model) = object.model.and_then(|m| objects.models.get(m as usize)) else { continue };
-        let subject = SubjectRef::of_placement(placement);
-        for marker in &model.markers {
-            let drawn = match marker.region {
-                Some(region) => {
-                    let shown = object.permutations.get(usize::from(region)).copied().flatten();
-                    shown.is_some() && (marker.permutation.is_none() || shown == marker.permutation)
-                }
-                None => true,
-            };
-            if drawn {
-                let world = compose(&object.transform, &marker.frame);
-                out.object_markers.push((subject, [world[9], world[10], world[11]]));
+    for (index, object) in objects.objects.iter().enumerate() {
+        let Some(base) = placements.get(object.placement as usize) else { continue };
+        let placement = if let Some(patch) = patch {
+            let Some(placement) = patch.placements.get(object.placement as usize) else { continue };
+            // Retired objects can still have an old slot. A replacement
+            // definition's marker table isn't in the loaded rig.
+            if patch.deleted.contains(&object.placement) || base.definition != placement.definition {
+                continue;
             }
-        }
+            placement
+        } else {
+            base
+        };
+        let Some(model) = object.model.and_then(|m| objects.models.get(m as usize)) else { continue };
+        let Some(slot) = objects.instance(index) else { continue };
+        let Some(drawn) = scene.objects.get((part.placed.first_object + slot) as usize) else { continue };
+        let subject = SubjectRef::of_placement(placement);
+        append_object_snap_markers(&mut out.object_markers, subject, &model.markers, &drawn.transform, &drawn.regions.permutations);
     }
     out
+}
+
+fn append_object_snap_markers(
+    targets: &mut Vec<(SubjectRef, V3)>,
+    subject: SubjectRef,
+    markers: &[blam_sim::objects::object_definitions::ModelMarker],
+    transform: &[f32; 12],
+    permutations: &[Option<u16>],
+) {
+    use blam_tags::math::matrix_math::compose;
+    for marker in markers {
+        let drawn = marker.region.is_none_or(|region| {
+            let shown = permutations.get(usize::from(region)).copied().flatten();
+            shown.is_some() && (marker.permutation.is_none() || shown == marker.permutation)
+        });
+        if drawn {
+            let world = compose(transform, &marker.frame);
+            targets.push((subject, [world[9], world[10], world[11]]));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1109,7 +1135,8 @@ pub struct GizmoCx<'a> {
     /// What a pointer ray hits in the drawn view: the subject, if any, and
     /// the point.
     pub pick: &'a mut dyn FnMut(V3, V3) -> Option<(Option<SubjectRef>, V3)>,
-    pub snap: &'a SnapTargets,
+    /// Built only if a translation actually asks for marker snapping.
+    pub snap: &'a dyn Fn() -> &'a SnapTargets,
     /// The view holds the keyboard (the pointer is over it or a drag of its
     /// own is in flight, and no text field is focused).
     pub keyboard: bool,
@@ -1217,7 +1244,7 @@ fn selection_frame(cx: &GizmoCx<'_>, options: &GizmoOptions) -> Option<HandleFra
     Some(HandleFrame::new(&cx.eye(), origin, axes))
 }
 
-fn inputs<'b>(cx: &'b GizmoCx<'_>, options: &'b GizmoOptions) -> DragInputs<'b> {
+fn inputs<'b, 'snap>(cx: &'b GizmoCx<'snap>, options: &'b GizmoOptions) -> DragInputs<'b, 'snap> {
     DragInputs {
         eye: cx.eye(),
         family: cx.family,
@@ -1758,7 +1785,7 @@ mod tests {
         }
     }
 
-    fn inputs_with<'a>(eye: Eye<'a>, family: GameFamily, options: &'a GizmoOptions, collision: &'a dyn Fn(V3, V3, Faces) -> Option<SurfaceHit>, snap: &'a SnapTargets) -> DragInputs<'a> {
+    fn inputs_with<'a, 'snap>(eye: Eye<'a>, family: GameFamily, options: &'a GizmoOptions, collision: &'a dyn Fn(V3, V3, Faces) -> Option<SurfaceHit>, snap: &'snap dyn Fn() -> &'snap SnapTargets) -> DragInputs<'a, 'snap> {
         DragInputs { eye, family, options, local: false, alt: false, collision, snap }
     }
 
@@ -1815,7 +1842,8 @@ mod tests {
         let start = SubjectTransform { position: [1.0, 2.0, 3.0], rotation: Some(RealEulerAngles3d::default()), scale: Some(1.0) };
         let options = GizmoOptions::default();
         let snap = SnapTargets::default();
-        let inputs = inputs_with(eye(&camera), GameFamily::Halo3, &options, &no_collision, &snap);
+        let targets = || &snap;
+        let inputs = inputs_with(eye(&camera), GameFamily::Halo3, &options, &no_collision, &targets);
         // The press on the gizmo's origin, the release over a point off
         // every axis: the pointer moves along X, Y and Z on screen at once.
         let press = screen(&inputs.eye, start.position);
@@ -1854,11 +1882,11 @@ mod tests {
         let release = screen(&eye(&camera), [1.3, 0.4, 0.2]);
         let drag = drag_of(Handle::Axis(0), press, start);
         let snapped = GizmoOptions { grid_snap: true, grid_step: 0.5, ..GizmoOptions::default() };
-        let x = drag_edits(&drag, release, &inputs_with(eye(&camera), GameFamily::Halo3, &snapped, &no_collision, &snap)).unwrap()[0].after.position[0];
+        let x = drag_edits(&drag, release, &inputs_with(eye(&camera), GameFamily::Halo3, &snapped, &no_collision, &|| &snap)).unwrap()[0].after.position[0];
         assert!(((x / 0.5).round() * 0.5 - x).abs() < 1e-5 && x != 0.0, "a multiple of the step: {x}");
         // Control: without the snap the same drag lands between steps.
         let free = GizmoOptions::default();
-        let x = drag_edits(&drag, release, &inputs_with(eye(&camera), GameFamily::Halo3, &free, &no_collision, &snap)).unwrap()[0].after.position[0];
+        let x = drag_edits(&drag, release, &inputs_with(eye(&camera), GameFamily::Halo3, &free, &no_collision, &|| &snap)).unwrap()[0].after.position[0];
         assert!(((x / 0.5).round() * 0.5 - x).abs() > 1e-3, "{x}");
     }
 
@@ -1880,7 +1908,8 @@ mod tests {
         let start = SubjectTransform { position: [0.0, 0.0, 0.0], rotation: Some(RealEulerAngles3d::default()), scale: None };
         let options = GizmoOptions::for_game(Some(GameId::HaloCe));
         let snap = SnapTargets::default();
-        let inputs = inputs_with(eye(&camera), GameFamily::Halo1, &options, &ground, &snap);
+        let targets = || &snap;
+        let inputs = inputs_with(eye(&camera), GameFamily::Halo1, &options, &ground, &targets);
         let press = screen(&inputs.eye, [0.0; 3]);
         let (o, d) = inputs.eye.ray(press);
         let mut drag = drag_of(Handle::Center, press, start);
@@ -1903,12 +1932,39 @@ mod tests {
         let release = screen(&eye(&camera), [0.0, 1.45, 0.0]);
         let drag = drag_of(Handle::Axis(1), press, start);
         let on = GizmoOptions { snap_to_markers: true, ..GizmoOptions::default() };
-        let y = drag_edits(&drag, release, &inputs_with(eye(&camera), GameFamily::Halo3, &on, &no_collision, &snap)).unwrap()[0].after.position[1];
+        let y = drag_edits(&drag, release, &inputs_with(eye(&camera), GameFamily::Halo3, &on, &no_collision, &|| &snap)).unwrap()[0].after.position[1];
         assert!((y - 1.5).abs() < 1e-4, "snapped onto the marker: {y}");
-        // Control: with the option off it stays where the pointer put it.
+        // With snapping off, the pointer's unsnapped position wins without reading targets.
         let off = GizmoOptions::default();
-        let y = drag_edits(&drag, release, &inputs_with(eye(&camera), GameFamily::Halo3, &off, &no_collision, &snap)).unwrap()[0].after.position[1];
+        let unused = || panic!("an unsnapped drag must not request snap targets");
+        let y = drag_edits(&drag, release, &inputs_with(eye(&camera), GameFamily::Halo3, &off, &no_collision, &unused)).unwrap()[0].after.position[1];
         assert!((y - 1.45).abs() < 1e-3, "{y}");
+    }
+
+    #[test]
+    fn object_snap_markers_follow_the_drawn_pose_and_variant_mask() {
+        use blam_sim::objects::object_definitions::ModelMarker;
+        use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
+
+        let marker = |region, permutation, x| {
+            let mut frame = IDENTITY_TRANSFORM;
+            frame[9] = x;
+            ModelMarker { group: "snap point".into(), region, permutation, frame }
+        };
+        let markers = [marker(Some(0), Some(0), 1.0), marker(Some(0), Some(1), 2.0), marker(None, None, 3.0)];
+        let mut transform = IDENTITY_TRANSFORM;
+        let mut targets = Vec::new();
+        append_object_snap_markers(&mut targets, subject(0), &markers, &transform, &[Some(0)]);
+        assert_eq!(targets, [(subject(0), [1.0, 0.0, 0.0]), (subject(0), [3.0, 0.0, 0.0])]);
+
+        transform[10] = 5.0;
+        targets.clear();
+        append_object_snap_markers(&mut targets, subject(0), &markers, &transform, &[Some(1)]);
+        assert_eq!(targets, [(subject(0), [2.0, 5.0, 0.0]), (subject(0), [3.0, 5.0, 0.0])]);
+
+        targets.clear();
+        append_object_snap_markers(&mut targets, subject(0), &markers, &transform, &[None]);
+        assert_eq!(targets, [(subject(0), [3.0, 5.0, 0.0])]);
     }
 
     #[test]
@@ -1917,7 +1973,8 @@ mod tests {
         let start = SubjectTransform { position: [0.0; 3], rotation: Some(RealEulerAngles3d::default()), scale: Some(1.0) };
         let options = GizmoOptions::default();
         let snap = SnapTargets::default();
-        let inputs = inputs_with(eye(&camera), GameFamily::Halo3, &options, &no_collision, &snap);
+        let targets = || &snap;
+        let inputs = inputs_with(eye(&camera), GameFamily::Halo3, &options, &no_collision, &targets);
         let r = 2.0;
         let press = screen(&inputs.eye, [r, 0.0, 0.0]);
         let drag = drag_of(Handle::Ring(2), press, start);
@@ -2067,7 +2124,7 @@ mod tests {
                 transform_of: &transform_of,
                 collision: &no_collision,
                 pick: &mut pick,
-                snap: &snap,
+                snap: &|| &snap,
                 keyboard: false,
             };
             let mut out = Vec::new();

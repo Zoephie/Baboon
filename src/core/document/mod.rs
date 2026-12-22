@@ -250,6 +250,12 @@ impl TagDocument {
         self.saved_at = SavedAt::top(self.journal.top_id());
     }
 
+    /// Whether the document holds what its file does. Discarding clears
+    /// `dirty` too, over contents the file never got.
+    pub(crate) fn matches_file(&self) -> bool {
+        !self.dirty.is_set() && self.saved_at == SavedAt::top(self.journal.top_id())
+    }
+
     /// After an undo or redo restored the document: if it is back at the
     /// step it was saved at, it holds nothing unsaved. Undoing back to the
     /// saved state used to leave the tag marked modified.

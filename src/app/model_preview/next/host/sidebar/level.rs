@@ -3,8 +3,7 @@
 //!
 //! - The zone set or BSP shown: a picker, or the full list when Scenario >
 //!   Switch zone set opens it ([`open_picker`]). A new choice loads the level
-//!   again, and the camera goes to the first player start, as Sapien's
-//!   switch teleports it.
+//!   again and keeps the current camera.
 //! - The camera's BSP (Sapien's "Camera BSP - %s" / "- NONE"), a button
 //!   back to the player start, the walk's counts and the load time.
 //! - The colouring, All clusters and Animate (the old card over the view).
@@ -51,12 +50,10 @@ pub fn open_picker(ctx: &egui::Context, tab_key: &str) {
     });
 }
 
-/// Every choice of zone set or BSP the level offers, Sapien's initial first.
-pub fn selection_choices(level: &Level) -> Vec<Option<BspSelection>> {
-    let mut choices = vec![None];
-    choices.extend((0..level.scenario.zone_sets.len()).map(|i| Some(BspSelection::ZoneSet(i as u16))));
-    choices.extend((0..level.scenario.bsps.len()).map(|i| Some(BspSelection::SingleBsp(i as u8))));
-    choices
+/// The loader selects one of these entries on open.
+pub fn selection_choices(level: &Level) -> impl Iterator<Item = BspSelection> {
+    (0..level.scenario.zone_sets.len()).map(|i| BspSelection::ZoneSet(i as u16))
+        .chain((0..level.scenario.bsps.len()).map(|i| BspSelection::SingleBsp(i as u8)))
 }
 
 /// Sapien's camera BSP readout for the cluster the walk started from.
@@ -91,9 +88,10 @@ pub fn designer_zones(tag: &TagFile) -> Vec<String> {
 fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
     let mut picker_open = cx.tab_state::<LevelCardState, _>(|state| state.picker_open);
     let picker_was_open = picker_open;
-    if let Some(loaded) = cx.loaded.clone() {
+    let loaded = if cx.view.switching_zone() { cx.view.loaded.clone() } else { cx.loaded.clone() };
+    if let Some(loaded) = loaded {
         let level = &loaded.level;
-        let current = cx.view.job.as_ref().map_or(loaded.selection, |job| job.selection);
+        let current = cx.view.requested_selection().unwrap_or(level.selection);
         let mut picked = current;
         ui.horizontal(|ui| {
             ui.label("Zone set");
@@ -125,8 +123,19 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
             }
         }
         if picked != current {
-            cx.requests.selection = Some(picked);
-            cx.log(super::LogLevel::Info, format!("loading {}", selection_label(level, picked)));
+            cx.requests.zone_switch = Some(picked);
+        }
+        if cx.view.switching_zone() && ui.button("Cancel switch").clicked() {
+            cx.requests.zone_switch = Some(level.selection);
+        }
+        if picker_open != picker_was_open {
+            cx.tab_state::<LevelCardState, _>(|state| state.picker_open = picker_open);
+        }
+        if cx.view.switching_zone() || cx.requests.zone_switch.is_some() {
+            return;
+        }
+        if let Some(error) = &cx.view.error {
+            ui.colored_label(crate::app::ui_kit::panel_error_text(), format!("The level did not load: {error}"));
         }
         let start = cx.view.visible.as_ref().and_then(|(_, visible)| visible.start);
         ui.horizontal(|ui| {
@@ -136,7 +145,7 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
             }
         });
         if icon_text_button(ui, ButtonIcon::Home, "Player start", true)
-            .on_hover_text("Put the camera at the scenario's first player start, as a zone-set switch does.")
+            .on_hover_text("Put the camera at the scenario's first player start.")
             .clicked()
         {
             cx.view.camera = Some((loaded.id, loaded.start_camera()));
@@ -155,10 +164,6 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
     } else if let Some(error) = &cx.view.error {
         ui.colored_label(crate::app::ui_kit::panel_error_text(), format!("The level did not load: {error}"));
     }
-    if picker_open != picker_was_open {
-        cx.tab_state::<LevelCardState, _>(|state| state.picker_open = picker_open);
-    }
-
     ui.separator();
     ui.horizontal(|ui| {
         ui.label("Colouring");

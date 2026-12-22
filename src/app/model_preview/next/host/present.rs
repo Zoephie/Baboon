@@ -1,12 +1,13 @@
 //! POP-IN's loading card: what a gated view shows until its picture is whole. The gate itself is
 //! blam-render's (`blam_render::render::views::render_view_present`).
 
-use blam_render::render::views::render_view_present::LoadingProgress;
+use blam_render::render::views::render_view_present::{GateReport, LoadingProgress};
 use crate::app::shell::loading::CaptionedRings;
 use crate::app::shell::loading::paint_loading_rings_captioned;
 use eframe::egui;
 
-/// The level view's loading card's title while its frame builds.
+/// The two phases of opening a scenario or switching its zone set.
+pub const LOADING_NOTE: &str = "Loading the level…";
 pub const BUILDING_NOTE: &str = "Building the view…";
 
 /// The loading card over `rect`: the theme's background, the object
@@ -14,8 +15,32 @@ pub const BUILDING_NOTE: &str = "Building the view…";
 /// under them. Painted under the view's picture, which covers it once
 /// shown; nothing of the level is drawn over it until then (POP-IN).
 pub fn draw_loading_card(ui: &egui::Ui, rect: egui::Rect, title: &str, progress: &LoadingProgress) -> CaptionedRings {
+    draw_card(ui, rect, title, &progress.lines())
+}
+
+/// Keep the same selection and timer as the tag loader hands the scene to
+/// the renderer. The first gate report adds the renderer's live counts.
+pub(super) fn draw_level_card(
+    ui: &egui::Ui, rect: egui::Rect, selection: &str, started_at: f64, report: Option<GateReport>,
+) {
+    let title = if report.is_some() { BUILDING_NOTE } else { LOADING_NOTE };
+    let mut lines = vec![selection.to_owned()];
+    if let Some(report) = report {
+        lines.extend(report.progress().lines());
+        if report.textures_pending > 0 {
+            lines.push(format!("Textures pending: {}", report.textures_pending));
+        }
+    }
+    let elapsed = ui.input(|input| input.time - started_at).max(0.0);
+    lines.push(format!("Elapsed: {:.0}s", elapsed.floor()));
+    draw_card(ui, rect, title, &lines);
+    // A short viewport may have no room for the rings to drive repaints.
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+}
+
+fn draw_card(ui: &egui::Ui, rect: egui::Rect, title: &str, lines: &[String]) -> CaptionedRings {
     ui.painter_at(rect).rect_filled(rect, 0.0, crate::app::ui_kit::style::editor_bg());
-    paint_loading_rings_captioned(ui, rect, title, &progress.lines())
+    paint_loading_rings_captioned(ui, rect, title, lines)
 }
 
 #[cfg(test)]
@@ -23,7 +48,29 @@ mod tests {
     use super::*;
     use blam_render::render::views::render_view_present::Count;
 
-    /// The card headless in each built-in theme: the rings draw (the
+    #[test]
+    fn level_card_keeps_the_selection_and_elapsed_time_across_both_phases() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let card = |time, report| {
+            let input = egui::RawInput { screen_rect: Some(rect), time: Some(time), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| draw_level_card(ui, rect, "Zone set 0: opening", 10.0, report));
+            output.textures_delta.clear();
+            output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(card(10.0, None), [LOADING_NOTE, "Zone set 0: opening", "Elapsed: 0s"]);
+        let mut report = GateReport { shaders: Count { done: 12, total: 60 }, textures_pending: 8, ..Default::default() };
+        assert_eq!(card(14.8, Some(report)), [BUILDING_NOTE, "Zone set 0: opening", "Shaders 12 / 60", "Textures pending: 8", "Elapsed: 4s"]);
+        report.textures_pending = 0;
+        report.shaders.done = 54;
+        assert_eq!(card(16.2, Some(report)), [BUILDING_NOTE, "Zone set 0: opening", "Shaders 54 / 60", "Elapsed: 6s"]);
+    }
+
+    /// The object card headless in each built-in theme: the rings draw (the
     /// object preview's artwork, two textured meshes inside the rings'
     /// square), the title and the shader count under them, nothing about
     /// textures, and each reads against the card's background. Control: a
@@ -99,18 +146,17 @@ mod tests {
 /// The level view on screen, through egui and egui-wgpu as the app paints
 /// it (`panel_clock`'s harness): until its gate opens, the view's rect is
 /// the loading card (the card's background along its edges, the rings
-/// drawn, "Building the view…" and a shader count, no textures), none of
+/// drawn, the selection, elapsed time and live progress), none of
 /// the level's picture; once open, the picture. The control is the open
 /// view: the same edge pixels then are the level's, not the card's.
 #[cfg(test)]
 mod card_on_screen {
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use eframe::egui;
     use eframe::egui_wgpu;
 
-    use super::BUILDING_NOTE;
+    use super::{BUILDING_NOTE, LOADING_NOTE};
     use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
     use blam_render::rasterizer::rasterizer::Gpu;
     use blam_render::rasterizer::rasterizer_textures::GpuTexture;
@@ -122,14 +168,11 @@ mod card_on_screen {
     use crate::app::model_preview::next::host::state::install_on;
     use crate::app::model_preview::next::host::state::with_tab_state;
     use crate::app::model_preview::next::host::viewport::view_rect;
-    use blam_render::main::main_game::LevelRequest;
-    use blam_render::main::main_game::load_level;
     use crate::core::game::GameId;
 
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
     const SCREEN: [u32; 2] = [800, 520];
     const SETTLE: Duration = Duration::from_secs(240);
-    const SCENARIO: &str = "levels\\multi\\riverworld\\riverworld";
     const KEY: &str = "loading-card-riverworld";
     /// The edge band of the view checked, in pixels: well clear of the
     /// rings and text centred in it.
@@ -149,7 +192,8 @@ mod card_on_screen {
         fn new(gpu: &'static Gpu) -> Self {
             let ctx = egui::Context::default();
             egui_extras::install_image_loaders(&ctx);
-            let resources = install_on(&ctx, gpu.clone(), FORMAT);
+            let mut resources = install_on(&ctx, gpu.clone(), FORMAT);
+            resources.decode_textures_on_workers(blam_render::cache::texture_cache::app_decoders());
             assert!(resources.failure().is_none(), "the host's pipelines: {:?}", resources.failure());
             let mut renderer = egui_wgpu::Renderer::new(&gpu.device, FORMAT, egui_wgpu::RendererOptions::default());
             renderer.callback_resources.insert(resources);
@@ -177,7 +221,7 @@ mod card_on_screen {
         fn pass(&mut self, tag: &PanelTag<'_>) -> Vec<(String, egui::Rect)> {
             self.time += 1.0 / 60.0;
             let input = egui::RawInput { screen_rect: Some(Self::page()), time: Some(self.time), focused: true, ..Default::default() };
-            let output = self.ctx.run_ui(input, |ui| {
+            let mut output = self.ctx.run_ui(input, |ui| {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(Self::page()), |ui| draw_panel(ui, tag, None, None));
             });
             let texts = output
@@ -189,9 +233,9 @@ mod card_on_screen {
                 })
                 .collect();
             let gpu = self.gpu;
-            for (id, deltas) in &output.textures_delta.set {
+            for (id, deltas) in output.textures_delta.set.drain() {
                 for delta in deltas {
-                    self.renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
+                    self.renderer.update_texture(&gpu.device, &gpu.queue, id, &delta);
                 }
             }
             let jobs = self.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -218,8 +262,8 @@ mod card_on_screen {
             buffers.push(encoder.finish());
             gpu.queue.submit(buffers);
             gpu.wait_idle();
-            for id in &output.textures_delta.free {
-                self.renderer.free_texture(id);
+            for id in output.textures_delta.free.drain() {
+                self.renderer.free_texture(&id);
             }
             texts
         }
@@ -289,16 +333,6 @@ mod card_on_screen {
         }
         let Some(gpu) = blam_render::harness::device::gpu_for("the_level_view_is_the_loading_card_until_its_picture_is_whole") else { return };
         let definitions = crate::core::bundled::locate_definitions_root();
-        let request = LevelRequest { host: crate::app::model_preview::load::render_host::render_host(),
-            tags_root: tags.clone(),
-            kit_root: None,
-            game: GameId::Halo3,
-            definitions_root: definitions.clone(),
-            scenario: SCENARIO.to_owned(),
-            document: None,
-            selection: None,
-        };
-        let loaded = load_level(request).expect("riverworld loads");
         let document = blam_tags::TagFile::read(&file).expect("the scenario reads");
         let tag = PanelTag {
             key: KEY,
@@ -312,24 +346,35 @@ mod card_on_screen {
             definitions_root: Some(definitions.as_path()),
         };
         let mut harness = Harness::new(gpu);
-        {
-            let view = with_tab_state::<LevelView, _>(&harness.ctx, KEY, |view| view.clone());
-            let mut inner = view.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner.started = true;
-            inner.loaded = Some(Arc::clone(&loaded));
+        // Start through the panel so the timer must survive the worker's
+        // handoff to the renderer. Advance egui time without delaying the load.
+        let first = harness.pass(&tag);
+        let view = harness.view();
+        let initial: Vec<_> = first.iter().filter(|(_, at)| view.contains_rect(*at)).map(|(text, _)| text.as_str()).collect();
+        let selection = initial.iter().find(|line| line.starts_with("Zone set 0: ")).expect("the named starting zone");
+        for line in [LOADING_NOTE, "Elapsed: 0s"] {
+            assert!(initial.contains(&line), "initial card missing {line}: {initial:?}");
         }
+        harness.time += 4.25;
         let background = crate::app::ui_kit::style::editor_bg().to_array();
         // Waiting: a fresh host has built nothing, so the first frames wait.
         let started = Instant::now();
-        let (mut waited, mut counted, mut checked) = (0, false, 0);
+        let (mut waited, mut counted, mut textures, mut checked) = (0, false, false, 0);
         loop {
             let texts = harness.pass(&tag);
             // The card this pass painted (under the picture, if the gate
             // opened in this pass's frame) says its title and count.
             let view = harness.view();
             let said: Vec<&str> = texts.iter().filter(|(_, at)| view.contains_rect(*at)).map(|(text, _)| text.as_str()).collect();
+            assert!(started.elapsed() < SETTLE, "the gate never opened");
+            assert!(said.contains(selection), "missing zone selection: {said:?}");
+            assert!(said.iter().any(|line| line.starts_with("Elapsed: ") && *line != "Elapsed: 0s"), "timer reset: {said:?}");
+            if said.contains(&LOADING_NOTE) {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             if said.contains(&BUILDING_NOTE) {
-                assert!(said.iter().all(|text| !text.to_lowercase().contains("texture")), "no textures count (said {said:?})");
+                textures |= said.iter().any(|text| text.starts_with("Textures pending: "));
                 counted |= said.iter().any(|text| text.starts_with("Shaders ") && text.contains(" / "));
             }
             if harness.shown() {
@@ -343,11 +388,11 @@ mod card_on_screen {
             // Whatever the waiting frame drew of the level stays off screen.
             let level = drawn.iter().filter(|pixel| !near(**pixel, background)).count();
             checked = checked.max(level);
-            assert!(started.elapsed() < SETTLE, "the gate never opened");
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(waited > 0, "the gate opened on the first frame: a fresh host built nothing, so it cannot have");
         assert!(counted, "a waiting frame said its shader count");
+        assert!(textures, "a waiting frame said how many textures were pending");
         println!("waited {waited} frames; the waiting frames' level pixels in the band, at most {checked}");
         // Shown: the band is the level's picture. The control: the same
         // test that found the card finds the level.

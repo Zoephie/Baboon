@@ -620,8 +620,8 @@ pub(in crate::app::model_preview) fn publish_object_sound(
     let speed = root_speed(&clip, state.animation.pose.as_deref(), state.animation.selected);
     let moved = !matches!(clip, ClipMotion::None);
     // Before the root's inputs: both read whether the plan's inputs are new.
-    let ancestor_functions = root_ancestor_inputs(ctx, &key, state);
-    let owners = root_inputs(ctx, &key, panel, state, speed, moved);
+    let nested_functions = nested_inputs(ctx, &key, panel.data, state);
+    let owners = root_inputs(ctx, &key, panel.data, state, speed, moved);
     scene::publish(
         ctx,
         SceneTick {
@@ -638,9 +638,9 @@ pub(in crate::app::model_preview) fn publish_object_sound(
             // Nor rain: dry unless the card's Raining override says so.
             raining: None,
             owners,
-            // The variant children that answer their own children's names,
-            // by locator (`root_ancestor_inputs`).
-            ancestor_functions,
+            // The variant children's and held weapons', by locator
+            // (`nested_inputs`).
+            nested_functions,
             removed: Vec::new(),
             // The opened object is refreshed every step: nothing hides it
             // from the simulation.
@@ -661,9 +661,9 @@ pub(in crate::app::model_preview) fn publish_object_sound(
 /// panel's function inputs (an untouched input reads its idle value,
 /// `vehicle-inputs.md`). Halo CE's are the object's `A out` … `D out` as
 /// the CE panel's inputs and shots evaluate them (`object_states`, the
-/// opened object's), the magnitude whatever the active bit
-/// (`scene::ce_function_values`). The root stands at the origin. Empty when
-/// nothing changed since the last one sent.
+/// opened object's: `scene::ce_function_values_active`). In every title an
+/// inactive one goes as NaN whatever its magnitude. The root stands at the
+/// origin. Empty when nothing changed since the last one sent.
 ///
 /// The variant children hang from the root's posed markers
 /// (`scene::child_poses`, contract 6): each pose of the root sent moves
@@ -677,7 +677,7 @@ pub(in crate::app::model_preview) fn publish_object_sound(
 fn root_inputs(
     ctx: &egui::Context,
     key: &crate::app::audio::scene::PlaybackKey,
-    panel: &PreviewPanel<'_>,
+    data: &crate::app::model_preview::data::ModelPreviewData,
     state: &mut ModelPreviewState,
     speed: Option<f32>,
     moved: bool,
@@ -685,7 +685,6 @@ fn root_inputs(
     use blam_sim::sound::sound_world::{OwnerPose, OwnerRef};
     let Some((inputs, revision)) = crate::app::audio::scene::owner_inputs_of(ctx, key) else { return Vec::new() };
     let Some(root) = inputs.iter().find(|inputs| inputs.level_object.is_none()) else { return Vec::new() };
-    let data = panel.data;
     let fresh = state.scene_sound.inputs_revision != Some(revision);
     let markers = if root.markers { root_posed_markers(data, state) } else { Vec::new() };
     // Node zero where the pose puts it, for an owner that places sound at
@@ -695,29 +694,9 @@ fn root_inputs(
     // titles only).
     let node_zero = if root.markers { root_node_zero(data, state) } else { None };
     let time = ctx.input(|input| input.time % 3600.0) as f32;
-    let functions: Vec<(String, f32)> = if root.functions.is_empty() {
-        Vec::new()
-    } else if data.object.ce.functions.is_some() {
-        // Halo CE: the opened object's outputs (the first state).
-        let states = blam_sim::objects::objects_halo1::object_states(&data.object, data.geometry_id, &state.ce.function_inputs, &state.ce.shots, time);
-        states.first().map_or_else(Vec::new, |own| crate::app::audio::scene::ce_function_values(&root.functions, own.outputs))
-    } else {
-        match &data.object_functions {
-            Some(functions) => {
-                // An inactive function goes as NaN (the sound world's
-                // "inactive"): a looping attachment's gate is the active
-                // bit, not the value (`values_with_activity`).
-                functions
-                    .values_with_activity(&state.function_inputs, data.geometry_id, &root.functions, time, 0)
-                    .into_iter()
-                    .map(|(name, value, active)| (name, if active { value } else { f32::NAN }))
-                    .collect()
-            }
-            None => Vec::new(),
-        }
-    };
+    let functions = root_function_values(data, state, &root.functions, time);
     let sound = &mut state.scene_sound;
-    if !fresh && !moved && markers == sound.sent_markers && functions.len() == sound.sent_functions.len() && functions.iter().zip(&sound.sent_functions).all(|((an, av), (bn, bv))| an == bn && av.to_bits() == bv.to_bits()) && node_zero == sound.sent_node_zero {
+    if !fresh && !moved && markers == sound.sent_markers && crate::app::audio::scene::same_functions(&functions, &sound.sent_functions) && node_zero == sound.sent_node_zero {
         return Vec::new();
     }
     sound.inputs_revision = Some(revision);
@@ -736,47 +715,80 @@ fn root_inputs(
     poses
 }
 
-/// The standalone object's variant children that answer a name their own
-/// children read (`OwnerInputs::ancestors`, owners or not: a silent turret
-/// between the opened vehicle and its light), each name's value at rest at
-/// the preview's time by locator (`SceneTick::ancestor_functions`,
-/// `SoundWorld::set_ancestor_functions`; the game's parent walk stops at
-/// the first ancestor that answers, Halo 2 `object_get_function_value`
-/// `0x86F2F0`, Ares `objects.cpp:4076`). The preview keeps no object of
-/// their own (their drawing is folded into the root's), so each is the
-/// child's definition the plan's job read by the plan's walk
-/// (`scene::rest_functions_of`, `RestObject::values`: its functions at
-/// rest under the variant it is made as, an inactive one as NaN). The
-/// Object Functions card's inputs are the opened object's, not its
-/// children's (as a held weapon's functions run at rest,
-/// `frame::functions::attached_values`), so they do not reach these.
-/// Each is sent again only when its values change, or a new plan landed.
-fn root_ancestor_inputs(
-    ctx: &egui::Context,
-    key: &crate::app::audio::scene::PlaybackKey,
-    state: &mut ModelPreviewState,
-) -> Vec<(blam_sim::sound::sound_scene::OwnerLocator, Vec<(String, f32)>)> {
-    let Some((inputs, revision)) = crate::app::audio::scene::owner_inputs_of(ctx, key) else { return Vec::new() };
-    let Some(root) = inputs.iter().find(|inputs| inputs.level_object.is_none()) else { return Vec::new() };
-    let sound = &mut state.scene_sound;
-    if sound.inputs_revision != Some(revision) {
-        sound.sent_ancestors.clear();
-    }
-    if root.ancestors.is_empty() {
+/// The opened object's `names` at `time` from the panel's inputs, as
+/// [`root_inputs`] says. An inactive one goes as NaN (the sound world's
+/// "inactive"): a looping attachment's gate is the active bit, not the
+/// value (`values_with_activity`).
+fn root_function_values(data: &crate::app::model_preview::data::ModelPreviewData, state: &ModelPreviewState, names: &[String], time: f32) -> Vec<(String, f32)> {
+    if names.is_empty() {
         return Vec::new();
     }
-    let Some(table) = crate::app::audio::scene::rest_functions_of(ctx, key) else { return Vec::new() };
+    if data.object.ce.functions.is_some() {
+        // Halo CE: the opened object's outputs (the first state).
+        let states = blam_sim::objects::objects_halo1::object_states(&data.object, data.geometry_id, &state.ce.function_inputs, &state.ce.shots, time);
+        return states.first().map_or_else(Vec::new, |own| crate::app::audio::scene::ce_function_values_active(names, own.outputs, own.active));
+    }
+    let Some(functions) = &data.object_functions else { return Vec::new() };
+    functions
+        .values_with_activity(&state.function_inputs, data.geometry_id, names, time, 0)
+        .into_iter()
+        .map(|(name, value, active)| {
+            let sample = state.function_inputs.sound_value(data.geometry_id, &name, value, active);
+            (name, sample)
+        })
+        .collect()
+}
+
+/// The function values of the standalone object's variant children and held
+/// weapons (`OwnerInputs::nested`, owners or not: a silent turret between
+/// the opened vehicle and its light answers the light), at the preview's
+/// time by locator (`SceneTick::nested_functions`,
+/// `SoundWorld::set_object_functions`). The preview keeps no object of
+/// their own (their drawing is folded into the root's), so each is the
+/// definition the plan's job read by the plan's walk
+/// (`scene::rest_functions_of`): its functions under the variant it is made
+/// as, a variant child asking its parents for a name it does not answer up
+/// to the opened object, whose value the Object Functions card's inputs
+/// move (Halo 2 `object_get_function_value` `0x86F2F0`, Ares
+/// `objects.cpp:4076`). Halo CE has no variant children, and the weapon in
+/// the hand is the one the drawing evaluates (`object_states`' second).
+/// Each is sent again only when its values change, or a new plan landed.
+fn nested_inputs(
+    ctx: &egui::Context,
+    key: &crate::app::audio::scene::PlaybackKey,
+    data: &crate::app::model_preview::data::ModelPreviewData,
+    state: &mut ModelPreviewState,
+) -> Vec<crate::app::audio::scene::NestedFunctions> {
+    use crate::app::audio::scene;
+    let Some((inputs, revision)) = scene::owner_inputs_of(ctx, key) else { return Vec::new() };
+    let Some(root) = inputs.iter().find(|inputs| inputs.level_object.is_none()) else { return Vec::new() };
+    if state.scene_sound.inputs_revision != Some(revision) {
+        state.scene_sound.sent_nested.clear();
+    }
+    if root.nested.is_empty() {
+        return Vec::new();
+    }
+    let table = scene::rest_functions_of(ctx, key);
     let time = ctx.input(|input| input.time % 3600.0) as f32;
     let mut out = Vec::new();
-    for ancestor in &root.ancestors {
-        let Some(rest) = table.ancestors.get(&ancestor.locator) else { continue };
-        let values = rest.values(&ancestor.functions, time);
-        let unchanged = sound.sent_ancestors.get(&ancestor.locator).is_some_and(|sent| sent.len() == values.len() && sent.iter().zip(&values).all(|((an, av), (bn, bv))| an == bn && av.to_bits() == bv.to_bits()));
-        if unchanged {
+    for child in &root.nested {
+        let values = if child.slots.is_empty() {
+            // The opened object itself, answering its children while it
+            // makes no sound.
+            root_function_values(data, state, &child.functions, time)
+        } else if !data.object.ce.attached.is_empty() {
+            let states = blam_sim::objects::objects_halo1::object_states(&data.object, data.geometry_id, &state.ce.function_inputs, &state.ce.shots, time);
+            states.get(1).map_or_else(Vec::new, |held| scene::ce_function_values_active(&child.functions, held.outputs, held.active))
+        } else if let Some(table) = &table {
+            let of_root = |name: &str| {
+                let values = data.object_functions.as_ref().map(|functions| functions.values_with_activity(&state.function_inputs, data.geometry_id, &[name.to_owned()], time, 0));
+                values.and_then(|values| values.first().map(|(_, value, active)| (*value, *active))).unwrap_or((0.0, false))
+            };
+            table.nested_values(&child.locator, &child.functions, time, &of_root)
+        } else {
             continue;
-        }
-        sound.sent_ancestors.insert(ancestor.locator.clone(), values.clone());
-        out.push((ancestor.locator.clone(), values));
+        };
+        scene::send_nested(&mut state.scene_sound.sent_nested, &child.locator, values, &mut out);
     }
     out
 }
@@ -862,6 +874,118 @@ fn root_posed_markers(data: &crate::app::model_preview::data::ModelPreviewData, 
         out.push((marker.name.clone(), blam_tags::math::matrix_math::frame(axes, position, 1.0)));
     }
     out
+}
+
+#[cfg(test)]
+mod host_input_tests {
+    use super::{nested_inputs, root_inputs};
+    use crate::app::audio::scene::{NestedFunctions, NestedInput, OwnerInputs, PlaybackKey, RestFunctionTable, RestObject, test_publish_inputs};
+    use crate::app::model_preview::data::ModelPreviewData;
+    use crate::app::model_preview::state::ModelPreviewState;
+    use blam_sim::models::models::LoadedObject;
+    use blam_sim::sound::sound_scene::OwnerLocator;
+    use eframe::egui;
+
+    fn key() -> PlaybackKey {
+        PlaybackKey { kit: crate::app::kits::kit::KitId(1), key: "object".into() }
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// Function values as sent, an inactive one `None`.
+    type Values = Vec<Option<f32>>;
+
+    /// What the step at `time` sends: the root's functions, where its pose
+    /// goes, and the nested objects'.
+    fn sent(ctx: &egui::Context, data: &ModelPreviewData, state: &mut ModelPreviewState, time: f64) -> (Option<Values>, Vec<(OwnerLocator, Values)>) {
+        let values = |functions: &[(String, f32)]| functions.iter().map(|(_, value)| Some(*value).filter(|value| !value.is_nan())).collect::<Values>();
+        let mut out = (None, Vec::new());
+        crate::app::run_ui_test(ctx, egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
+            let ctx = ui.ctx().clone();
+            let nested: Vec<NestedFunctions> = nested_inputs(&ctx, &key(), data, state);
+            let owners = root_inputs(&ctx, &key(), data, state, None, false);
+            out = (owners.first().map(|pose| values(&pose.functions)), nested.iter().map(|(locator, functions)| (locator.clone(), values(functions))).collect());
+        });
+        out
+    }
+
+    /// The Object Functions card's inputs reach the opened object's loops
+    /// and, through the parent walk, those of its variant children: what
+    /// the child makes itself stays its own. Each goes when it changes, and
+    /// all of it again for a new plan.
+    #[test]
+    fn a_variant_child_follows_the_opened_objects_inputs() {
+        use blam_sim::objects::object_functions::halo3::halo3_test_functions;
+        // Each is on as its import is.
+        let functions = |group: [u8; 4], rows: &[(&str, &str, f32)]| {
+            let mut functions = halo3_test_functions(group, 0, rows);
+            for function in &mut functions.functions {
+                function.scale_by.clone_from(&function.import);
+            }
+            functions
+        };
+        let rest = |group, rows: &[(&str, &str, f32)]| RestObject { functions: Some(std::sync::Arc::new(functions(group, rows))), inputs: Default::default(), object: 0 };
+        let mut data = ModelPreviewData::of(String::new(), LoadedObject::default());
+        data.object.object_functions = Some(functions(*b"bipd", &[("active_camouflage", "glow", 1.0)]));
+        let root = OwnerLocator::Standalone { path: "objects\\a\\a".to_owned() };
+        let child = OwnerLocator::Child { parent: Box::new(root.clone()), slot: 0 };
+        let table = || RestFunctionTable::test_table((0, rest(*b"bipd", &[])), vec![(child.clone(), rest(*b"scen", &[("", "own", 0.25), ("glow", "lit", 1.0)]))]);
+        let inputs = vec![OwnerInputs {
+            functions: names(&["glow"]),
+            nested: vec![
+                NestedInput { locator: child.clone(), slots: vec![0], functions: names(&["own", "lit", "active_camouflage"]) },
+                NestedInput { locator: root.clone(), slots: Vec::new(), functions: names(&["glow"]) },
+            ],
+            ..OwnerInputs::default()
+        }];
+        let ctx = egui::Context::default();
+        let mut state = ModelPreviewState::default();
+        test_publish_inputs(&ctx, key(), 1, inputs.clone(), Some(table()));
+        let off = (Some(vec![None]), vec![(child.clone(), vec![Some(0.25), None, None]), (root.clone(), vec![None])]);
+        assert_eq!(sent(&ctx, &data, &mut state, 0.0), off);
+        assert_eq!(sent(&ctx, &data, &mut state, 0.1), (None, Vec::new()), "nothing changed");
+        state.function_inputs.insert(data.geometry_id, "active_camouflage", 1.0);
+        let on = (Some(vec![Some(1.0)]), vec![(child.clone(), vec![Some(0.25), Some(1.0), Some(1.0)]), (root, vec![Some(1.0)])]);
+        assert_eq!(sent(&ctx, &data, &mut state, 0.2), on);
+        assert_eq!(sent(&ctx, &data, &mut state, 0.3), (None, Vec::new()), "nothing changed");
+        test_publish_inputs(&ctx, key(), 2, inputs, Some(table()));
+        assert_eq!(sent(&ctx, &data, &mut state, 0.4), on, "a new plan is sent everything");
+    }
+
+    /// Halo CE: the weapon in the hand is asked for its own outputs, as the
+    /// drawing works them out, and moves with the clock and its inputs.
+    #[test]
+    fn a_held_halo_ce_weapon_follows_its_own_outputs() {
+        use blam_sim::objects::object_functions::object_functions_halo1::{CeFunction, CeObjectFunctions, Source, ce_test_function};
+        use blam_sim::tag_files::tag_options_halo1::PeriodicFunction;
+        let of = |function| Some(CeObjectFunctions { functions: vec![function], ..Default::default() });
+        // On with `A in`; on for the later half of each cycle.
+        let driven = CeFunction { scale_function_by: Source::In(0), ..ce_test_function(PeriodicFunction::One) };
+        let blinking = CeFunction { square_threshold: 0.5, ..ce_test_function(PeriodicFunction::Slide) };
+        let mut data = ModelPreviewData::of(String::new(), LoadedObject::default());
+        data.object.ce.functions = of(driven);
+        data.object.ce.attached = vec![blam_sim::units::units_halo1::CeAttachedObject { functions: of(blinking), ..Default::default() }];
+        let root = OwnerLocator::Standalone { path: "characters\\a\\a".to_owned() };
+        let weapon = OwnerLocator::Child { parent: Box::new(root), slot: u16::MAX };
+        let ctx = egui::Context::default();
+        let mut state = ModelPreviewState::default();
+        let inputs = OwnerInputs {
+            functions: names(&["a out"]),
+            nested: vec![NestedInput { locator: weapon.clone(), slots: vec![u16::MAX], functions: names(&["a out"]) }],
+            ..OwnerInputs::default()
+        };
+        test_publish_inputs(&ctx, key(), 1, vec![inputs], None);
+        // The game's slide runs 0.7 cycles a second (`PERIODIC_CYCLES`), and
+        // the weapon's clock 57 ticks (1.9 seconds) ahead: 0.33, 0.68, 0.72
+        // and 0.03 of a cycle.
+        assert_eq!(sent(&ctx, &data, &mut state, 0.0), (Some(vec![None]), vec![(weapon.clone(), vec![None])]));
+        assert_eq!(sent(&ctx, &data, &mut state, 0.5), (None, vec![(weapon.clone(), vec![Some(1.0)])]));
+        state.ce.function_inputs.insert((data.geometry_id, 0), [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(sent(&ctx, &data, &mut state, 0.55), (Some(vec![Some(1.0)]), Vec::new()));
+        assert_eq!(sent(&ctx, &data, &mut state, 1.0), (None, vec![(weapon, vec![None])]));
+    }
 }
 
 #[cfg(test)]

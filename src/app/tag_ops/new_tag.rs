@@ -150,7 +150,7 @@ impl Baboon {
             dialog.error = Some(format!("Could not create {}: {error}", parent.display()));
             return false;
         }
-        if let Err(error) = tag.write_atomic(&output) {
+        if let Err(error) = crate::core::fs_atomic::save_tag(&tag, &output) {
             dialog.error = Some(format!("Could not write {}: {error}", output.display()));
             return false;
         }

@@ -991,9 +991,7 @@ fn convert_one(
     let mut companions = CompanionWrites::default();
     for (companion, (path, bytes)) in draft.companion_tags.iter().zip(&prepared.companions) {
         let written = companions.write(path, || {
-            companion
-                .tag
-                .write_atomic_from_bytes(path, bytes)
+            crate::core::fs_atomic::save_tag_from_bytes(&companion.tag, path, bytes)
                 .map_err(|error| format!("Could not save {}: {error}", path.display()))
         });
         if let Err(error) = written {
@@ -1001,7 +999,7 @@ fn convert_one(
             return Err(error);
         }
     }
-    if let Err(error) = draft.tag.write_atomic_from_bytes(&output, &prepared.main_bytes) {
+    if let Err(error) = crate::core::fs_atomic::save_tag_from_bytes(&draft.tag, &output, &prepared.main_bytes) {
         companions.roll_back();
         return Err(format!("Could not save {}: {error}", output.display()));
     }
@@ -1428,6 +1426,27 @@ mod tests {
         assert_eq!(fs::read(&replaced).unwrap(), b"the kit's own");
         assert!(!created.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The conversion saves a companion through a link to the file it points
+    /// to, so that is the file the old bytes go back to, and the link stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_companion_behind_a_link_is_restored_through_it() {
+        let dir = crate::core::test_kits::guarded_temp_dir("companion-rollback-link");
+        let (shared, link) = (dir.path().join("shared.bitmap"), dir.path().join("link.bitmap"));
+        fs::write(&shared, b"the kit's own").unwrap();
+        std::os::unix::fs::symlink(&shared, &link).unwrap();
+        let mut companions = CompanionWrites::default();
+        companions
+            .write(&link, || {
+                crate::core::fs_atomic::write_atomic(&link, b"converted").map_err(|error| error.to_string())
+            })
+            .unwrap();
+        assert_eq!(fs::read(&shared).unwrap(), b"converted");
+        companions.roll_back();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read(&shared).unwrap(), b"the kit's own");
     }
 
     /// A long scan reports once per whole percent and always reports its end,

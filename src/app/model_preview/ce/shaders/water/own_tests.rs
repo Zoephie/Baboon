@@ -63,6 +63,9 @@ fn b30_water_clamps_its_mask_and_reads_its_ripples() {
     let Some(passes) = b30_water_passes() else { return };
     assert_eq!(passes.len(), 2, "opacity, reflection");
     let (opacity, reflection) = (&passes[0], &passes[1]);
+    assert_eq!(opacity.depth, reflection.depth, "the mask and reflection use the same depth state");
+    assert!(opacity.depth.write, "regular water writes depth starting with the mask");
+    assert!(opacity.blend.is_none(), "the mask replaces destination alpha");
     let slot = |pass: &Dx9DrawPass, slot: u32| pass.textures.iter().find(|t| t.slot == slot).cloned().expect("bound");
     assert_eq!(slot(opacity, 0).address, Some([Dx9Address::Clamp; 3]), "the mask is clamped");
     assert_eq!(slot(reflection, 0).address, Some([Dx9Address::Wrap; 3]), "the ripple map is wrapped");

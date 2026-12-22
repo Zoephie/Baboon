@@ -1,8 +1,8 @@
 //! Baboon's tag instance table (TAG-LOAD step 2): the engine's
 //! [`TagInstances`] (`blam_tags::tag_files::tag_groups::tag_instances`, the
 //! games' instance table), kept by Baboon's budget, with Baboon's open
-//! documents as its highest-priority loader and Baboon's read recording as
-//! its observer ([`super::reads`]).
+//! documents and read recording in its highest-priority loader
+//! ([`super::reads`]).
 //!
 //! A load scope is the engine's explicit [`LoadScope`]; Baboon keeps the one a
 //! thread reads in as that thread's current scope ([`scope`], [`within`]), so
@@ -51,7 +51,6 @@ pub(crate) fn instances() -> &'static TagInstances {
     INSTANCES.get_or_init(|| {
         let instances = TagInstances::new(TagInstancesPolicy { kept_file_bytes: KEPT_FILE_BYTES, kept_bytes: kept_budget() });
         instances.register_instance_loader(OPEN_DOCUMENTS_PRIORITY, Arc::new(super::reads::OpenDocuments));
-        instances.register_observer(Arc::new(super::reads::ReadRecorder));
         instances
     })
 }

@@ -1308,7 +1308,7 @@ mod tests {
             assert_eq!(part.receivers.len(), c.light_receivers, "each receiver is listed for the light stage");
             let mut caches = caches_for(gpu);
             let mut chosen = None;
-            'lights: for light in part.lights.iter().take(12) {
+            'lights: for light in part.lights.iter().filter(|light| light.is_drawn()).take(12) {
                 for yaw in [0.0f32, std::f32::consts::FRAC_PI_2, std::f32::consts::PI, 3.0 * std::f32::consts::FRAC_PI_2] {
                     let camera = FlyingCamera { position: point3d(light.position), yaw, pitch: -0.5, fov_y: 0.0, speed: 1.0 };
                     let mut state = CameraClusterState::default();
@@ -1461,7 +1461,7 @@ mod tests {
             }
             assert!(c.shadow_casters > 0, "{scenario}: no object casts a lightmap shadow");
             assert!(part.shadow_blur.is_some(), "{scenario}: the blur blob did not build");
-            for caster in part.shadows.casters() {
+            for caster in part.shadows.casters().iter() {
                 assert_eq!(scene.scene.instances[caster.mirror as usize].tags, SHADOW_MIRROR);
                 assert!(caster.receivers.iter().all(|&i| scene.scene.instances[i as usize].tags == SHADOW_RECEIVER));
             }
@@ -2207,8 +2207,8 @@ mod shadow_selection_tests {
         let at = |x: f32, y: f32, z: f32, yaw: f32, pitch: f32| FlyingCamera { position: RealPoint3d { x, y, z }, yaw, pitch, ..FlyingCamera::default() }.view([1230, 784]);
         let on = |alphas: &[f32]| -> Vec<usize> { alphas.iter().enumerate().filter(|(_, a)| **a > 0.0).map(|(k, _)| k).collect() };
         for (yaw, pitch) in [(0.0f32, -0.12f32), (0.2, -0.24), (-0.1, -0.05)] {
-            let first = caster_alphas(casters, &at(-462.54, 25.79, 56.02, yaw, pitch));
-            let second = caster_alphas(casters, &at(-462.41, 25.80, 56.04, yaw, pitch));
+            let first = caster_alphas(&casters, &at(-462.54, 25.79, 56.02, yaw, pitch));
+            let second = caster_alphas(&casters, &at(-462.41, 25.80, 56.04, yaw, pitch));
             println!("yaw {yaw} pitch {pitch}: casting {:?} / {:?}", on(&first), on(&second));
         }
         // The control: live casters remain, and one casts from 4 units
@@ -2218,7 +2218,7 @@ mod shadow_selection_tests {
         let live = &casters[0];
         let c = live.light.center;
         let view = at(c[0] - 4.0, c[1], c[2] + 1.0, 0.0, -0.24);
-        let alphas = caster_alphas(casters, &view);
+        let alphas = caster_alphas(&casters, &view);
         assert!(alphas[0] > 0.0, "the control: a live caster in front of the camera casts ({:?})", placement_of(live.object).definition.as_ref().map(|d| &d.path));
     }
 }
