@@ -1,360 +1,554 @@
-//! The Model Setup sidebar: a card per part of the object's setup, each
-//! collapsible with a Reset in its header, and each shown only when the
-//! object has something for it.
+//! The cards of what an object draws with and does: its shaders (Materials),
+//! the effects its events play (Effects) and the functions all of it reads
+//! (Object Functions).
 
-use crate::app::editor::fields::{BoxPart, draw_resettable_box};
-use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::state::ModelPreviewState;
-use blam_sim::models::render_model_markers::ModelRegionSelection;
-use crate::app::model_preview::selection::{
-    ActiveVariant, compute_variant_selection, default_permutation_of, detect_active_variant,
-};
-use crate::app::model_preview::selection::is_model_physics_overlay_region;
-use crate::app::model_preview::selection::reset_model_preview_selection;
-use crate::app::model_preview::frame;
-use super::rows::CardRows;
-use super::setup::draw_scenario_setup;
-use super::variants::{draw_variant_controls, draw_variant_selector};
-use super::weapons::{carry_through_reload, draw_unit_weapon_pickers};
+use std::cell::RefCell;
+use std::sync::{Arc, Weak};
+
+use blam_render::main::preview_load::LoadError;
+use blam_render::render::render_world::{LevelAssets, WorldId};
+use blam_sim::effects::effects::definition::{EffectTrigger, EventEffect};
+use blam_sim::effects::effects::started::{EffectHost, RunId};
+use blam_sim::models::models::LoadedObject;
+use blam_sim::objects::object_attachments::Scales;
+use blam_sim::objects::object_definitions::{ObjectModel, ObjectRole};
+use blam_sim::objects::object_functions::object_functions_halo1::CE_EVENT_SCALES;
+use blam_sim::objects::object_functions::{FunctionName, ShieldEvent, ShieldPlay};
+use blam_sim::objects::object_markers::{Follow, MarkerAt, MarkerRule, MarkerUse};
+use blam_sim::objects::object_placement::{LevelObjects, ObjectIndex};
+use blam_sim::objects::object_states::ObjectStates;
+use blam_sim::tag_files::Tags;
+use blam_tags::game::GameId;
+use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
 use eframe::egui::Ui;
-use std::collections::HashMap;
 
-type RegionSelections = HashMap<String, ModelRegionSelection>;
+use super::cards::{EVERY_GAME, ObjectCard, ObjectCardCx};
+use super::games::draws_textures;
+use super::rows::{CardRows, play_row};
+use super::variants::SelectionMemo;
+use crate::app::editor::CardSlot;
+use crate::app::model_preview::ce::panel::{draw_scales, event_scale_names};
+use crate::app::model_preview::functions::{
+    FunctionRows, draw_function_rows, function_rows, functions_set, input, names_shaders_read, release_functions, set_input,
+};
+use crate::app::model_preview::load::job::{JobKind, LoadJob};
+use crate::app::model_preview::material_editor::{MATERIAL_SLOT_PICKER_HEIGHT, editor_materials_of, read_slots, shaders_of_objects};
+use crate::app::model_preview::next::host::sidebar::{CardDef, CardId, CardReset};
+use crate::app::ui_kit::button_icons::ButtonIcon;
+use crate::core::tag_path;
 
-/// Variant definitions come from a load and overlay merges change `mesh_id`.
-/// Live region selections are edited from several places, so reverse sync
-/// checks the actual picks before reusing a result.
+/// What the object cards keep from one frame to the next. It goes with the
+/// object's page.
 #[derive(Default)]
 pub(in crate::app) struct PermutationMemo {
-    defaults: Option<((u64, Option<usize>), RegionSelections)>,
-    active: Option<ActivePermutation>,
+    pub(super) selection: SelectionMemo,
+    pub(super) decorators: super::decorators::DecoratorMemo,
+    pub(super) weapons: super::weapons::WeaponMemo,
+    found: RefCell<Option<Found>>,
+    /// Effects played again while their switch was on: it is off since this
+    /// second of the world, and comes on once a step has seen that.
+    restarts: Vec<(ObjectIndex, FunctionName, f64)>,
+    materials: MaterialsDrawn,
+    played: Option<(WorldId, Vec<ManualRun>)>,
 }
 
-struct ActivePermutation {
-    key: (u64, Option<usize>),
-    selections: RegionSelections,
-    variant: ActiveVariant,
+struct ManualRun {
+    id: RunId,
+    scaled: Option<ObjectIndex>,
 }
 
-pub(super) fn active_variant(data: &ModelPreviewData, state: &mut ModelPreviewState) -> ActiveVariant {
-    if super::frame_caches_off() {
-        return detect_active_variant(data, state);
-    }
-    let key = (data.mesh_id, state.selected_variant);
-    if let Some(active) = &state.permutation_memo.active
-        && active.key == key
-        && active.selections == state.region_selections
-    {
-        return active.variant;
-    }
-    let variant = detect_active_variant(data, state);
-    state.permutation_memo.active = Some(ActivePermutation {
-        key,
-        selections: state.region_selections.clone(),
-        variant,
-    });
-    variant
+// ------------------------------------------------ materials
+
+/// Room for the Material Editor, which the tag pane draws there once its own
+/// drawing is done. Open, the editor is; closed, it lets go of the shaders it
+/// holds that have no unsaved edits. Only for a game whose materials the
+/// preview draws, and an object that names some.
+pub(super) const MATERIALS: ObjectCard = CardDef {
+    id: CardId("materials"),
+    title: "Materials",
+    icon: ButtonIcon::MaterialsLookup,
+    games: EVERY_GAME,
+    default_open: false,
+    needs_level: false,
+    header: Some(follow_card),
+    body: draw_materials,
+    menu: None,
+    reset: None,
+    shown: Some(has_materials),
+};
+
+/// How far the Materials card is with an open editor.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum MaterialsDrawn {
+    #[default]
+    Not,
+    /// The editor was opened from elsewhere, and the card has been asked for.
+    AskedFor,
+    Drawn,
 }
 
-/// The sidebar's cards: a scenario's BSPs, the permutations (with the
-/// variant picker and `variant_actions` in its header), the weapons, and,
-/// with Game Shaders on, the effects and the object's functions.
-pub(in crate::app::model_preview) fn draw_setup_body(
-    ui: &mut Ui,
-    data: &ModelPreviewData,
-    state: &mut ModelPreviewState,
-    // The game's materials are drawn: the Materials card shows.
-    materials: bool,
-    variant_actions: &mut dyn FnMut(&mut Ui, &mut ModelPreviewState),
-) {
-    let own = crate::app::model_preview::panel::games::game_panel(data.model.game).object_controls;
-    if !data.scenario_bsps.is_empty() {
-        let changed = !state.scenario_bsp_selection.is_empty();
-        if setup_section(ui, "Structure BSPs", changed, |ui, part| {
-            if part == BoxPart::Body {
-                draw_scenario_setup(ui, data, state);
-            }
-        }) {
-            state.scenario_bsp_selection.clear();
-        }
-    }
-    // Keep the driving controls above the long vehicle permutation list.
-    // They also drive scene sound when Game Shaders is off.
-    if let Some(functions) = &data.ce.functions {
-        crate::app::model_preview::ce::panel::draw_vehicle_simulation(ui, functions, data.geometry_id, &mut state.ce.function_inputs);
-    }
-    if let (Some(engine), Some(functions)) = (data.halo2_jeep, &data.object_functions) {
-        super::vehicle::draw_halo2_jeep(ui, engine, functions, data.geometry_id, &mut state.function_inputs);
-    }
-    if let Some(engine) = &data.gen3_jeep {
-        super::vehicle::draw_gen3_jeep(ui, engine, data, state);
-    }
-    if data.model.decorators.is_some() {
-        super::decorators::draw_decorator_cards(ui, data, state);
-    } else if has_permutations(data) {
-        let changed = permutations_changed(data, state);
-        if setup_section(ui, "Permutations", changed, |ui, part| {
-            if part == BoxPart::Body {
-                let mut rows = CardRows::default();
-                draw_variant_selector(ui, data, state, &mut rows, variant_actions);
-                draw_variant_controls(ui, data, state, &mut rows);
-            }
-        }) {
-            reset_model_preview_selection(state, data, state.selected_variant);
-        }
-    }
-    draw_materials_card(ui, data, state, materials);
-    let shared_weapons = data
-        .weapons
-        .as_ref()
-        .is_some_and(|weapons| weapons.can_hold());
-    if shared_weapons || (own.weapons.has)(data) {
-        let changed = weapons_changed(state) || (own.weapons.changed)(data, state);
-        if setup_section(ui, "Weapons", changed, |ui, part| {
-            if part == BoxPart::Body {
-                draw_unit_weapon_pickers(ui, data, state);
-                if (own.weapons.has)(data) {
-                    (own.weapons.draw)(ui, data, state);
-                }
-            }
-        }) {
-            reset_weapons(data, state);
-            (own.weapons.reset)(data, state);
-        }
-    }
-    if !state.game_shaders {
+fn has_materials(cx: &ObjectCardCx<'_, '_>) -> bool {
+    draws_textures(cx.game) && cx.tab.shown().is_some_and(|shown| !editor_materials_of(shown).is_empty())
+}
+
+/// The editor follows the card: closed with it, and kept as it was to show
+/// again; an editor that something else opened opens the card. A still page,
+/// while the model loads again, keeps both.
+fn follow_card(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    if !ui.is_enabled() {
         return;
     }
-    let mut shader_inputs = frame::shader_input_names(data, 0);
-    // An engine export can be read only by sound. Enable its upstream
-    // controls without changing the cached set used by the renderer.
-    if (data.halo2_jeep.is_some() || data.gen3_jeep.is_some()) && !state.scene_sound.sent_functions.is_empty() {
-        let mut readers = shader_inputs.to_vec();
-        for (name, _) in &state.scene_sound.sent_functions {
-            if !readers.contains(name) {
-                readers.push(name.clone());
-            }
-        }
-        shader_inputs = readers.into();
+    let state = &mut cx.tab.object;
+    let open = state.sidebar.flyout == Some(MATERIALS.id) || state.sidebar.is_open(&MATERIALS);
+    if open {
+        return;
     }
-    let (events, sliders) = data
-        .object_functions
-        .as_ref()
-        .map(|functions| crate::app::model_preview::functions::function_names(functions, &shader_inputs))
-        .unwrap_or_default();
-    let key = data.geometry_id;
-    crate::app::model_preview::functions::settle_event_effects(&events, key, &mut state.function_inputs);
-    if !events.is_empty() || (own.effects.has)(data) {
-        let changed = held_inputs(state, key, &events)
-            || state.shield_plays.contains_key(&key)
-            || (own.effects.changed)(data, state);
-        let mut pressed = Vec::new();
-        if setup_section(ui, "Effects", changed, |ui, part| {
-            if part == BoxPart::Body {
-                let mut rows = CardRows::default();
-                pressed = crate::app::model_preview::functions::draw_event_effects(
-                    ui,
-                    &mut rows,
-                    &events,
-                    key,
-                    &mut state.function_inputs,
-                );
-                if (own.effects.has)(data) {
-                    (own.effects.draw)(ui, data, state);
-                }
-            }
-        }) {
-            release_inputs(state, key, &events);
-            state.shield_plays.remove(&key);
-            (own.effects.reset)(data, state);
+    match (state.material_editor.is_some(), state.permutation_memo.materials) {
+        (false, _) => state.permutation_memo.materials = MaterialsDrawn::Not,
+        (true, MaterialsDrawn::Not) => {
+            state.permutation_memo.materials = MaterialsDrawn::AskedFor;
+            state.sidebar.reveal = Some(MATERIALS.id);
+            ui.ctx().request_repaint();
         }
-        // A play of a shield effect runs the shield from now
-        // (`functions::shield`).
-        if let Some(rules) = data.shield.as_ref() {
-            let now = frame::preview_clock(ui);
-            for name in pressed {
-                if let Some(play) = rules.play_of(name, now) {
-                    state.shield_plays.insert(key, play);
-                }
+        (true, MaterialsDrawn::AskedFor) => {}
+        (true, MaterialsDrawn::Drawn) => {
+            let mut closed = state.material_editor.take();
+            if let Some(closed) = &mut closed {
+                closed.hovered = None;
+                closed.confirm_reset = None;
             }
+            state.material_editor_closed = closed;
+            state.material_slot = None;
+            state.permutation_memo.materials = MaterialsDrawn::Not;
         }
-        // While the shield runs, the view keeps drawing.
-        if let (Some(rules), Some(play)) = (data.shield.as_ref(), state.shield_plays.get(&key))
-            && frame::preview_clock(ui) < play.at + rules.settles_after()
+    }
+}
+
+fn draw_materials(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    let waiting = cx.tags.zip(cx.tab.shown()).is_some_and(|(tags, shown)| !read_slots(ui.ctx(), shown, tags));
+    let state = &mut cx.tab.object;
+    if ui.is_enabled() {
+        if state.material_editor.is_none() {
+            state.material_editor = Some(state.material_editor_closed.take().unwrap_or_default());
+        }
+        state.permutation_memo.materials = MaterialsDrawn::Drawn;
+    }
+    if waiting {
+        ui.weak("Reading material slots…");
+        return;
+    }
+    // As tall as the editor drew last pass; its dropdown's height before it
+    // has drawn.
+    let height = state.material_content_height.unwrap_or(MATERIAL_SLOT_PICKER_HEIGHT);
+    state.material_slot = Some(CardSlot::reserve(ui, height));
+}
+
+// ------------------------------------------------ what the objects do
+
+/// What the Effects and Object Functions cards show of a load.
+#[derive(Clone)]
+struct Doing {
+    effects: Arc<[EffectRow]>,
+    triggers: Arc<[TriggerRow]>,
+    equipment: Arc<[(ObjectIndex, String)]>,
+    functions: Arc<[FunctionRows]>,
+}
+
+struct TriggerRow {
+    object: ObjectIndex,
+    trigger: usize,
+    label: String,
+}
+
+/// An effect that something an object does plays.
+struct EffectRow {
+    object: ObjectIndex,
+    label: String,
+    effect: EventEffect,
+    start: EffectStart,
+}
+
+/// How a Play button starts an effect.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EffectStart {
+    /// It is one of the shield's: the shield plays, which makes it.
+    Shield(ShieldEvent),
+    /// By its switch, a function that is on until Reset: what loops goes on
+    /// till then.
+    Switch,
+    /// Each press makes another, at the scales the card gives. Halo CE's.
+    ByHand,
+}
+
+/// [`Doing`] of the world on show.
+struct Found {
+    object: Weak<LoadedObject>,
+    assets: Weak<LevelAssets>,
+    doing: Doing,
+    reader: Option<LoadJob<Doing>>,
+}
+
+/// What the objects on show do, found once for their load. Which functions
+/// their shaders read is found by a job: until it is back all may be read.
+/// `None` with Game Shaders off, when nothing is drawn that a function or an
+/// effect changes.
+fn doing(cx: &ObjectCardCx<'_, '_>) -> Option<Doing> {
+    let state = &cx.tab.object;
+    if !state.loaded_with.as_ref().map_or(state.game_shaders, |loaded| loaded.options.game_shaders) {
+        return None;
+    }
+    let shown = cx.tab.shown()?;
+    let object = shown.object.as_ref()?;
+    let assets = &shown.world.assets;
+    let mut memo = state.permutation_memo.found.borrow_mut();
+    let of_object = |found: &Found| found.object.as_ptr() == Arc::as_ptr(object);
+    let mut found = match memo.take() {
+        Some(found) if of_object(&found) && found.assets.as_ptr() == Arc::as_ptr(assets) => found,
+        last => {
+            let doing = last.filter(of_object).map(|last| last.doing).unwrap_or_else(|| Doing {
+                effects: Arc::default(),
+                triggers: trigger_rows(&object.objects).into(),
+                equipment: equipment_rows(&object.objects).into(),
+                functions: function_rows(object, None, None).into(),
+            });
+            let reader = cx.tags.map(|kit| {
+                let (kit, shaders) = (kit.clone(), shaders_of_objects(&shown.world));
+                let loaded = Arc::clone(object);
+                let triggers = Arc::clone(&doing.triggers);
+                let equipment = Arc::clone(&doing.equipment);
+                LoadJob::start(&cx.ctx, JobKind::Small, true, move |job| {
+                    let tags = kit.tags();
+                    let read = names_shaders_read(&shaders, &tags, &job.cancel);
+                    if job.cancel.is_set() {
+                        return Err(LoadError::Cancelled);
+                    }
+                    Ok(Doing {
+                        effects: effect_rows(&loaded.objects, &tags).into(),
+                        triggers,
+                        equipment,
+                        functions: function_rows(&loaded, Some(&read), Some(&tags)).into(),
+                    })
+                })
+            });
+            Found { object: Arc::downgrade(object), assets: Arc::downgrade(assets), doing, reader }
+        }
+    };
+    if let Some(answer) = found.reader.as_mut().and_then(LoadJob::poll) {
+        found.reader = None;
+        if let Ok(doing) = answer {
+            found.doing = doing;
+        }
+    }
+    let doing = found.doing.clone();
+    *memo = Some(found);
+    Some(doing)
+}
+
+fn equipment_rows(objects: &LevelObjects) -> Vec<(ObjectIndex, String)> {
+    objects.iter().filter_map(|(object, _)| {
+        let definition = objects.definition_of(object)?;
+        let ObjectRole::Equipment(_) = &definition.role else { return None };
+        Some((object, format!("Use {}", tag_path::name(&definition.tag.path))))
+    }).collect()
+}
+
+fn trigger_rows(objects: &LevelObjects) -> Vec<TriggerRow> {
+    if objects.game != GameId::HaloCe {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    for (object, _) in objects.iter() {
+        let Some(definition) = objects.definition_of(object) else { continue };
+        let ObjectRole::Weapon(weapon) = &definition.role else { continue };
+        for (trigger, name) in (0..weapon.triggers.len()).zip(["primary trigger", "secondary trigger"]) {
+            let label = if object == ObjectIndex(0) {
+                format!("Fire {name}")
+            } else {
+                format!("Fire {}: {name}", tag_path::name(&definition.tag.path))
+            };
+            rows.push(TriggerRow { object, trigger, label });
+        }
+    }
+    rows
+}
+
+/// The effects of every object of a load, those of the opened one by their
+/// own names.
+fn effect_rows(objects: &LevelObjects, tags: &Tags) -> Vec<EffectRow> {
+    let mut rows = Vec::new();
+    for (object, _) in objects.iter() {
+        let Some(definition) = objects.definition_of(object) else { continue };
+        for effect in definition.effects.events(tags).iter() {
+            let label = if object == ObjectIndex(0) {
+                effect.name.clone()
+            } else {
+                format!("{}: {}", tag_path::name(&definition.tag.path), effect.name)
+            };
+            let shield = match effect.trigger {
+                EffectTrigger::Shield(event) => {
+                    let own = definition.shield.as_ref().and_then(|shield| shield.effect(event));
+                    own.is_some_and(|own| own.path.eq_ignore_ascii_case(&effect.effect.path)).then_some(event)
+                }
+                EffectTrigger::Attachment
+                | EffectTrigger::Fire { .. }
+                | EffectTrigger::Melee
+                | EffectTrigger::Equipment
+                | EffectTrigger::Device(_)
+                | EffectTrigger::Death
+                | EffectTrigger::Named => None,
+            };
+            let start = match shield {
+                Some(event) => EffectStart::Shield(event),
+                None if objects.game == GameId::HaloCe => EffectStart::ByHand,
+                None => EffectStart::Switch,
+            };
+            rows.push(EffectRow { object, label, effect: effect.clone(), start });
+        }
+    }
+    rows
+}
+
+// ------------------------------------------------ effects
+
+pub(super) const EFFECTS: ObjectCard = CardDef {
+    id: CardId("effects"),
+    title: "Effects",
+    icon: ButtonIcon::Play,
+    games: EVERY_GAME,
+    default_open: true,
+    needs_level: false,
+    header: Some(settle_effects),
+    body: draw_effects,
+    menu: None,
+    reset: Some(CardReset { changed: effects_played, reset: stop_effects }),
+    shown: Some(has_effects),
+};
+
+fn has_effects(cx: &ObjectCardCx<'_, '_>) -> bool {
+    doing(cx).is_some_and(|doing| !doing.effects.is_empty() || !doing.triggers.is_empty() || !doing.equipment.is_empty())
+}
+
+/// Switches on again what was switched off to be played anew, and lets go of
+/// the triggers that have fired. Whether the card is open or not, or a press
+/// would hold an effect off or a trigger down.
+fn settle_effects(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    let Some(time) = cx.states().map(ObjectStates::time) else { return };
+    let state = &mut cx.tab.object;
+    let inputs = &mut state.inputs;
+    state.permutation_memo.restarts.retain(|(object, switch, off_since)| {
+        let waits = time == *off_since;
+        if !waits {
+            set_input(inputs, *object, *switch, Some(1.0));
+            ui.ctx().request_repaint();
+        }
+        waits
+    });
+    let mut played = state.permutation_memo.played.take();
+    if let Some(shown) = state.shown()
+        && let Some((id, runs)) = &mut played
+        && *id == shown.world.id
+    {
+        let mut ended = Vec::new();
+        runs.retain(|run| {
+            let active = shown.world.sim.effects.started.get(run.id).is_some_and(|effect| effect.ended.is_none());
+            if !active {
+                ended.extend(run.scaled);
+            }
+            active
+        });
+        for object in ended.into_iter().filter(|object| !runs.iter().any(|run| run.scaled == Some(*object))) {
+            set_event_scales(&mut state.inputs, object, None);
+        }
+        state.permutation_memo.played = played;
+    }
+}
+
+fn draw_effects(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    let (Some(doing), Some(time)) = (doing(cx), cx.states().map(ObjectStates::time)) else { return };
+    let mut rows = CardRows::default();
+    let given = !doing.triggers.is_empty() || doing.effects.iter().any(|row| row.start == EffectStart::ByHand);
+    if given {
+        let Some(world) = cx.tab.shown().map(|shown| shown.world.id) else { return };
+        let state = &mut cx.tab.object;
+        if draw_scales(ui, &mut rows, &mut state.ce.event_scales)
+            && let Some((at, runs)) = &state.permutation_memo.played
+            && *at == world
         {
+            for object in runs.iter().filter_map(|run| run.scaled) {
+                set_event_scales(&mut state.inputs, object, Some(state.ce.event_scales));
+            }
+        }
+        for row in doing.triggers.iter() {
+            if play_row(ui, &mut rows, ButtonIcon::Play, &row.label, "Fire this trigger once") {
+                state.ce.fire(world, row.object, row.trigger);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    for row in doing.effects.iter() {
+        if play_row(ui, &mut rows, ButtonIcon::Play, &row.label, "Play this effect") {
+            play(cx, row, time);
             ui.ctx().request_repaint();
         }
     }
-    if !sliders.is_empty() || (own.functions.has)(data) {
-        let changed = held_inputs(state, key, &sliders) || (own.functions.changed)(data, state);
-        if setup_section(ui, "Object Functions", changed, |ui, part| {
-            if part != BoxPart::Body {
-                return;
+    use crate::app::ui_kit::checkbox::CheckboxUi as _;
+    for (object, label) in doing.equipment.iter() {
+        let mut in_use = cx.tab.object.inputs.equipment.contains(object);
+        if rows.row(ui, |ui| ui.baboon_checkbox(&mut in_use, label).changed()) {
+            if in_use {
+                cx.tab.object.inputs.equipment.insert(*object);
+            } else {
+                cx.tab.object.inputs.equipment.remove(object);
             }
-            if let Some(functions) = data
-                .object_functions
-                .as_ref()
-                .filter(|_| !sliders.is_empty())
-            {
-                // The viewport's own clock, so the card shows what the frame
-                // draws however long the session has run.
-                let time = frame::preview_clock(ui);
-                let shielded = frame::shield_inputs(data, state, time);
-                let values = frame::object_function_values(data, shielded.as_ref().unwrap_or(&state.function_inputs), time);
-                crate::app::model_preview::functions::draw_function_controls(
-                    ui,
-                    functions,
-                    &sliders,
-                    key,
-                    &mut state.function_inputs,
-                    &values,
-                    &shader_inputs,
-                );
-            }
-            if (own.functions.has)(data) {
-                (own.functions.draw)(ui, data, state);
-            }
-        }) {
-            release_inputs(state, key, &sliders);
-            (own.functions.reset)(data, state);
+            ui.ctx().request_repaint();
         }
     }
 }
 
-/// The Materials card: room for the Material Editor, which the tag pane
-/// draws there once its own drawing is done. Open, the editor is; closed,
-/// it lets go of the shaders it holds that have no unsaved edits. Only for a
-/// game whose materials the preview draws, and a model that names some.
-fn draw_materials_card(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPreviewState, materials: bool) {
-    let live = ui.is_enabled();
-    let names_some = data.model.materials.iter().any(|material| !material.shader_path.trim().is_empty());
-    if !materials || !names_some {
-        state.material_slot = None;
-        if live {
-            state.material_editor = None;
+fn play(cx: &mut ObjectCardCx<'_, '_>, row: &EffectRow, time: f64) {
+    let state = &mut cx.tab.object;
+    match row.start {
+        EffectStart::Shield(kind) => {
+            state.inputs.shields.insert(row.object, ShieldPlay { kind, at: time });
         }
-        return;
-    }
-    let mut slot = None;
-    let open = crate::app::editor::fields::draw_foundation_box_opened(
-        ui,
-        "Materials",
-        ("model_setup_section", "Materials"),
-        Some(state.material_editor.is_some()),
-        |ui, part| {
-            if part == BoxPart::Body {
-                // As tall as the editor drew last pass; its dropdown's height
-                // before it has drawn.
-                let height = state
-                    .material_content_height
-                    .unwrap_or(crate::app::model_preview::material_editor::MATERIAL_SLOT_PICKER_HEIGHT);
-                slot = Some(crate::app::editor::CardSlot::reserve(ui, height));
+        EffectStart::Switch => {
+            // It starts when its switch comes on. One that is on has to be
+            // seen off first.
+            let switch = row.effect.function;
+            if input(&state.inputs, row.object, switch).is_none() {
+                set_input(&mut state.inputs, row.object, switch, Some(1.0));
+            } else {
+                set_input(&mut state.inputs, row.object, switch, None);
+                state.permutation_memo.restarts.push((row.object, switch, time));
             }
-        },
-    );
-    state.material_slot = slot;
-    // Still, while the model loads again: shown as it was, kept as it is.
-    // Closed, it is kept as it was, to show again when opened.
-    if live {
-        match (open, state.material_editor.is_some()) {
-            (true, false) => {
-                state.material_editor = Some(state.material_editor_closed.take().unwrap_or_default());
-            }
-            (false, true) => {
-                let mut kept = state.material_editor.take();
-                if let Some(kept) = kept.as_mut() {
-                    kept.hovered = None;
-                    kept.confirm_reset = None;
+        }
+        EffectStart::ByHand => {
+            let firing = matches!(row.effect.trigger, EffectTrigger::Fire { .. });
+            let zero = FunctionName::of("zero");
+            let [primary, secondary] = if firing { event_scale_names() } else { [zero; 2] };
+            let scales = Scales { primary, secondary };
+            let Some(shown) = state.shown_mut() else { return };
+            let host = EffectHost::Object(marker_or_origin(shown.world.objects.objects(), row.object, &row.effect.marker));
+            let world = shown.world.id;
+            if let Some(id) = shown.world.sim.effects.started.play(&row.effect.effect, host, row.effect.trigger, scales, time) {
+                if firing {
+                    set_event_scales(&mut state.inputs, row.object, Some(state.ce.event_scales));
                 }
-                state.material_editor_closed = kept;
+                let played = &mut state.permutation_memo.played;
+                if played.as_ref().is_none_or(|(id, _)| *id != world) {
+                    *played = Some((world, Vec::new()));
+                }
+                if let Some((_, runs)) = played {
+                    runs.push(ManualRun { id, scaled: firing.then_some(row.object) });
+                }
             }
-            _ => {}
         }
     }
 }
 
-/// A card titled `title`, boxed like a tag block and open until collapsed,
-/// with a Reset at the right of its header that is enabled when `changed`;
-/// `contents` draws its other header controls and its body. Whether Reset
-/// was pressed.
-pub(in crate::app::model_preview) fn setup_section(
-    ui: &mut Ui,
-    title: &str,
-    changed: bool,
-    contents: impl FnMut(&mut Ui, BoxPart),
-) -> bool {
-    draw_resettable_box(ui, title, ("model_setup_section", title), changed, contents)
-}
-
-/// Whether any region shows in the Permutations section.
-fn has_permutations(data: &ModelPreviewData) -> bool {
-    data.model
-        .regions
-        .iter()
-        .any(|region| !is_model_physics_overlay_region(data, region))
-}
-
-/// Whether any region is away from what the variant shown gives it.
-pub(in crate::app::model_preview) fn permutations_changed(
-    data: &ModelPreviewData,
-    state: &mut ModelPreviewState,
-) -> bool {
-    if super::frame_caches_off() {
-        let wanted = compute_variant_selection(data, state.selected_variant);
-        return picks_differ(data, &wanted, &state.region_selections);
+fn set_event_scales(
+    inputs: &mut crate::app::model_preview::state::ObjectInputsOfLoad,
+    object: ObjectIndex,
+    scales: Option<[f32; 2]>,
+) {
+    for (index, name) in event_scale_names().into_iter().enumerate() {
+        set_input(inputs, object, name, scales.map(|scales| scales[index]));
     }
-    let key = (data.mesh_id, state.selected_variant);
-    let (cached_key, wanted) = state.permutation_memo.defaults.get_or_insert_with(|| {
-        (key, compute_variant_selection(data, key.1))
-    });
-    if *cached_key != key {
-        *cached_key = key;
-        *wanted = compute_variant_selection(data, key.1);
-    }
-    picks_differ(data, wanted, &state.region_selections)
 }
 
-fn picks_differ(data: &ModelPreviewData, wanted: &RegionSelections, live: &RegionSelections) -> bool {
-    data.model
-        .regions
-        .iter()
-        .filter(|region| !is_model_physics_overlay_region(data, region))
-        .any(|region| {
-            // A region the panel has not drawn yet starts as it will be drawn.
-            let Some(wanted) = wanted.get(&region.name) else {
-                return true;
-            };
-            match live.get(&region.name) {
-                Some(live) => wanted != live,
-                None => wanted.enabled != !region.permutations.is_empty()
-                    || wanted.permutation != default_permutation_of(region),
+/// The first marker of `name` on `object`; its origin without one.
+fn marker_or_origin(objects: &LevelObjects, object: ObjectIndex, name: &str) -> MarkerAt {
+    let permutations = objects.get(object).map(|object| &*object.permutations).unwrap_or_default();
+    let without = ObjectModel::default();
+    let model = objects.model_of(object).map_or(&without, |model| &**model);
+    let found = model.find(object, name, permutations, MarkerRule::of(objects.game, MarkerUse::EffectLocation)).into_iter().next();
+    found.unwrap_or(MarkerAt { object, marker: None, node: 0, local: IDENTITY_TRANSFORM, follow: Follow::Node })
+}
+
+/// Whether the card holds or runs something: a switch, a shield, an effect
+/// that is not through, a trigger, or scales of its own.
+fn effects_played(cx: &ObjectCardCx<'_, '_>) -> bool {
+    let state = &cx.tab.object;
+    let Some(doing) = doing(cx) else { return false };
+    let held = |row: &EffectRow| match row.start {
+        EffectStart::Shield(_) => state.inputs.shields.contains_key(&row.object),
+        EffectStart::Switch => input(&state.inputs, row.object, row.effect.function).is_some(),
+        EffectStart::ByHand => false,
+    };
+    doing.effects.iter().any(held)
+        || !state.inputs.equipment.is_empty()
+        || !state.permutation_memo.restarts.is_empty()
+        || cx.tab.shown().is_some_and(|shown| state.ce.fire_pending(shown.world.id))
+        || state.ce.event_scales != CE_EVENT_SCALES
+        || state.permutation_memo.played.as_ref().is_some_and(|(_, runs)| !runs.is_empty())
+}
+
+fn stop_effects(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    let (Some(doing), Some(time)) = (doing(cx), cx.states().map(ObjectStates::time)) else { return };
+    let state = &mut cx.tab.object;
+    for row in doing.effects.iter() {
+        match row.start {
+            EffectStart::Shield(_) => {
+                state.inputs.shields.remove(&row.object);
             }
-        })
+            EffectStart::Switch => set_input(&mut state.inputs, row.object, row.effect.function, None),
+            EffectStart::ByHand => {}
+        }
+    }
+    state.permutation_memo.restarts.clear();
+    state.inputs.equipment.clear();
+    state.ce.reset_effects();
+    let played = state.permutation_memo.played.take();
+    if let (Some(shown), Some((world, runs))) = (state.shown_mut(), played)
+        && shown.world.id == world
+    {
+        for run in &runs {
+            shown.world.sim.effects.started.stop(run.id, time);
+        }
+        for object in runs.into_iter().filter_map(|run| run.scaled) {
+            set_event_scales(&mut state.inputs, object, None);
+        }
+    }
+    ui.ctx().request_repaint();
 }
 
-/// Whether the unit holds a weapon the panel gave it.
-fn weapons_changed(state: &ModelPreviewState) -> bool {
-    state.weapon.is_some() || state.secondary_weapon.is_some()
+// ------------------------------------------------ functions
+
+pub(super) const OBJECT_FUNCTIONS: ObjectCard = CardDef {
+    id: CardId("object_functions"),
+    title: "Object Functions",
+    icon: ButtonIcon::Function,
+    games: EVERY_GAME,
+    default_open: true,
+    needs_level: false,
+    header: None,
+    body: draw_functions,
+    menu: None,
+    reset: Some(CardReset { changed: sets_functions, reset: reset_functions }),
+    shown: Some(has_functions),
+};
+
+fn has_functions(cx: &ObjectCardCx<'_, '_>) -> bool {
+    doing(cx).is_some_and(|doing| !doing.functions.is_empty())
 }
 
-/// Empties both hands, carrying the selection through the reload.
-fn reset_weapons(data: &ModelPreviewData, state: &mut ModelPreviewState) {
-    if weapons_changed(state) {
-        carry_through_reload(data, state);
-        state.weapon = None;
-        state.secondary_weapon = None;
+fn sets_functions(cx: &ObjectCardCx<'_, '_>) -> bool {
+    doing(cx).is_some_and(|doing| functions_set(&cx.tab.object.inputs, &doing.functions))
+}
+
+fn reset_functions(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    if let Some(doing) = doing(cx) {
+        release_functions(&mut cx.tab.object.inputs, &doing.functions);
+        ui.ctx().request_repaint();
     }
 }
 
-/// Whether the panel holds any of the object's inputs that a card shows as
-/// `rows` (its event effects, or its sliders) off its rest. A name only an
-/// earlier load read, carried through a reload, has no row and counts for
-/// neither card, so a Reset is never lit for nothing the card shows.
-pub(in crate::app::model_preview) fn held_inputs(state: &ModelPreviewState, key: u64, rows: &[&str]) -> bool {
-    state.function_inputs.names_of(key).any(|name| rows.contains(&name))
-}
-
-/// Lets go of the inputs [`held_inputs`] finds.
-pub(in crate::app::model_preview) fn release_inputs(state: &mut ModelPreviewState, key: u64, rows: &[&str]) {
-    state.function_inputs.retain_of(key, |name| !rows.contains(&name));
+fn draw_functions(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    let Some(doing) = doing(cx) else { return };
+    // Out of the page while the drawn values are read from it.
+    let mut inputs = std::mem::take(&mut cx.tab.object.inputs);
+    if let Some(states) = cx.states() {
+        draw_function_rows(ui, states, &mut inputs, &doing.functions);
+    }
+    cx.tab.object.inputs = inputs;
 }

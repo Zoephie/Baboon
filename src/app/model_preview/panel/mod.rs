@@ -1,36 +1,32 @@
-//! The model preview side panel: its layout, the setup cards, the
-//! animation player, the view menu and the viewport footer.
+//! The page of an object that is opened alone: its layout, the header's
+//! menus, the view of it with its footer, the cards beside it, and the
+//! animation player under it.
 
-mod layout;
-pub(in crate::app) use layout::*;
 mod animation;
+pub(in crate::app::model_preview) mod cards;
 mod decorators;
-mod section;
-mod setup;
-mod snapshot;
-#[cfg(test)]
-pub(in crate::app) use snapshot::snapshot_chevron_id;
-pub(in crate::app) use section::*;
 mod functions;
-pub(in crate::app::model_preview) use functions::setup_section;
-pub(in crate::app) use functions::PermutationMemo;
 pub(in crate::app::model_preview) mod games;
+mod layout;
+pub(in crate::app) mod notes;
 mod rows;
-pub(in crate::app::model_preview) use rows::{CardRows, name_cell, name_column_width, play_row, value_slider};
-mod view_menu;
-mod viewport_size;
-pub(in crate::app) use viewport_size::MaterialNoteMemo;
-#[cfg(test)]
-pub(in crate::app::model_preview) use viewport_size::{game_shaders_note, texture_resolve_note};
-mod weapons;
-pub(in crate::app::model_preview) use weapons::{HandPick, carry_through_reload, draw_held_regions, weapon_dropdown};
+mod section;
+mod snapshot;
 mod standalone;
-pub(in crate::app) use standalone::*;
 #[cfg(test)]
 mod tests;
 mod variants;
 pub(in crate::app) mod vehicle;
+pub(in crate::app::model_preview) mod view_menu;
+mod viewport_size;
+mod weapons;
 
-fn frame_caches_off() -> bool {
-    blam_render::render::render::frame_caches_off("campaign_object_ui")
-}
+pub(in crate::app) use functions::PermutationMemo;
+pub(in crate::app) use layout::*;
+pub(in crate::app::model_preview) use rows::{CardRows, name_cell, name_column_width, play_row, value_slider};
+pub(in crate::app) use section::*;
+#[cfg(test)]
+pub(in crate::app) use snapshot::snapshot_chevron_id;
+pub(in crate::app::model_preview) use snapshot::{LevelSnapshot, draw_level_snapshot_menu};
+pub(in crate::app) use standalone::*;
+pub(in crate::app) use viewport_size::ObjectPageState;

@@ -26,7 +26,7 @@ pub(in crate::app::model_preview) struct CardRows {
 }
 
 impl CardRows {
-    /// A row of `add`, laid out left to right and centred on the row.
+    /// A row of `add`, laid out left to right and centered on the row.
     pub(in crate::app::model_preview) fn row<R>(
         &mut self,
         ui: &mut Ui,

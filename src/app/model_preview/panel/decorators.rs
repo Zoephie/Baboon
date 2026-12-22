@@ -1,296 +1,313 @@
-//! A decorator set's cards: what the set is, its types to show or hide, and
-//! the patch its placements fill (`model_preview::decorators`).
+//! The cards of a decorator patch opened on its own.
 
-use crate::app::editor::fields::BoxPart;
-use crate::app::ui_kit::style::subtle_dark;
-use crate::app::model_preview::decorators::{DecoratorSet, Layout};
-use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::state::ModelPreviewState;
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use blam_render::main::preview_load::LoadError;
+use blam_render::render::render_world::WorldId;
+use blam_sim::decorators::decorator_placement_reach::{Layout, scatter};
+use blam_sim::decorators::decorator_set_model::{PERMUTATION, type_name};
+use blam_sim::decorators::decorator_set_patch::{DECORATOR_SET_GROUP, DETAIL_OBJECT_COLLECTION_GROUP, HALO_2_DECORATOR_SET_GROUP};
+use blam_sim::decorators::decorator_tag_definitions::DecoratorSetDefinition;
+use blam_sim::decorators::decorator_tag_definitions_halo2::Halo2Set;
+use blam_sim::decorators::decorators_halo2::{geometry::halo_2_type_name, placement::scatter_halo_2};
 use blam_sim::models::render_model_markers::ModelRegionSelection;
-use super::functions::setup_section;
-use super::rows::{CardRows, name_cell, name_column_width, row_font};
+use blam_sim::structures::detail_object_definitions_halo1::HaloCeCollection;
+use blam_sim::structures::detail_object_tool_handler_halo1::scatter_halo_ce;
+use blam_sim::tag_files::{Tags, TagLoadError};
+use blam_tags::TagKey;
+use eframe::egui::{self, Ui};
+
+use super::cards::{EVERY_GAME, ObjectCard, ObjectCardCx};
+use super::rows::{CardRows, name_cell, name_column_width};
+use crate::app::model_preview::load::job::{JobKind, LoadJob};
+use crate::app::model_preview::next::host::sidebar::{CardDef, CardId, CardReset};
+use crate::app::ui_kit::button_icons::ButtonIcon;
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
-use eframe::egui;
-use eframe::egui::{RichText, Ui};
+use crate::core::source::store::tag_key;
 
-/// Past this many placements a patch takes a while to lay out, bake and draw.
+const SET: u32 = u32::from_be_bytes(DECORATOR_SET_GROUP);
+const COLLECTION: u32 = u32::from_be_bytes(DETAIL_OBJECT_COLLECTION_GROUP);
+const HALO_2_SET: u32 = u32::from_be_bytes(HALO_2_DECORATOR_SET_GROUP);
 const LARGE_PATCH: usize = 100_000;
-
-/// The most placements Count takes. The patch is laid out and baked on the UI
-/// thread, and its placements reserved up front, so a typed count with no
-/// bound could abort the app on the allocation.
 pub(in crate::app::model_preview) const MOST_PLACEMENTS: usize = 500_000;
 
-/// The Count field. A drag lays the patch out once, where it is let go, not
-/// on every frame of it: each change re-scatters and re-bakes the whole patch
-/// in the draw. The dragged value is held in the field's memory meanwhile.
-fn draw_count(ui: &mut Ui, count: &mut usize) -> egui::Response {
-    let held = ui.scope_id().with("decorator_count_held");
-    let mut value = ui.data(|data| data.get_temp::<usize>(held)).unwrap_or(*count);
-    let response = ui.add(egui::DragValue::new(&mut value).range(0..=MOST_PLACEMENTS).speed(5.0));
-    if response.dragged() {
-        ui.data_mut(|data| data.insert_temp(held, value));
-    } else {
-        ui.data_mut(|data| data.remove::<usize>(held));
-        if response.changed() || response.drag_stopped() {
-            *count = value;
-        }
-    }
-    response
+pub(super) fn is_decorator_set(cx: &ObjectCardCx<'_, '_>) -> bool {
+    matches!(cx.entry.group_tag, SET | COLLECTION | HALO_2_SET)
 }
 
-/// The cards of an opened decorator set, in place of the Permutations card.
-pub(in crate::app::model_preview) fn draw_decorator_cards(
-    ui: &mut Ui,
-    data: &ModelPreviewData,
-    state: &mut ModelPreviewState,
-) {
-    let Some(set) = data.model.decorators.as_deref() else {
-        return;
-    };
-    let hidden = set.types.iter().enumerate().any(|(index, _)| {
-        state
-            .region_selections
-            .get(&type_region(set, index))
-            .is_some_and(|selection| !selection.enabled)
-    });
-    if setup_section(ui, "Types", hidden, |ui, part| {
-        if part == BoxPart::Body {
-            draw_type_rows(ui, set, state);
+const fn card(id: &'static str, title: &'static str, body: super::cards::ObjectCardFn) -> ObjectCard {
+    CardDef {
+        id: CardId(id),
+        title,
+        icon: ButtonIcon::Model,
+        games: EVERY_GAME,
+        default_open: true,
+        needs_level: false,
+        header: None,
+        body,
+        menu: None,
+        reset: None,
+        shown: Some(is_decorator_set),
+    }
+}
+
+pub(super) const TYPES: ObjectCard = CardDef {
+    reset: Some(CardReset {
+        changed: |cx| cx.tab.object.region_selections.values().any(|selection| !selection.enabled),
+        reset: |_, cx| cx.tab.object.region_selections.clear(),
+    }),
+    ..card("decorator_types", "Types", draw_types)
+};
+pub(super) const LAYOUT: ObjectCard = CardDef {
+    reset: Some(CardReset {
+        changed: |cx| patch(cx.tab.object.decorator_layout) != patch(Layout::default()),
+        reset: |_, cx| {
+            let layout = &mut cx.tab.object.decorator_layout;
+            (layout.size, layout.count, layout.seed) = patch(Layout::default());
+        },
+    }),
+    ..card("decorator_layout", "Layout", draw_layout)
+};
+pub(super) const DISTANCE: ObjectCard = CardDef {
+    reset: Some(CardReset {
+        changed: |cx| {
+            let layout = cx.tab.object.decorator_layout;
+            (layout.fade, layout.level) != (Layout::default().fade, Layout::default().level)
+        },
+        reset: |_, cx| {
+            let layout = &mut cx.tab.object.decorator_layout;
+            (layout.fade, layout.level) = (Layout::default().fade, Layout::default().level);
+        },
+    }),
+    ..card("decorator_distance", "Distance", draw_distance)
+};
+pub(super) const LIGHTING: ObjectCard = CardDef {
+    reset: Some(CardReset {
+        changed: |cx| cx.tab.object.decorator_layout.light != Layout::default().light,
+        reset: |_, cx| cx.tab.object.decorator_layout.light = Layout::default().light,
+    }),
+    ..card("decorator_lighting", "Lighting", draw_lighting)
+};
+pub(super) const WIND: ObjectCard = CardDef {
+    shown: Some(|cx| is_decorator_set(cx) && info(cx).is_some_and(|info| info.wind.is_some())),
+    reset: Some(CardReset {
+        changed: |cx| cx.tab.object.decorator_layout.sway != Layout::default().sway,
+        reset: |_, cx| cx.tab.object.decorator_layout.sway = Layout::default().sway,
+    }),
+    ..card("decorator_wind", "Wind", draw_wind)
+};
+
+fn patch(layout: Layout) -> (f32, usize, u32) {
+    (layout.size, layout.count, layout.seed)
+}
+
+#[derive(Default)]
+pub(super) struct DecoratorMemo(RefCell<Memo>);
+
+#[derive(Default)]
+struct Memo {
+    world: Option<WorldId>,
+    job: Option<LoadJob<Info>>,
+    info: Option<Arc<Info>>,
+    problem: Option<String>,
+}
+
+struct Info {
+    types: Vec<Kind>,
+    levels: Vec<String>,
+    distance: String,
+    wind: Option<&'static str>,
+}
+
+struct Kind {
+    name: String,
+    draws: bool,
+    count: usize,
+}
+
+fn info(cx: &ObjectCardCx<'_, '_>) -> Option<Arc<Info>> {
+    let world = cx.tab.object.shown()?.world.id;
+    let kit = cx.tags?;
+    let mut memo = cx.tab.object.permutation_memo.decorators.0.borrow_mut();
+    if memo.world != Some(world) {
+        let key = tag_key(kit, cx.entry);
+        let kit = kit.clone();
+        let layout = cx.tab.object.loaded_with.as_ref().map_or_else(Layout::default, |choices| choices.decorators);
+        memo.world = Some(world);
+        memo.problem = None;
+        memo.job = Some(LoadJob::start(&cx.ctx, JobKind::Small, true, move |_| {
+            read_info(&kit.tags(), &key, layout).map_err(|error| LoadError::Failed(error.to_string()))
+        }));
+    }
+    if let Some(answer) = memo.job.as_mut().and_then(LoadJob::poll) {
+        memo.job = None;
+        match answer {
+            Ok(info) => memo.info = Some(Arc::new(info)),
+            Err(error) => memo.problem = Some(error.to_string()),
         }
-    }) {
-        for index in 0..set.types.len() {
-            if let Some(selection) = state.region_selections.get_mut(&type_region(set, index)) {
-                selection.enabled = true;
+    }
+    memo.info.clone()
+}
+
+fn read_info(tags: &Tags, key: &TagKey, layout: Layout) -> Result<Info, TagLoadError> {
+    let kinds = |names: Vec<(String, bool)>| {
+        names.into_iter().enumerate().map(|(at, (name, draws))| Kind { name: type_name(at, &name), draws, count: 0 }).collect::<Vec<_>>()
+    };
+    let mut info = Info { types: Vec::new(), levels: Vec::new(), distance: String::new(), wind: None };
+    match key.group {
+        SET => {
+            let set = tags.runtime::<DecoratorSetDefinition>(key, &())?;
+            info.types = kinds(set.types.iter().enumerate().map(|(at, kind)| {
+                (kind.mesh_name.clone(), set.levels.iter().enumerate().any(|(level, _)| set.mesh(level, at).is_some()))
+            }).collect());
+            count(&mut info.types, scatter(&set, layout).into_iter().map(|placement| placement.type_index));
+            for (index, level) in set.levels.iter().enumerate() {
+                let model = set.level_model(level).map_or("", |model| crate::core::tag_path::name(&model.path));
+                info.levels.push(format!("{}: {model}", index + 1));
             }
-        }
-    }
-    let layout = &mut state.decorator_layout;
-    let default = Layout::default();
-    let patch_changed =
-        (layout.size, layout.count, layout.seed) != (default.size, default.count, default.seed);
-    if setup_section(ui, "Layout", patch_changed, |ui, part| {
-        if part == BoxPart::Body {
-            draw_layout_rows(ui, set, layout);
-        }
-    }) {
-        (layout.size, layout.count, layout.seed) = (default.size, default.count, default.seed);
-    }
-    let distance_changed = (layout.fade, layout.level) != (default.fade, default.level);
-    if setup_section(ui, "Distance", distance_changed, |ui, part| {
-        if part == BoxPart::Body {
-            draw_distance_rows(ui, set, layout);
-        }
-    }) {
-        (layout.fade, layout.level) = (default.fade, default.level);
-    }
-    if setup_section(ui, "Lighting", layout.light != default.light, |ui, part| {
-        if part == BoxPart::Body {
-            draw_lighting_rows(ui, layout);
-        }
-    }) {
-        layout.light = default.light;
-    }
-    if set.shader.is_some_and(|shader| shader.moves())
-        && setup_section(ui, "Wind", layout.sway != default.sway, |ui, part| {
-            if part == BoxPart::Body {
-                draw_wind_rows(ui, set, layout);
+            info.distance = set.levels.iter().zip(&info.levels).map(|(level, label)| {
+                format!("{label}: {}–{} wu", level.lod.start, level.lod.end)
+            }).collect::<Vec<_>>().join("\n");
+            if set.decimation.is_some() {
+                info.distance.push_str("\nLevel 1 thins out with distance.");
             }
-        }) {
-            layout.sway = default.sway;
-        }
-}
-
-/// Whether the game's fade with distance draws, and over what distances.
-fn draw_distance_rows(ui: &mut Ui, set: &DecoratorSet, layout: &mut Layout) {
-    let mut rows = CardRows::default();
-    rows.row(ui, |ui| {
-        ui.baboon_checkbox(&mut layout.fade, "Fade with distance");
-    });
-    if let Some(detail) = &set.detail {
-        draw_level_rows(ui, &mut rows, set, detail, layout);
-        return;
-    }
-    let note = if set.halo2.is_some() {
-        "Each permutation shrinks away by its fade distance: close by 8 world units, medium by 16, far by 24.".to_owned()
-    } else if let Some(collection) = &set.halo_ce {
-        let ranges: Vec<String> = collection
-            .types
-            .iter()
-            .map(|kind| format!("{} {}–{}", kind.name, kind.near_fade, kind.far_fade))
-            .collect();
-        format!(
-            "Each type fades out between its near and far fade distance: {}.",
-            ranges.join(", ")
-        )
-    } else if let Some([start, end]) = set.fade_range {
-        format!("The set dissolves between its start and end fade, {start} and {end} world units.")
-    } else {
-        "This set has no fade with distance.".to_owned()
-    };
-    ui.label(RichText::new(note).color(subtle_dark()).small());
-}
-
-/// Reach's and Halo 4's levels: each model and the range it cross-fades to
-/// the next over, and the level drawn whole while the fade is off.
-fn draw_level_rows(
-    ui: &mut Ui,
-    rows: &mut CardRows,
-    set: &DecoratorSet,
-    detail: &crate::app::model_preview::decorators::DetailLevels,
-    layout: &mut Layout,
-) {
-    let name = |model: usize| {
-        let path = detail.models.get(model).map_or("", String::as_str);
-        let leaf = crate::core::tag_path::name(path);
-        format!("{}: {leaf}", model + 1)
-    };
-    let width = name_column_width(ui, ["Shown level"], ui.available_width().max(1.0));
-    rows.row(ui, |ui| {
-        name_cell(ui, "Shown level", width);
-        let shown = set.shown_level();
-        ui.add_enabled_ui(!layout.fade, |ui| {
-            crate::app::ui_kit::ValueComboBox::from_id_salt("decorator_shown_level")
-                .selected_text(name(shown))
-                .show_ui(ui, |ui| {
-                    for model in 0..set.level_count() {
-                        ui.selectable_value(&mut layout.level, model, name(model));
-                    }
+            if set.shader.moves() {
+                info.wind = Some(if set.shader.moves_in_the_wind() {
+                    "Uses the globals’ default wind."
+                } else {
+                    "Waves follow the set’s wavelength, speed and frequency."
                 });
-        })
-        .response
-        .on_hover_text("The level drawn whole while the fade is off, and by Solid and Textured");
-    });
-    let ranges: Vec<String> = detail.slots[..=detail.last]
-        .iter()
-        .enumerate()
-        .map(|(slot, range)| {
-            let next = if slot < detail.last { format!("level {}", slot + 2) } else { "nothing".to_owned() };
-            format!("{} to {next} over {}–{}", slot + 1, range.start, range.end)
-        })
-        .collect();
-    let decimation = if detail.decimation.on { " Level 1 thins out with distance by decimation." } else { "" };
-    let note = format!(
-        "With the fade on, each cull block picks its level by the eye's distance, cross-faded through the game's stipple: {}.{decimation} Game Shaders only, in perspective.",
-        ranges.join("; ")
-    );
-    ui.label(RichText::new(note).color(subtle_dark()).small());
+            }
+        }
+        COLLECTION => {
+            let set = tags.runtime::<HaloCeCollection>(key, &())?;
+            info.types = kinds(set.types.iter().map(|kind| (kind.name.clone(), kind.frame_count > 0)).collect());
+            count(&mut info.types, scatter_halo_ce(&set, layout).into_iter().map(|placement| placement.type_index));
+            info.distance = set.types.iter().map(|kind| {
+                format!("{}: {}–{} wu", kind.name, kind.near_fade, kind.far_fade)
+            }).collect::<Vec<_>>().join("\n");
+        }
+        HALO_2_SET => {
+            let set = tags.runtime::<Halo2Set>(key, &())?;
+            info.types = kinds(set.types().enumerate().map(|(at, (class, permutation))| {
+                (halo_2_type_name(&set, class, permutation), set.draws(at))
+            }).collect());
+            let first: Vec<_> = set.classes.iter().scan(0, |first, class| {
+                let at = *first;
+                *first += class.permutations.len();
+                Some(at)
+            }).collect();
+            count(&mut info.types, scatter_halo_2(&set, layout).into_iter().filter_map(|record| {
+                first.get(record.class).map(|first| first + record.permutation)
+            }));
+            info.distance = "Permutations shrink away by their fade distance: close by 8 world units, medium by 16, far by 24.".to_owned();
+        }
+        _ => {}
+    }
+    Ok(info)
 }
 
-/// How bright the light a level would bake into each decorator is.
-fn draw_lighting_rows(ui: &mut Ui, layout: &mut Layout) {
-    let width = name_column_width(ui, ["Light"], ui.available_width().max(1.0));
-    let mut rows = CardRows::default();
-    rows.row(ui, |ui| {
-        name_cell(ui, "Light", width);
-        ui.add(egui::Slider::new(&mut layout.light, 0.0..=2.0).fixed_decimals(2))
-            .on_hover_text("The light a level's lightmap would bake into each decorator, as a share of the preview's stand-in for it");
-    });
-}
-
-/// Whether the wind (or a wavy set's waves) moves the set, and which wind.
-fn draw_wind_rows(ui: &mut Ui, set: &DecoratorSet, layout: &mut Layout) {
-    let mut rows = CardRows::default();
-    rows.row(ui, |ui| {
-        ui.baboon_checkbox(&mut layout.sway, "Sway");
-    });
-    let note = if set.shader.is_some_and(|shader| shader.moves_in_the_wind()) {
-        let wind = set
-            .wind
-            .as_ref()
-            .map_or("none, as the globals name no default wind", |wind| {
-                wind.path.as_str()
-            });
-        format!("The globals' default wind: {wind}")
-    } else {
-        "Its waves run on the preview's clock, by the set's own wavelength, speed and frequency."
-            .to_owned()
-    };
-    ui.label(RichText::new(note).color(subtle_dark()).small());
-}
-
-fn type_region(set: &DecoratorSet, index: usize) -> String {
-    crate::app::model_preview::decorators::type_name(index, &set.types[index].mesh_name)
-}
-
-/// A row per type: whether it shows, its name, and how many the patch
-/// stands.
-fn draw_type_rows(ui: &mut Ui, set: &DecoratorSet, state: &mut ModelPreviewState) {
-    let names: Vec<String> = (0..set.types.len())
-        .map(|index| type_region(set, index))
-        .collect();
-    let width = name_column_width(
-        ui,
-        names.iter().map(String::as_str),
-        ui.available_width().max(1.0),
-    );
-    let counts = set.placed_counts();
-    let mut rows = CardRows::default();
-    // A still page draws the old set's types: shown, they must not add to
-    // the live selections.
-    let live = ui.is_enabled();
-    for (index, name) in names.iter().enumerate() {
-        let placed = counts.get(index).copied().unwrap_or(0);
-        let drawn = set.draws_type(index);
-        let fresh = || ModelRegionSelection {
-            enabled: true,
-            permutation: crate::app::model_preview::decorators::PERMUTATION.to_owned(),
-        };
-        let mut scratch;
-        let selection = if live {
-            state.region_selections.entry(name.clone()).or_insert_with(fresh)
-        } else {
-            scratch = state.region_selections.get(name).cloned().unwrap_or_else(fresh);
-            &mut scratch
-        };
-        rows.row(ui, |ui| {
-            ui.add_enabled_ui(drawn, |ui| ui.baboon_checkbox(&mut selection.enabled, ""));
-            name_cell(ui, name, width);
-            let count = if drawn {
-                format!("{placed} placed")
-            } else {
-                "no mesh".to_owned()
-            };
-            ui.label(RichText::new(count).color(subtle_dark()).font(row_font()));
-        });
+fn count(types: &mut [Kind], placements: impl IntoIterator<Item = usize>) {
+    for at in placements {
+        if let Some(kind) = types.get_mut(at) {
+            kind.count += 1;
+        }
     }
 }
 
-/// The patch's edge, how many it tries to stand, and its seed.
-fn draw_layout_rows(ui: &mut Ui, set: &DecoratorSet, layout: &mut Layout) {
+fn draw_types(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    let Some(info) = info(cx) else {
+        let memo = cx.tab.object.permutation_memo.decorators.0.borrow();
+        ui.weak(memo.problem.as_deref().unwrap_or("Waiting for decorator types…"));
+        return;
+    };
+    let selections = &mut cx.tab.object.region_selections;
+    let width = name_column_width(ui, info.types.iter().map(|kind| kind.name.as_str()), ui.available_width());
+    let mut rows = CardRows::default();
+    for kind in &info.types {
+        let mut enabled = selections.get(&kind.name).is_none_or(|selection| selection.enabled);
+        if rows.row(ui, |ui| {
+            let changed = ui.add_enabled_ui(kind.draws, |ui| ui.baboon_checkbox(&mut enabled, "").changed()).inner;
+            name_cell(ui, &kind.name, width);
+            if kind.draws {
+                ui.weak(format!("{} placed", kind.count));
+            } else {
+                ui.weak("no mesh");
+            }
+            changed
+        }) {
+            if enabled {
+                selections.remove(&kind.name);
+            } else {
+                selections.insert(kind.name.clone(), ModelRegionSelection { enabled, permutation: PERMUTATION.to_owned() });
+            }
+        }
+    }
+}
+
+fn draw_layout(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    let info = info(cx);
+    let loaded = cx.tab.object.loaded_with.as_ref().map(|choices| patch(choices.decorators));
+    let layout = &mut cx.tab.object.decorator_layout;
     let names = ["Patch size", "Count", "Seed"];
-    let width = name_column_width(ui, names, ui.available_width().max(1.0));
+    let width = name_column_width(ui, names, ui.available_width());
     let mut rows = CardRows::default();
     rows.row(ui, |ui| {
         name_cell(ui, names[0], width);
-        ui.add(
-            egui::DragValue::new(&mut layout.size)
-                .range(0.25..=f32::MAX)
-                .speed(0.1)
-                .suffix(" wu"),
-        )
-        .on_hover_text("The patch's edge, in world units");
+        ui.add(egui::DragValue::new(&mut layout.size).range(0.25..=f32::MAX).speed(0.1).suffix(" wu"));
     });
     rows.row(ui, |ui| {
         name_cell(ui, names[1], width);
-        draw_count(ui, &mut layout.count)
-            .on_hover_text("How many decorators the patch tries to stand; fewer fit where types keep their distance");
-        let placed = set.placed_total();
-        if placed < layout.count && set.layout == *layout {
-            ui.label(RichText::new(format!("{placed} fit")).color(subtle_dark()).font(row_font()));
+        ui.add(egui::DragValue::new(&mut layout.count).range(0..=MOST_PLACEMENTS).speed(5.0))
+            .on_hover_text("How many to place. Fewer fit where types keep their distance.");
+        if loaded == Some(patch(*layout))
+            && let Some(info) = info
+        {
+            let placed: usize = info.types.iter().map(|kind| kind.count).sum();
+            if placed < layout.count {
+                ui.weak(format!("{placed} fit"));
+            }
         }
     });
     rows.row(ui, |ui| {
         name_cell(ui, names[2], width);
-        ui.add(egui::DragValue::new(&mut layout.seed))
-            .on_hover_text("Another seed lays another patch");
+        ui.add(egui::DragValue::new(&mut layout.seed));
     });
     if layout.count > LARGE_PATCH {
-        ui.label(
-            RichText::new("A patch this large is slow to lay out and draw.")
-                .color(subtle_dark())
-                .small(),
-        );
+        ui.weak("A patch this large is slow to lay out and draw.");
+    }
+}
+
+fn draw_distance(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    let info = info(cx);
+    let layout = &mut cx.tab.object.decorator_layout;
+    ui.baboon_checkbox(&mut layout.fade, "Fade with distance");
+    let Some(info) = info else { return };
+    if info.levels.len() > 1 {
+        layout.level = layout.level.min(info.levels.len() - 1);
+        ui.add_enabled_ui(!layout.fade, |ui| {
+            crate::app::ui_kit::ValueComboBox::from_id_salt("decorator_shown_level")
+                .selected_text(&info.levels[layout.level])
+                .show_ui(ui, |ui| {
+                    for (index, model) in info.levels.iter().enumerate() {
+                        ui.selectable_value(&mut layout.level, index, model);
+                    }
+                });
+        }).response.on_hover_text("The level drawn whole while fade with distance is off.");
+    }
+    ui.weak(&info.distance);
+}
+
+fn draw_lighting(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    ui.add(egui::Slider::new(&mut cx.tab.object.decorator_layout.light, 0.0..=2.0).fixed_decimals(2).text("Light"))
+        .on_hover_text("The light a level’s lightmap would bake into each decorator, as a share of the preview’s stand-in.");
+}
+
+fn draw_wind(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    ui.baboon_checkbox(&mut cx.tab.object.decorator_layout.sway, "Sway");
+    if let Some(hint) = info(cx).and_then(|info| info.wind) {
+        ui.weak(hint);
     }
 }
 
@@ -298,51 +315,11 @@ fn draw_layout_rows(ui: &mut Ui, set: &DecoratorSet, layout: &mut Layout) {
 mod tests {
     use super::*;
 
-    /// A drag on Count leaves the layout alone until it is let go, then takes
-    /// the dragged value.
     #[test]
-    fn count_lays_the_patch_out_where_a_drag_lets_go() {
-        let ctx = egui::Context::default();
-        let mut count = 250usize;
-        let mut seen = Vec::new();
-        let mut rect = egui::Rect::NOTHING;
-        let mut time = 0.0;
-        let mut frame = |events: Vec<egui::Event>, count: &mut usize, rect: &mut egui::Rect| {
-            time += 1.0 / 60.0;
-            crate::app::run_ui_test(
-                &ctx,
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0))),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        *rect = draw_count(ui, count).rect;
-                    });
-                },
-            );
-        };
-        frame(Vec::new(), &mut count, &mut rect);
-        let at = rect.center();
-        for step in 0..3 {
-            frame(vec![egui::Event::PointerMoved(at - egui::vec2(6.0 - step as f32 * 3.0, 0.0))], &mut count, &mut rect);
-        }
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(vec![button(at, true)], &mut count, &mut rect);
-        for step in 1..=4 {
-            frame(vec![egui::Event::PointerMoved(at + egui::vec2(step as f32 * 10.0, 0.0))], &mut count, &mut rect);
-            seen.push(count);
-        }
-        let end = at + egui::vec2(40.0, 0.0);
-        frame(vec![button(end, false)], &mut count, &mut rect);
-        assert_eq!(seen, [250; 4], "the layout moved while the drag was held");
-        assert!(count > 250, "the let-go value was not taken: {count}");
+    fn forced_level_and_wind_do_not_change_the_scattered_patch() {
+        let initial = Layout::default();
+        let view_choices = Layout { fade: true, sway: false, level: 3, ..initial };
+        assert_eq!(patch(view_choices), patch(initial));
+        assert_ne!(patch(Layout { seed: initial.seed + 1, ..initial }), patch(initial));
     }
 }

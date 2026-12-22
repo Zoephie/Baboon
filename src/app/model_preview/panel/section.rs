@@ -1,10 +1,12 @@
-//! The section chrome the panel cards share with the bitmap editor: headers, sizing and the loading shells.
+//! The section chrome the preview's cards share with the bitmap and sound
+//! editors: headers, sizing and the loading shells.
 
+use crate::app::ui_kit::dock::in_rect;
 use crate::app::ui_kit::style::{
     bold_font, foundation_block_text, foundation_group_bg, foundation_group_edge,
     foundation_section_bar,
 };
-use super::layout::{PREVIEW_HEADER_HEIGHT, PanelRects, in_rect};
+use super::layout::{PREVIEW_HEADER_HEIGHT, PanelRects};
 use eframe::egui;
 use eframe::egui::{RichText, Sense, Stroke, Ui, Vec2};
 
@@ -33,7 +35,7 @@ pub(in crate::app::model_preview) fn section_title(ui: &mut Ui, title: &str) -> 
     )
 }
 
-pub(in crate::app::model_preview) fn draw_loading_section_body(ui: &mut Ui, height: f32) {
+fn draw_loading_section_body(ui: &mut Ui, height: f32) {
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width().max(1.0), height.max(1.0)),
         Sense::hover(),
@@ -41,10 +43,9 @@ pub(in crate::app::model_preview) fn draw_loading_section_body(ui: &mut Ui, heig
     crate::app::shell::loading::paint_loading_rings(ui, rect);
 }
 
-/// Draw the panel's cards, and loading rings where the sidebar's will be,
-/// before any model parsing begins. The post-pane worker hook starts the
-/// actual build after this frame, so a tab switch never has to wait for a
-/// complex render model or BSP to be walked.
+/// Draw loading rings where the sidebar and the Animation Player will be,
+/// while the first load of the object runs. What the load is doing is said in
+/// the viewport between them.
 pub(in crate::app::model_preview) fn draw_model_preview_loading_shells(
     ui: &mut Ui,
     rects: &PanelRects,
@@ -52,28 +53,15 @@ pub(in crate::app::model_preview) fn draw_model_preview_loading_shells(
     in_rect(ui, rects.setup, "model_setup_loading", |ui| {
         draw_loading_section_body(ui, rects.setup.height());
     });
-    let cards = [
-        (rects.preview, MODEL_PREVIEW_TITLE, PREVIEW_HEADER_HEIGHT),
-        (
-            rects.animation,
-            "Animation Player",
-            PREVIEW_HEADER_HEIGHT + animation_extra_header_height(rects.animation.width()) + 16.0,
-        ),
-    ];
-    for (rect, title, chrome) in cards {
-        in_rect(ui, rect, title, |ui| {
-            let body = (rect.height() - chrome).max(1.0);
-            draw_model_preview_section(ui, title, Some(body), |ui, part| match part {
-                ModelPreviewSectionPart::Body => draw_loading_section_body(ui, body),
-                ModelPreviewSectionPart::Header if title == MODEL_PREVIEW_TITLE => {
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        section_title(ui, title);
-                    });
-                }
-                ModelPreviewSectionPart::Header => {}
-            });
+    let chrome = PREVIEW_HEADER_HEIGHT + animation_extra_header_height(rects.animation.width()) + 16.0;
+    let body = (rects.animation.height() - chrome).max(1.0);
+    in_rect(ui, rects.animation, "model_animation_loading", |ui| {
+        draw_model_preview_section(ui, "Animation Player", Some(body), |ui, part| {
+            if part == ModelPreviewSectionPart::Body {
+                draw_loading_section_body(ui, body);
+            }
         });
-    }
+    });
 }
 
 /// How tall a card's header row is. A header that stacks takes whole rows
@@ -220,7 +208,7 @@ pub(in crate::app) fn draw_model_preview_section_with_header_wrap(
         let actions_rect = if bitmap_header {
             header_content_rect
         } else if extra_header_height > 0.0 && !wrapped_leading_header {
-            // The rows under the title's, each centred in its own.
+            // The rows under the title's, each centered in its own.
             egui::Rect::from_min_max(
                 egui::pos2(
                     header_content_rect.min.x,

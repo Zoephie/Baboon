@@ -1,22 +1,4 @@
-//! Halo CE: what an object brings with it, its functions, and the effects,
-//! lights and shader passes the preview draws for it.
+//! Halo CE controls for the shared object cards.
 
-pub(in crate::app::model_preview) mod animation;
-#[cfg(test)]
-mod contrails;
-pub(in crate::app::model_preview) mod draw;
-#[cfg(test)]
-mod effects;
-pub(in crate::app::model_preview) mod frame;
-#[cfg(test)]
-mod functions;
-#[cfg(test)]
-mod lights;
-pub(in crate::app::model_preview) mod object;
 pub(super) mod panel;
-pub(in crate::app::model_preview) mod render_model;
-pub(in crate::app::model_preview) mod rules;
-#[cfg(test)]
-mod shaders;
-pub(super) mod weapons;
 

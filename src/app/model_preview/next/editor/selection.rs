@@ -1,23 +1,28 @@
 //! The selection: an ordered set of [`SubjectRef`]s and an anchor, changed
 //! by clicks and box selects with Sapien's modifier rules, and the tab's
-//! editor state that keeps it with its history. Owned by P1-C.
+//! editor state that keeps it with its history.
 //!
-//! Sapien's rules (PLAN §1.4):
-//! - Halo 3 on (`sapien_selection_click_mcc` 0x1400E5EE0, `halo3.md` §3.1):
-//!   no modifier selects only the clicked item, unless it is already
-//!   selected; Shift adds; Ctrl (or Ctrl+Shift) toggles. Halo 4 / H2AMP's
+//! Sapien's rules:
+//! - Halo 3 on (`sapien_selection_click_mcc` 0x1400E5EE0): no modifier
+//!   selects only the clicked item, unless it is already selected; Shift
+//!   adds; Ctrl (or Ctrl+Shift) toggles. Halo 4's and Halo 2 Anniversary's
 //!   list and tree selection read the modifiers the same way
 //!   (`sapien_get_modifier_flags` 0x1401dac30).
-//! - Halo CE (sub_418AF0, `haloce.md` §4): Shift adds, Ctrl removes.
+//! - Halo CE (sub_418AF0): Shift adds, Ctrl removes.
 //! - Lock selection (H3 on, H2AMP 1047 read by `no_selection_task`): a
 //!   click cannot change the selection.
 //! - Box select (OD `bulk_selection_task`; CE's crosshair rubber band):
 //!   release selects every element whose screen box lies inside the band.
 
-use super::history::NavigationHistory;
-use blam_sim::scenario::scenario_subjects::SubjectRef;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use blam_sim::render::render_view::{Mat4, View, mat_vec};
+use blam_sim::scenario::scenario::PlacementSource;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use blam_tags::math::real_math::Aabb;
+
+use super::history::NavigationHistory;
 
 /// What a click or a band does to the selection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -46,10 +51,19 @@ impl ClickModifier {
 
 /// An ordered set of subjects, no duplicates, and its anchor (the last one
 /// clicked in, where a range or a gizmo starts).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Selection {
-    subjects: Vec<SubjectRef>,
+    subjects: Arc<Vec<SubjectRef>>,
+    /// The same as `subjects`, to ask whether one is in. Never walked: its
+    /// order is no order.
+    members: Arc<HashSet<SubjectRef>>,
     anchor: Option<SubjectRef>,
+}
+
+impl PartialEq for Selection {
+    fn eq(&self, other: &Self) -> bool {
+        self.anchor == other.anchor && (Arc::ptr_eq(&self.subjects, &other.subjects) || self.subjects == other.subjects)
+    }
 }
 
 impl Selection {
@@ -58,7 +72,7 @@ impl Selection {
     }
 
     pub fn single(subject: SubjectRef) -> Self {
-        Self { subjects: vec![subject], anchor: Some(subject) }
+        Self::from_subjects([subject])
     }
 
     /// `subjects` in order, repeats dropped; the anchor is the last.
@@ -89,12 +103,11 @@ impl Selection {
     }
 
     pub fn contains(&self, subject: &SubjectRef) -> bool {
-        self.subjects.contains(subject)
+        self.members.contains(subject)
     }
 
     pub fn clear(&mut self) {
-        self.subjects.clear();
-        self.anchor = None;
+        *self = Self::new();
     }
 
     /// Exactly `subjects`, in order, repeats dropped.
@@ -108,8 +121,9 @@ impl Selection {
     /// `subject` added at the end (kept where it is when already in), and
     /// made the anchor.
     pub fn add(&mut self, subject: SubjectRef) {
-        if !self.contains(&subject) {
-            self.subjects.push(subject);
+        if !self.members.contains(&subject) {
+            Arc::make_mut(&mut self.members).insert(subject);
+            Arc::make_mut(&mut self.subjects).push(subject);
         }
         self.anchor = Some(subject);
     }
@@ -117,12 +131,25 @@ impl Selection {
     /// `subject` taken out; whether it was in. The anchor moves to the last
     /// one left when it was the anchor.
     pub fn remove(&mut self, subject: &SubjectRef) -> bool {
-        let Some(at) = self.subjects.iter().position(|s| s == subject) else { return false };
-        self.subjects.remove(at);
-        if self.anchor.as_ref() == Some(subject) {
+        self.contains(subject) && self.remove_where(|s| s == subject)
+    }
+
+    /// Every subject `gone` names taken out in one pass, as [`Self::remove`]
+    /// would one by one; whether any was in.
+    fn remove_where(&mut self, gone: impl Fn(&SubjectRef) -> bool) -> bool {
+        let before = self.subjects.len();
+        let members = Arc::make_mut(&mut self.members);
+        Arc::make_mut(&mut self.subjects).retain(|subject| {
+            let goes = gone(subject);
+            if goes {
+                members.remove(subject);
+            }
+            !goes
+        });
+        if self.anchor.is_some_and(|anchor| !self.contains(&anchor)) {
             self.anchor = self.subjects.last().copied();
         }
-        true
+        self.subjects.len() != before
     }
 
     pub fn toggle(&mut self, subject: SubjectRef) {
@@ -137,23 +164,35 @@ impl Selection {
         if locked {
             return false;
         }
-        let before = self.clone();
         match (modifier, hit) {
             // Sapien: only the clicked item, unless it is already selected
             // (the group stays, to be dragged).
-            (ClickModifier::Replace, Some(subject)) if self.contains(&subject) => self.anchor = Some(subject),
-            (ClickModifier::Replace, Some(subject)) => *self = Self::single(subject),
-            (ClickModifier::Replace, None) => self.clear(),
-            (ClickModifier::Add, Some(subject)) => self.add(subject),
-            (ClickModifier::Toggle, Some(subject)) => self.toggle(subject),
-            (ClickModifier::Remove, Some(subject)) => {
-                self.remove(&subject);
+            (ClickModifier::Replace, Some(subject)) if self.contains(&subject) => {
+                self.anchor = Some(subject);
+                false
             }
+            (ClickModifier::Replace, Some(subject)) => {
+                *self = Self::single(subject);
+                true
+            }
+            (ClickModifier::Replace, None) => {
+                let changed = !self.is_empty();
+                self.clear();
+                changed
+            }
+            (ClickModifier::Add, Some(subject)) => {
+                let changed = !self.contains(&subject);
+                self.add(subject);
+                changed
+            }
+            (ClickModifier::Toggle, Some(subject)) => {
+                self.toggle(subject);
+                true
+            }
+            (ClickModifier::Remove, Some(subject)) => self.remove(&subject),
             // A modified click on nothing keeps the selection.
-            (_, None) => {}
+            (ClickModifier::Add | ClickModifier::Toggle | ClickModifier::Remove, None) => false,
         }
-        // What is selected, not where the anchor sits (as `EditorTabState::select`).
-        self.subjects != before.subjects
     }
 
     /// A band released over `inside` (the subjects whose screen box lies in
@@ -164,17 +203,46 @@ impl Selection {
         if locked {
             return false;
         }
-        let before = self.clone();
+        let before = self.subjects.clone();
         match modifier {
             ClickModifier::Replace => self.set(inside.iter().copied()),
             ClickModifier::Add => inside.iter().for_each(|&s| self.add(s)),
-            ClickModifier::Toggle => inside.iter().for_each(|&s| self.toggle(s)),
-            ClickModifier::Remove => inside.iter().for_each(|s| {
-                self.remove(s);
-            }),
+            ClickModifier::Toggle => self.toggle_all(inside),
+            ClickModifier::Remove => self.remove_all(inside),
         }
         // What is selected, not where the anchor sits (as `EditorTabState::select`).
-        self.subjects != before.subjects
+        self.subjects != before
+    }
+
+    fn toggle_all(&mut self, subjects: &[SubjectRef]) {
+        // Tombstones keep the order without moving every later row on each
+        // removal. Trim the tail so removing the anchor still finds the last
+        // live subject in constant amortized time.
+        let mut ordered: Vec<_> = self.subjects.iter().copied().map(Some).collect();
+        let mut slots: HashMap<_, _> = self.subjects.iter().copied().enumerate().map(|(i, subject)| (subject, i)).collect();
+        let mut anchor = self.anchor;
+        for &subject in subjects {
+            if let Some(i) = slots.remove(&subject) {
+                ordered[i] = None;
+                while ordered.last() == Some(&None) {
+                    ordered.pop();
+                }
+                if anchor == Some(subject) {
+                    anchor = ordered.last().copied().flatten();
+                }
+            } else {
+                slots.insert(subject, ordered.len());
+                ordered.push(Some(subject));
+                anchor = Some(subject);
+            }
+        }
+        self.set(ordered.into_iter().flatten());
+        self.anchor = anchor;
+    }
+
+    fn remove_all(&mut self, gone: &[SubjectRef]) {
+        let gone: HashSet<&SubjectRef> = gone.iter().collect();
+        self.remove_where(|subject| gone.contains(subject));
     }
 
     /// Every subject through an edit's remap (`None` drops it), repeats
@@ -256,17 +324,16 @@ pub fn screen_box(view: &View, world: &Aabb) -> Option<ScreenRect> {
 /// The candidates whose screen box lies wholly inside `band`, in the
 /// candidates' order.
 pub fn box_select(view: &View, band: ScreenRect, candidates: impl IntoIterator<Item = (SubjectRef, Aabb)>) -> Vec<SubjectRef> {
-    let mut inside = Vec::new();
-    for (subject, world) in candidates {
-        if screen_box(view, &world).is_some_and(|r| band.contains(r)) && !inside.contains(&subject) {
-            inside.push(subject);
-        }
-    }
-    inside
+    let mut seen = HashSet::new();
+    candidates
+        .into_iter()
+        .filter(|(_, world)| screen_box(view, world).is_some_and(|r| band.contains(r)))
+        .map(|(subject, _)| subject)
+        .filter(|subject| seen.insert(*subject))
+        .collect()
 }
 
-/// The editor's per-tab state, kept with
-/// `host::state::with_tab_state::<EditorTabState>` by tag key.
+/// What a level tab keeps of the editing.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EditorTabState {
     pub selection: Selection,
@@ -275,6 +342,10 @@ pub struct EditorTabState {
     pub lock_selection: bool,
     /// The subject under the cursor, for the hover highlight.
     pub hover: Option<SubjectRef>,
+    /// Halo 4 and Halo 2 Anniversary: the scenario layer that takes what is
+    /// created, the root after a load. The other games go by the kind of the
+    /// new element and do not ask it.
+    pub active_layer: PlacementSource,
 }
 
 impl EditorTabState {
@@ -326,11 +397,14 @@ impl EditorTabState {
         }
     }
 
-    /// The selection, history and hover through an edit's remap.
+    /// The selection, history and hover through an edit's remap. Each subject
+    /// is asked for once, however many entries of the history hold it.
     pub fn remap(&mut self, mut f: impl FnMut(SubjectRef) -> Option<SubjectRef>) {
-        self.selection.remap(&mut f);
-        self.history.remap(&mut f);
-        self.hover = self.hover.and_then(&mut f);
+        let mut asked: HashMap<SubjectRef, Option<SubjectRef>> = HashMap::new();
+        let mut follow = |subject: SubjectRef| *asked.entry(subject).or_insert_with(|| f(subject));
+        self.selection.remap(&mut follow);
+        self.history.remap(&mut follow);
+        self.hover = self.hover.and_then(&mut follow);
     }
 }
 
@@ -339,11 +413,10 @@ mod tests {
     use super::*;
     use blam_sim::camera::flying_camera::FlyingCamera;
     use blam_sim::objects::object_placement::ObjectType;
-    use blam_sim::scenario::scenario_subjects::SubjectSource;
     use blam_tags::math::RealPoint3d;
 
     fn s(i: u32) -> SubjectRef {
-        SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Scenery, block_index: i }
+        SubjectRef::Placement { source: PlacementSource::Scenario, kind: ObjectType::Scenery, block_index: i }
     }
 
     #[test]
@@ -400,8 +473,9 @@ mod tests {
 
     /// A camera at the origin looking along +x; unit boxes ahead of it.
     fn view() -> View {
-        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
-        camera.view([800, 600])
+        use blam_sim::game::game_rules::GameRules;
+        let camera = FlyingCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 0.0 }, speed: 1.0, ..FlyingCamera::default() };
+        camera.view(GameRules::of(None).camera, [800, 600])
     }
 
     fn unit_box(at: [f32; 3]) -> Aabb {
@@ -451,5 +525,64 @@ mod tests {
         assert!(!tab.back(), "nothing before the first");
         assert!(tab.forward());
         assert_eq!(tab.selection.subjects(), &[s(1)]);
+    }
+
+    /// A band over a large selection does what the same clicks one by one do.
+    #[test]
+    fn a_band_equals_its_clicks_one_by_one() {
+        let start = Selection::from_subjects((0..40).map(s));
+        let inside: Vec<SubjectRef> = (30..60).chain([5, 39, 59, 39]).map(s).collect();
+        for modifier in [ClickModifier::Add, ClickModifier::Toggle, ClickModifier::Remove] {
+            let (mut band, mut clicks) = (start.clone(), start.clone());
+            band.apply_box(&inside, modifier, false);
+            for &subject in &inside {
+                match modifier {
+                    ClickModifier::Add => clicks.add(subject),
+                    ClickModifier::Toggle => clicks.toggle(subject),
+                    ClickModifier::Remove | ClickModifier::Replace => {
+                        clicks.remove(&subject);
+                    }
+                }
+            }
+            assert_eq!(band, clicks, "{modifier:?}");
+            assert!((0..70).map(s).all(|subject| band.contains(&subject) == band.subjects().contains(&subject)), "{modifier:?}");
+        }
+    }
+
+    /// A remap keeps the order and the anchor, merges repeats and drops what
+    /// is gone.
+    #[test]
+    fn a_remap_keeps_order_and_anchor() {
+        let mut selection = Selection::from_subjects([s(7), s(1), s(3), s(5)]);
+        selection.click(Some(s(3)), ClickModifier::Replace, false);
+        // 1 goes, those above it move down, and 5 falls on what 7 becomes.
+        selection.remap(|subject| match subject.index() {
+            Some(1) => None,
+            Some(5) => Some(s(6)),
+            Some(at) => Some(s(at - 1)),
+            None => Some(subject),
+        });
+        assert_eq!(selection.subjects(), &[s(6), s(2)]);
+        assert_eq!(selection.anchor(), Some(s(2)));
+        assert!(!selection.contains(&s(3)) && selection.contains(&s(6)));
+    }
+
+    /// Deleting a large selection that the history holds many times asks for
+    /// each subject once.
+    #[test]
+    fn an_edit_is_followed_once_per_subject() {
+        let mut tab = EditorTabState::default();
+        for count in 1..20 {
+            tab.select(Selection::from_subjects((0..count * 100).map(s)));
+        }
+        let mut asked = 0;
+        tab.remap(|subject| {
+            asked += 1;
+            (subject.index() >= Some(100)).then_some(subject)
+        });
+        assert_eq!(asked, 1900);
+        assert_eq!(tab.selection.len(), 1800);
+        assert!(tab.back());
+        assert_eq!(tab.selection.len(), 1700, "each entry lost the same ones");
     }
 }
