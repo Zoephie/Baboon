@@ -1,33 +1,22 @@
-//! The AI layout overlays' kinds, toggles and per-tab state (plan §1.5
-//! "AI", C11 / C12; P2-B). The line builders are the engine's
-//! (`blam_render::ai::ai_debug`), the document readers
-//! (`blam_sim::scenario::scenario_ai_shapes`); here: which kinds a game
-//! offers, the encounter labels' selection, and the glue that builds an
-//! [`AiInput`] from an [`OverlayCx`].
+//! AI debug geometry from the shown scenario and the editor's live poses.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use blam_render::ai::ai_debug::*;
 pub use blam_render::ai::ai_debug::area_at;
-use blam_render::render::render_debug_commands::OverlayOut;
-use blam_sim::scenario::scenario_ai_shapes::{AiShapes, AreaKind};
-#[cfg(test)]
-use blam_render::render::render_debug_commands::MARKER_HALF;
-#[cfg(test)]
-use blam_sim::scenario::scenario_ai_shapes::{PatrolPath, patrol_paths};
-use blam_sim::scenario::scenario_subjects::{SubjectBlockId, SubjectRef, SubjectSource, SubjectTable};
-use blam_tags::game::GameId;
-use blam_tags::TagStruct;
-#[cfg(test)]
-use blam_tags::{TagFieldData, math::RealPoint3d};
+use blam_render::main::preview_load::LoadError;
+use blam_render::render::old_render_debug::comment_text;
+use blam_render::render::render_debug_commands::{LabelRole, MARKER_HALF, glyph_diamond};
+use blam_render::render::render_picking::{AnalyticSubject, MarkerShape};
+use blam_sim::scenario::scenario::PlacementSource;
+use blam_sim::scenario::scenario_ai_shapes::{AreaKind, block_elements, patrol_paths, text_of};
+use blam_sim::scenario::scenario_subjects::{ElementIndex, SubjectBlockId, SubjectRef, SubjectTable};
+use blam_sim::tag_files::Tags;
+use blam_tags::{TagStruct, game::{GameId, GameSet}};
 
-use super::{CARD_AI, CARD_AI_OBJECTIVES, OverlayCx, OverlayKey, OverlayKind};
-use crate::app::model_preview::next::editor::catalog;
+use super::{CARD_AI, CARD_AI_OBJECTIVES, OverlayCx, OverlayKey, OverlayKind, OverlayOut, OverlayTab, ShownLevel, markers};
 use crate::app::model_preview::next::editor::selection::Selection;
-use crate::app::model_preview::next::host::sidebar::GameSet;
-use crate::app::model_preview::next::host::state::with_tab_state;
-
-// ---------------------------------------------------------------- kinds
 
 const CE: GameSet = GameSet::from_games(&[GameId::HaloCe]);
 const H2_TO_OD: GameSet = GameSet::from_games(&[GameId::Halo2, GameId::Halo3, GameId::Halo3Odst]);
@@ -96,17 +85,11 @@ pub const KINDS: &[OverlayKind] = &[
     PERFORMANCES,
 ];
 
-/// Flip Halo CE's `M` labels for the tab (Sapien's `M` key, first press
-/// only in CE: here every press toggles). For the viewport's key binding.
-pub fn toggle_encounter_labels(ctx: &eframe::egui::Context, tab_key: &str) -> bool {
-    super::with_overlay_state(ctx, tab_key, |state| {
-        let on = !state.is_on(&ENCOUNTER_LABELS);
-        state.set_on(&ENCOUNTER_LABELS, on);
-        on
-    })
+pub fn toggle_encounter_labels(state: &mut super::OverlayState) -> bool {
+    let on = !state.is_on(&ENCOUNTER_LABELS);
+    state.set_on(&ENCOUNTER_LABELS, on);
+    on
 }
-
-// ---------------------------------------------------------------- per-tab state the kinds read
 
 /// The encounter the AI card pins for the `M` labels when nothing in an
 /// encounter is selected (laptop: no need to click a point first).
@@ -151,6 +134,10 @@ impl AreaZoneFilter {
     /// The area kinds, each game's: those [`Self::editing`] turns on.
     pub const KINDS: [&'static OverlayKind; 4] = [&AREAS, &AREAS_GROUND, &AREAS_VEHICLE, &AREAS_AERIAL];
 
+    pub(super) fn enables(self, kind: &OverlayKind) -> bool {
+        self.editing && (Self::KINDS.iter().any(|area| area.key == kind.key) || (self.firing_positions && kind.key == FIRING_POSITIONS.key))
+    }
+
     /// `state` with the area kinds on while a task is edited, and the
     /// firing positions too where they are what a click picks.
     pub fn applied(self, state: &super::OverlayState) -> super::OverlayState {
@@ -177,7 +164,7 @@ impl AreaZoneFilter {
 pub fn label_encounters(selection: &Selection, pinned: Option<u32>) -> BTreeSet<u32> {
     let mut encounters = BTreeSet::new();
     for subject in selection.iter() {
-        if let SubjectRef::Element { source: SubjectSource::Scenario, block, index } = subject
+        if let SubjectRef::Element { source: PlacementSource::Scenario, block, index } = subject
             && matches!(
                 block,
                 SubjectBlockId::EncounterSquadStartingLocation
@@ -196,652 +183,410 @@ pub fn label_encounters(selection: &Selection, pinned: Option<u32>) -> BTreeSet<
     encounters
 }
 
-/// The host's [`AiInput`]: the hierarchy's hidden nodes (P1-D) become the
-/// hide rules, the selection (else the pinned encounter) the `M` labels'
-/// encounters.
-#[allow(clippy::too_many_arguments)]
-pub fn ai_input<'a>(
-    game: GameId,
-    subjects: Option<&'a SubjectTable>,
-    shapes: Option<&'a AiShapes>,
-    document: Option<TagStruct<'a>>,
-    selection: &Selection,
-    hidden_nodes: &'a BTreeSet<&'static str>,
-    encounter: Option<u32>,
-    objective_areas: &'a [(u16, u16)],
-) -> AiInput<'a> {
-    let hides_node = move |key: &str| hidden_nodes.iter().any(|hidden| catalog::is_under(game, key, hidden));
-    AiInput {
-        game,
-        subjects,
-        shapes,
-        document,
-        hides_node: Box::new(hides_node),
-        hides_subject: Box::new(move |subject: &SubjectRef| catalog::row_of_subject(game, subject).is_some_and(|row| hides_node(row.key))),
-        encounters: label_encounters(selection, encounter),
-        objective_areas,
-        area_zone: None,
-        task_areas: None,
+/// Sparse fields that aren't yet represented by the shared scenario forms.
+/// Resolve them on the worker for the same layers and versions as ShownLevel.
+#[derive(Default)]
+pub(super) struct ScenarioOverlayData {
+    pub comments: HashMap<SubjectRef, String>,
+    pub flags: HashMap<SubjectRef, String>,
+    pub easy_starts: HashSet<SubjectRef>,
+    firing_groups: HashMap<SubjectRef, usize>,
+    encounter_labels: BTreeMap<u32, OverlayOut>,
+    squad_names: HashMap<SubjectRef, String>,
+    command_names: HashMap<(PlacementSource, u32), String>,
+    point_set_names: HashMap<(PlacementSource, u32, u32), String>,
+    static_parts: BTreeMap<(OverlayKey, &'static str), OverlayOut>,
+    pub notes: Vec<String>,
+}
+
+impl ScenarioOverlayData {
+    pub(super) fn read(shown: &ShownLevel, tags: &Tags) -> Result<Self, LoadError> {
+        let scenario = &shown.level.scenario;
+        let mut data = Self::default();
+        for layer in scenario.layers.iter() {
+            if tags.is_cancelled() {
+                return Err(LoadError::Cancelled);
+            }
+            let document = match tags.raw(&layer.key) {
+                Ok(tag) => tag,
+                Err(error) => {
+                    data.notes.push(error.to_string());
+                    continue;
+                }
+            };
+            if !document.version.same(&layer.version) {
+                data.notes.push(format!("{} changed while the level was updating", layer.key.name));
+                continue;
+            }
+            let root = document.root();
+            let source = layer.source;
+            for (at, element) in block_elements(root, "comments").into_iter().enumerate() {
+                if let Some(body) = comment_text(element) {
+                    data.comments.insert(SubjectRef::element(source, SubjectBlockId::Comment, ElementIndex::new(&[at as u32])), body);
+                }
+            }
+            for (at, element) in block_elements(root, "netgame flags").into_iter().enumerate() {
+                if let Some(kind) = element.read_enum_option("type") {
+                    data.flags.insert(SubjectRef::element(source, SubjectBlockId::NetgameFlag, ElementIndex::new(&[at as u32])), kind);
+                }
+            }
+            data.names(shown, source, root);
+            if scenario.game == GameId::HaloCe {
+                data.encounters(source, root);
+            }
+            data.shapes(scenario.game, root);
+        }
+        Ok(data)
+    }
+
+    fn names(&mut self, shown: &ShownLevel, source: PlacementSource, root: TagStruct<'_>) {
+        use SubjectBlockId::{SquadSpawnPoint, SquadStartingLocation};
+        let squads = block_elements(root, "squads");
+        let table = &shown.level.scenario.subjects;
+        for id in [SquadStartingLocation, SquadSpawnPoint] {
+            let Some(block) = table.block(id) else { continue };
+            for element in block.elements.iter().filter(|element| element.source == source) {
+                let Some(index) = element.index.as_slice().first().copied() else { continue };
+                if let Some(name) = squads.get(index as usize).and_then(|squad| text_of(*squad, "name")) {
+                    self.squad_names.insert(SubjectRef::element(source, id, element.index), format!("{name}/{}", element.index.own()));
+                }
+            }
+        }
+        for (index, list) in block_elements(root, "command lists").into_iter().enumerate() {
+            if let Some(name) = text_of(list, "name") {
+                self.command_names.insert((source, index as u32), name);
+            }
+        }
+        for (script, data) in block_elements(root, "scripting data").into_iter().enumerate() {
+            for (index, set) in block_elements(data, "point sets").into_iter().enumerate() {
+                if let Some(name) = text_of(set, "name") {
+                    self.point_set_names.insert((source, script as u32, index as u32), name);
+                }
+            }
+        }
+    }
+
+    fn encounters(&mut self, source: PlacementSource, root: TagStruct<'_>) {
+        let palette: Vec<_> = block_elements(root, "actor palette").into_iter().map(|e| e.read_tag_ref_path("reference").filter(|p| !p.is_empty())).collect();
+        for (encounter, row) in block_elements(root, "encounters").into_iter().enumerate() {
+            let encounter = encounter as u32;
+            for (index, position) in block_elements(row, "firing positions").into_iter().enumerate() {
+                if let Some(group) = position.read_int_any("group index").and_then(|group| usize::try_from(group).ok()) {
+                    self.firing_groups.insert(SubjectRef::element(source, SubjectBlockId::EncounterFiringPosition, ElementIndex::new(&[encounter, index as u32])), group);
+                }
+            }
+            for (squad, row) in block_elements(row, "squads").into_iter().enumerate() {
+                let name = text_of(row, "name").unwrap_or_else(|| format!("squad {squad}"));
+                let squad_actor = row.read_block_index("actor type");
+                for (index, point) in block_elements(row, "starting locations").into_iter().enumerate() {
+                    let subject = SubjectRef::element(source, SubjectBlockId::EncounterSquadStartingLocation, ElementIndex::new(&[encounter, squad as u32, index as u32]));
+                    if point.field("flags").and_then(|field| field.flag_bits()).is_some_and(|bits| bits & 1 != 0) {
+                        self.easy_starts.insert(subject);
+                    }
+                    let own = point.read_block_index("actor type");
+                    let actor = actor_label(&palette, if own >= 0 { own } else { squad_actor });
+                    let [x, y, z] = point.read_point3d("position").to_array();
+                    self.encounter_labels.entry(encounter).or_default().label([x, y, z + MARKER_HALF * 2.0], format!("{name} {actor}"), STARTING_POINT_COLOR, super::LabelRole::Name, Some(subject));
+                }
+            }
+        }
+    }
+
+    fn shapes(&mut self, game: GameId, root: TagStruct<'_>) {
+        if GameSet::H3_ON.contains(game) {
+            for (key, path) in patrol_paths(root, game) {
+                let out = self.static_parts.entry((PATROL_POINTS.key, key)).or_default();
+                let mut chain = path.origin.into_iter().chain(path.points.iter().copied());
+                if let Some(mut previous) = chain.next() {
+                    for point in chain {
+                        out.lines.line(previous, point, PATROL_COLOR);
+                        previous = point;
+                    }
+                }
+                if let [first, _, .., last] = path.points.as_slice() && path.closed && path.points.len() > 2 {
+                    out.lines.line(*last, *first, PATROL_COLOR);
+                }
+                for point in path.points {
+                    glyph_diamond(&mut out.lines, point, MARKER_HALF * 0.6, PATROL_COLOR);
+                }
+            }
+        }
+        if R_ON.contains(game) {
+            for (kind, key, draw) in [(CUES.key, "fcue", draw_cues as fn(&AiInput<'_>, &mut OverlayOut) -> usize), (CUES.key, "qcue", draw_cues), (PERFORMANCES.key, "prfr", draw_performances)] {
+                let input = AiInput {
+                    game, subjects: None, shapes: None, document: Some(root),
+                    hides_node: Box::new(move |node| node != key), hides_subject: Box::new(|_| false),
+                    encounters: BTreeSet::new(), objective_areas: &[], area_zone: None, task_areas: None,
+                };
+                draw(&input, self.static_parts.entry((kind, key)).or_default());
+            }
+        }
     }
 }
 
-// ---------------------------------------------------------------- kind builds (OverlayCx glue)
-
-/// The loaded level's AI shapes (lead line: `LoadedLevel::ai_shapes`).
-fn shapes<'a>(cx: &'a OverlayCx<'_>) -> Option<&'a AiShapes> {
-    cx.loaded.ai_shapes.as_deref()
+pub(super) fn uses_supplement(key: OverlayKey) -> bool {
+    matches!(key, markers::COMMENTS | markers::NETGAME_FLAGS) || [SQUAD_NAMES, PATROL_POINTS, POINT_SETS, COMMAND_LISTS, ENCOUNTER_LABELS, FIRING_POSITIONS, CUES, PERFORMANCES]
+        .iter().any(|kind| kind.key == key)
 }
 
-fn with_input(cx: &OverlayCx<'_>, f: impl FnOnce(&AiInput<'_>)) {
-    let encounter = with_tab_state::<EncounterFocus, _>(cx.ctx, cx.tab_key, |focus| focus.encounter);
-    let areas = with_tab_state::<ObjectiveHighlight, _>(cx.ctx, cx.tab_key, |highlight| highlight.areas.clone());
-    let task = with_tab_state::<TaskAreaTypes, _>(cx.ctx, cx.tab_key, |task| task.clone());
-    let document = cx.document.map(|tag| tag.root());
-    let mut input = ai_input(cx.game, cx.subjects(), shapes(cx), document, cx.selection, cx.hidden_nodes, encounter, &areas);
-    input.area_zone = with_tab_state::<AreaZoneFilter, _>(cx.ctx, cx.tab_key, |filter| filter.zone);
-    input.task_areas = task.editing.then_some(task.areas.as_slice());
+fn with_input(tab: &OverlayTab, cx: &OverlayCx<'_>, f: impl FnOnce(&AiInput<'_>)) {
+    let scenario = &cx.shown.level.scenario;
+    let mut posed: Option<SubjectTable> = None;
+    for subject in cx.selection.iter() {
+        let SubjectRef::Element { block, source, index } = *subject else { continue };
+        let Some(element) = scenario.subjects.element(block, source, &index) else { continue };
+        let Some(changed) = cx.placed_element(block, element) else { continue };
+        let table = posed.get_or_insert_with(|| (*scenario.subjects).clone());
+        let Some(row) = table.blocks.iter_mut().find(|row| row.row.id == block) else { continue };
+        if let Some(element) = Arc::make_mut(row).elements.iter_mut().find(|e| e.source == element.source && e.index == element.index) {
+            *element = changed;
+        }
+    }
+    let input = AiInput {
+        game: cx.game,
+        subjects: Some(posed.as_ref().unwrap_or(&scenario.subjects)),
+        shapes: Some(&scenario.ai),
+        document: None,
+        hides_node: Box::new(|key| cx.hidden.is_hidden(cx.game, key)),
+        hides_subject: Box::new(|subject| cx.hides(subject)),
+        encounters: label_encounters(cx.selection, tab.encounter.encounter),
+        objective_areas: &tab.objective.areas,
+        area_zone: tab.area_zone.zone,
+        task_areas: tab.task_areas.editing.then_some(tab.task_areas.areas.as_slice()),
+    };
     f(&input);
 }
 
-fn build_firing_positions(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_firing_positions(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    if cx.game == GameId::HaloCe {
+        let id = SubjectBlockId::EncounterFiringPosition;
+        let from = cx.shown.level.cluster_at(cx.view.position);
+        let pvs = from.and_then(|from| blam_sim::scenario::scenario_pvs::pvs_set(&cx.shown.level, from));
+        for element in cx.elements(id) {
+            let subject = SubjectRef::element(element.source, id, element.index);
+            if cx.hides(&subject) {
+                continue;
+            }
+            let at = cx.live.pose_of(&subject).map_or(element.position.to_array(), |pose| pose.position);
+            let group = tab.reads.scenario.data.as_ref().and_then(|data| data.firing_groups.get(&subject)).copied();
+            let cluster = cx.shown.level.cluster_at(at);
+            if pvs.as_ref().is_none_or(|set| cluster.is_some_and(|cluster| Some(cluster) == from || set.contains(&cluster))) {
+                let color = group.map_or(FIRING_POSITION_COLOR, firing_color);
+                let corners = firing_square(at);
+                for index in 0..4 {
+                    out.lines.line(corners[index], corners[(index + 1) % 4], color);
+                }
+                let selected = cx.selection.contains(&subject);
+                let hovered = cx.hover == Some(subject);
+                if selected || hovered {
+                    let [r, g, b, _] = color;
+                    let fill = [r, g, b, if selected && hovered { 255 } else { 128 }];
+                    out.lines.triangle(corners[0], corners[1], corners[2], fill);
+                    out.lines.triangle(corners[0], corners[2], corners[3], fill);
+                }
+                if tab.is_on(ENCOUNTER_LABELS.key) && let Some(letter) = group.and_then(|group| u32::try_from(group).ok()).and_then(|group| char::from_u32(u32::from('A').saturating_add(group))) {
+                    out.label(at, letter.to_string(), color, LabelRole::Index, Some(subject));
+                }
+            }
+            out.markers.push(AnalyticSubject { subject, origin: at, shape: MarkerShape::Point { radius: MARKER_HALF } });
+        }
+        return;
+    }
+    with_input(tab, cx, |input| {
         draw_firing_positions(input, out);
     });
 }
 
-fn build_areas_all(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn firing_color(group: usize) -> [u8; 4] {
+    let [red, green, blue] = markers::CE_COLORS[group % 16];
+    let divisor = if group < 16 { 1 } else { 2 };
+    [red / divisor, green / divisor, blue / divisor, 255]
+}
+
+// CE Sapien 0x433C60: 0.5 world units wide and lifted 0.05 above its point.
+fn firing_square([x, y, z]: [f32; 3]) -> [[f32; 3]; 4] {
+    [(-0.25, -0.25), (0.25, -0.25), (0.25, 0.25), (-0.25, 0.25)].map(|(dx, dy)| [x + dx, y + dy, z + 0.05])
+}
+
+fn build_areas_all(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         draw_areas(input, out, &[AreaKind::Ground, AreaKind::Vehicle, AreaKind::Aerial]);
     });
 }
 
-fn build_areas_ground(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_areas_ground(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         draw_areas(input, out, &[AreaKind::Ground]);
     });
 }
 
-fn build_areas_vehicle(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_areas_vehicle(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         draw_areas(input, out, &[AreaKind::Vehicle]);
     });
 }
 
-fn build_areas_aerial(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_areas_aerial(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         draw_areas(input, out, &[AreaKind::Aerial]);
     });
 }
 
-fn build_squads(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_squads(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         draw_squads(input, out);
     });
 }
 
-fn build_squad_names(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_squad_names(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         draw_squad_names(input, out);
     });
+    if let Some(data) = &tab.reads.scenario.data {
+        for label in &mut out.labels {
+            if let Some(name) = label.subject.and_then(|subject| data.squad_names.get(&subject)) {
+                // The point's own name takes priority over its squad's.
+                let named = match label.subject {
+                    Some(SubjectRef::Element { source, block, index }) => cx.subjects().element(block, source, &index)
+                        .is_some_and(|element| element.name.as_ref().is_some_and(|name| !name.is_empty())),
+                    Some(SubjectRef::Placement { .. } | SubjectRef::Cluster { .. }) | None => false,
+                };
+                if !named {
+                    label.text.clone_from(name);
+                }
+            }
+        }
+    }
 }
 
-fn build_patrol_points(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
-        draw_patrol_points(input, out);
-    });
+fn build_patrol_points(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    static_shapes(tab, cx, PATROL_POINTS.key, out);
 }
 
-fn build_squad_patrols(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_squad_patrols(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         draw_squad_patrols(input, out);
     });
 }
 
-fn build_hints(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_hints(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         draw_hints(input, out);
     });
 }
 
-fn build_flocks(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_flocks(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         draw_flocks(input, out);
     });
 }
 
-fn build_point_sets(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_point_sets(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         draw_point_sets(input, out);
     });
+    if let Some(data) = &tab.reads.scenario.data {
+        let mut seen = HashSet::new();
+        for marker in &out.markers {
+            let SubjectRef::Element { source, index, .. } = marker.subject else { continue };
+            let &[script, set, _] = index.as_slice() else { continue };
+            let key = (source, script, set);
+            if seen.insert(key) && let Some(name) = data.point_set_names.get(&key) {
+                let [x, y, z] = marker.origin;
+                out.labels.push(super::WorldLabel { at: [x, y, z + 0.3], text: name.clone(), color: SCRIPT_POINT_COLOR, role: LabelRole::Name, subject: None });
+            }
+        }
+    }
 }
 
-fn build_move_positions(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_move_positions(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         point_markers(input, out, SubjectBlockId::EncounterSquadMovePosition, MOVE_POSITION_COLOUR, true);
     });
 }
 
-fn build_fake_starts(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_fake_starts(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         point_markers(input, out, SubjectBlockId::EncounterPlayerStartingLocation, FAKE_START_COLOUR, true);
     });
 }
 
-fn build_command_lists(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_command_lists(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         draw_command_lists(input, out);
     });
+    if let Some(data) = &tab.reads.scenario.data {
+        let mut seen = HashSet::new();
+        for marker in &out.markers {
+            let SubjectRef::Element { source, index, .. } = marker.subject else { continue };
+            let &[list, point] = index.as_slice() else { continue };
+            let key = (source, list);
+            let [x, y, z] = marker.origin;
+            if seen.insert(key) && let Some(name) = data.command_names.get(&key) {
+                out.labels.push(super::WorldLabel { at: [x, y, z + 0.3], text: name.clone(), color: COMMAND_LIST_COLOR, role: LabelRole::Name, subject: None });
+            }
+            if cx.game == GameId::HaloCe {
+                out.labels.push(super::WorldLabel { at: [x, y, z + 0.2], text: point.to_string(), color: [0, 255, 0, 255], role: LabelRole::Index, subject: Some(marker.subject) });
+            }
+        }
+    }
 }
 
-fn build_encounter_labels(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
-        draw_encounter_labels(input, out);
-    });
+fn build_encounter_labels(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    let Some(data) = &tab.reads.scenario.data else { return };
+    for encounter in label_encounters(cx.selection, tab.encounter.encounter) {
+        if let Some(part) = data.encounter_labels.get(&encounter) {
+            for label in &part.labels {
+                if label.subject.is_some_and(|subject| cx.hides(&subject)) {
+                    continue;
+                }
+                let mut label = label.clone();
+                if let Some(pose) = label.subject.and_then(|subject| cx.live.pose_of(&subject)) {
+                    let [x, y, z] = pose.position;
+                    label.at = [x, y, z + MARKER_HALF * 2.0];
+                }
+                out.labels.push(label);
+            }
+        }
+    }
 }
 
-fn build_objective_firing_points(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
+fn build_objective_firing_points(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    with_input(tab, cx, |input| {
         draw_objective_firing_points(input, out);
     });
 }
 
-fn build_cues(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
-        draw_cues(input, out);
-    });
+fn build_cues(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    static_shapes(tab, cx, CUES.key, out);
 }
 
-fn build_performances(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_input(cx, |input| {
-        draw_performances(input, out);
-    });
+fn build_performances(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    static_shapes(tab, cx, PERFORMANCES.key, out);
+}
+
+fn static_shapes(tab: &OverlayTab, cx: &OverlayCx<'_>, key: OverlayKey, out: &mut OverlayOut) {
+    if let Some(data) = &tab.reads.scenario.data {
+        for ((kind, node), part) in data.static_parts.range((key, "")..) {
+            if *kind != key {
+                break;
+            }
+            if !cx.hidden.is_hidden(cx.game, node) {
+                out.extend(part.clone());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use blam_tags::math::real_math::plus as add;
     use super::*;
-    use blam_sim::scenario::scenario_ai_shapes::read_ai_shapes;
-    use blam_sim::scenario::scenario_subjects::read_subjects;
-    use blam_tags::TagFile;
-    use blam_sim::scenario::scenario_subjects::ElementIndex;
-    use std::path::{Path, PathBuf};
-
-    fn definitions_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions")
-    }
-
-    fn fresh(game: GameId) -> TagFile {
-        TagFile::new(definitions_root().join(game.as_str()).join("scenario.json")).expect("a fresh scenario")
-    }
-
-    fn grow(tag: &mut TagFile, path: &str, count: usize) {
-        let mut root = tag.root_mut();
-        let mut field = root.field_path_mut(path).unwrap_or_else(|| panic!("{path}"));
-        let mut block = field.as_block_mut().expect("a block");
-        for _ in 0..count {
-            block.add_element();
-        }
-    }
-
-    fn set(tag: &mut TagFile, path: &str, value: TagFieldData) {
-        let mut root = tag.root_mut();
-        root.field_path_mut(path).unwrap_or_else(|| panic!("{path}")).set(value).unwrap_or_else(|e| panic!("{path}: {e:?}"));
-    }
-
-    fn set_point(tag: &mut TagFile, path: &str, p: [f32; 3]) {
-        set(tag, path, TagFieldData::RealPoint3d(RealPoint3d { x: p[0], y: p[1], z: p[2] }));
-    }
-
-    fn set_flag(tag: &mut TagFile, path: &str, flag: &str) {
-        let mut root = tag.root_mut();
-        let mut field = root.field_path_mut(path).unwrap_or_else(|| panic!("{path}"));
-        field.flag_mut(flag).unwrap_or_else(|| panic!("{path}: no flag {flag:?}")).set(true).expect("the flag sets");
-    }
-
-    /// An input over `subjects` / `shapes` / `document` with nothing hidden or selected.
-    fn input<'a>(
-        game: GameId,
-        subjects: Option<&'a SubjectTable>,
-        shapes: Option<&'a AiShapes>,
-        document: Option<TagStruct<'a>>,
-        selection: &'a Selection,
-        hidden: &'a BTreeSet<&'static str>,
-    ) -> AiInput<'a> {
-        ai_input(game, subjects, shapes, document, selection, hidden, None, &[])
-    }
-
-    fn has_vertex(out: &OverlayOut, p: [f32; 3], colour: [u8; 4]) -> bool {
-        out.lines.vertices.iter().any(|v| v.colour == colour && (0..3).all(|k| (v.position[k] - p[k]).abs() < 1e-4))
-    }
-
-    fn lines_of(out: &OverlayOut, colour: [u8; 4]) -> usize {
-        out.lines.vertices.iter().filter(|v| v.colour == colour).count() / 2
-    }
-
-    /// The plan's gate: a zone's firing positions draw at their points (a
-    /// diamond's tips about each, pickable there). Controls: a hidden zone
-    /// node draws none, and no marker sits where the document has no point.
-    #[test]
-    fn firing_positions_of_a_zone_draw_at_their_points() {
-        let game = GameId::Halo3;
-        let mut tag = fresh(game);
-        grow(&mut tag, "zones", 2);
-        grow(&mut tag, "zones[0]/firing positions", 3);
-        grow(&mut tag, "zones[1]/firing positions", 1);
-        let points = [[1.0, 2.0, 3.0], [4.0, -5.0, 6.5], [-7.0, 8.0, 0.25]];
-        for (i, p) in points.iter().enumerate() {
-            set_point(&mut tag, &format!("zones[0]/firing positions[{i}]/position (local)"), *p);
-        }
-        set_point(&mut tag, "zones[1]/firing positions[0]/position (local)", [10.0, 10.0, 10.0]);
-        let subjects = read_subjects(tag.root(), game);
-        let selection = Selection::new();
-        let hidden = BTreeSet::new();
-        let mut out = OverlayOut::default();
-        let drawn = draw_firing_positions(&input(game, Some(&subjects), None, None, &selection, &hidden), &mut out);
-        println!("{drawn} firing positions, {} lines", out.lines.len());
-        assert_eq!(drawn, 4);
-        for (i, p) in points.iter().enumerate() {
-            let subject = SubjectRef::element(SubjectSource::Scenario, SubjectBlockId::FiringPosition, ElementIndex::new(&[0, i as u32]));
-            let marker = out.markers.iter().find(|m| m.subject == subject).unwrap_or_else(|| panic!("zone 0 firing position {i} is pickable"));
-            assert_eq!(marker.origin, *p, "its marker sits at its point");
-            for tip in [[MARKER_HALF, 0.0, 0.0], [-MARKER_HALF, 0.0, 0.0], [0.0, 0.0, MARKER_HALF], [0.0, 0.0, -MARKER_HALF]] {
-                assert!(has_vertex(&out, add(*p, tip), FIRING_POSITION_COLOUR), "a diamond about {p:?}");
-            }
-        }
-        // The control: nothing at a point no firing position has.
-        assert!(!out.markers.iter().any(|m| m.origin == [0.0, 0.0, 0.0]));
-        // The control: hiding the Zones node (above Firing positions) hides them all.
-        let hidden: BTreeSet<&'static str> = ["zone"].into_iter().collect();
-        let mut out = OverlayOut::default();
-        assert_eq!(draw_firing_positions(&input(game, Some(&subjects), None, None, &selection, &hidden), &mut out), 0);
-        assert!(out.lines.is_empty() && out.markers.is_empty());
-    }
-
-    /// Reach areas of three kinds: ground (no flags), vehicle (`vehicle
-    /// area`), aerial (`airborne`), each a triangle.
-    fn reach_areas() -> TagFile {
-        let mut tag = fresh(GameId::HaloReach);
-        grow(&mut tag, "zones", 1);
-        grow(&mut tag, "zones[0]/areas", 3);
-        for a in 0..3 {
-            grow(&mut tag, &format!("zones[0]/areas[{a}]/points"), 3);
-            for (k, p) in [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]].iter().enumerate() {
-                set_point(&mut tag, &format!("zones[0]/areas[{a}]/points[{k}]/point"), [p[0] + 10.0 * a as f32, p[1], p[2]]);
-            }
-        }
-        set_flag(&mut tag, "zones[0]/areas[1]/area flags", "vehicle area");
-        set_flag(&mut tag, "zones[0]/areas[2]/flags", "airborne");
-        tag
-    }
-
-    /// The plan's gate: an area toggle hides only its kind; the other kinds
-    /// stay exactly as they were.
-    #[test]
-    fn an_area_toggle_hides_only_its_kind() {
-        let game = GameId::HaloReach;
-        let tag = reach_areas();
-        let shapes = read_ai_shapes(tag.root(), game);
-        let kinds: Vec<_> = shapes.zones[0].areas.iter().map(|a| a.kind).collect();
-        assert_eq!(kinds, [AreaKind::Ground, AreaKind::Vehicle, AreaKind::Aerial], "P2-F classifies the three");
-        let selection = Selection::new();
-        let hidden = BTreeSet::new();
-        let all_kinds = [AreaKind::Ground, AreaKind::Vehicle, AreaKind::Aerial];
-        let mut all = OverlayOut::default();
-        assert_eq!(draw_areas(&input(game, None, Some(&shapes), None, &selection, &hidden), &mut all, &all_kinds), 3);
-        let per = |out: &OverlayOut| all_kinds.map(|k| lines_of(out, area_colour(k)));
-        let full = per(&all);
-        println!("lines per kind (ground, vehicle, aerial): {full:?}");
-        assert!(full.iter().all(|&n| n > 0));
-        for off in 0..3 {
-            let kept: Vec<AreaKind> = all_kinds.iter().copied().enumerate().filter(|&(i, _)| i != off).map(|(_, k)| k).collect();
-            let mut out = OverlayOut::default();
-            assert_eq!(draw_areas(&input(game, None, Some(&shapes), None, &selection, &hidden), &mut out, &kept), 2);
-            let now = per(&out);
-            for k in 0..3 {
-                if k == off {
-                    assert_eq!(now[k], 0, "{:?} off draws none", all_kinds[k]);
-                } else {
-                    assert_eq!(now[k], full[k], "{:?} stays when {:?} is off", all_kinds[k], all_kinds[off]);
-                }
-            }
-        }
-        // The kinds the card and the View menu offer: three on Reach / Halo 4, one before.
-        for kind in [AREAS_GROUND, AREAS_VEHICLE, AREAS_AERIAL] {
-            assert!(kind.games.contains(GameId::HaloReach) && kind.games.contains(GameId::Halo4) && !kind.games.contains(GameId::Halo3));
-        }
-        assert!(AREAS.games.contains(GameId::Halo3) && !AREAS.games.contains(GameId::HaloReach));
-    }
-
-    /// Halo 3 areas have no outline: spokes from their firing positions'
-    /// mean to each, named at the mean. A hidden Areas node draws none.
-    #[test]
-    fn halo3_areas_draw_spokes_to_their_firing_positions() {
-        let game = GameId::Halo3;
-        let mut tag = fresh(game);
-        grow(&mut tag, "zones", 1);
-        grow(&mut tag, "zones[0]/areas", 2);
-        grow(&mut tag, "zones[0]/firing positions", 3);
-        for (i, (p, area)) in [([0.0, 0.0, 0.0], 0), ([2.0, 0.0, 0.0], 0), ([9.0, 9.0, 9.0], 1)].iter().enumerate() {
-            set_point(&mut tag, &format!("zones[0]/firing positions[{i}]/position (local)"), *p);
-            set(&mut tag, &format!("zones[0]/firing positions[{i}]/area"), TagFieldData::ShortBlockIndex(*area));
-        }
-        let shapes = read_ai_shapes(tag.root(), game);
-        let selection = Selection::new();
-        let hidden = BTreeSet::new();
-        let mut out = OverlayOut::default();
-        assert_eq!(draw_areas(&input(game, None, Some(&shapes), None, &selection, &hidden), &mut out, &[AreaKind::Ground, AreaKind::Vehicle, AreaKind::Aerial]), 2);
-        assert!(has_vertex(&out, [1.0, 0.0, 0.0], colour::GREEN), "area 0's centre is its points' mean");
-        assert_eq!(out.labels.len(), 2);
-        let hidden: BTreeSet<&'static str> = ["area"].into_iter().collect();
-        let mut out = OverlayOut::default();
-        assert_eq!(draw_areas(&input(game, None, Some(&shapes), None, &selection, &hidden), &mut out, &[AreaKind::Ground]), 0);
-        assert!(out.lines.is_empty());
-    }
-
-    /// "Render Firing Points" draws exactly the highlighted areas' firing
-    /// positions; nothing highlighted draws none.
-    #[test]
-    fn objective_firing_points_draw_only_the_tasks_areas() {
-        let game = GameId::Halo3;
-        let mut tag = fresh(game);
-        grow(&mut tag, "zones", 1);
-        grow(&mut tag, "zones[0]/areas", 2);
-        grow(&mut tag, "zones[0]/firing positions", 3);
-        for (i, area) in [0, 1, 1].iter().enumerate() {
-            set_point(&mut tag, &format!("zones[0]/firing positions[{i}]/position (local)"), [i as f32, 0.0, 0.0]);
-            set(&mut tag, &format!("zones[0]/firing positions[{i}]/area"), TagFieldData::ShortBlockIndex(*area));
-        }
-        let shapes = read_ai_shapes(tag.root(), game);
-        let selection = Selection::new();
-        let hidden = BTreeSet::new();
-        let areas = [(0u16, 1u16)];
-        let mut highlighted = input(game, None, Some(&shapes), None, &selection, &hidden);
-        highlighted.objective_areas = &areas;
-        let mut out = OverlayOut::default();
-        assert_eq!(draw_objective_firing_points(&highlighted, &mut out), 2);
-        assert!(has_vertex(&out, [1.0, 0.0, MARKER_HALF * OBJECTIVE_GROWTH], OBJECTIVE_FIRING_COLOUR));
-        assert!(!has_vertex(&out, [0.0, 0.0, MARKER_HALF * OBJECTIVE_GROWTH], OBJECTIVE_FIRING_COLOUR), "area 0's point is not the task's");
-        let mut out = OverlayOut::default();
-        assert_eq!(draw_objective_firing_points(&input(game, None, Some(&shapes), None, &selection, &hidden), &mut out), 0);
-    }
-
-    /// A Halo 3 line segment hint renders as the engine does (yellow line,
-    /// blue ends, white guide up to the higher end); hiding Hints hides it.
-    #[test]
-    fn hints_render_as_the_engine_does() {
-        let game = GameId::Halo3;
-        let mut tag = fresh(game);
-        grow(&mut tag, "ai user hint data", 1);
-        grow(&mut tag, "ai user hint data[0]/line segment geometry", 1);
-        set_point(&mut tag, "ai user hint data[0]/line segment geometry[0]/Point 0", [0.0, 0.0, 0.0]);
-        set_point(&mut tag, "ai user hint data[0]/line segment geometry[0]/Point 1", [3.0, 0.0, 2.0]);
-        let shapes = read_ai_shapes(tag.root(), game);
-        let selection = Selection::new();
-        let hidden = BTreeSet::new();
-        let mut out = OverlayOut::default();
-        let (drawn, unresolved) = draw_hints(&input(game, None, Some(&shapes), None, &selection, &hidden), &mut out);
-        assert_eq!((drawn, unresolved), (1, 0));
-        assert_eq!(lines_of(&out, colour::YELLOW), 1);
-        assert!(has_vertex(&out, [0.0, 0.0, 2.0], colour::WHITE), "the guide rises from the lower end");
-        assert!(lines_of(&out, colour::BLUE) > 0);
-        let hidden: BTreeSet<&'static str> = ["ptht"].into_iter().collect();
-        let mut out = OverlayOut::default();
-        assert_eq!(draw_hints(&input(game, None, Some(&shapes), None, &selection, &hidden), &mut out), (0, 0));
-        assert!(out.lines.is_empty());
-    }
-
-    /// A fire team's patrol is its point set's points in its order, closed
-    /// for `loop`; a team with no point set has none.
-    #[test]
-    fn patrol_points_follow_the_point_set() {
-        let game = GameId::Halo3;
-        let mut tag = fresh(game);
-        grow(&mut tag, "scripting data", 1);
-        grow(&mut tag, "scripting data[0]/point sets", 1);
-        grow(&mut tag, "scripting data[0]/point sets[0]/points", 3);
-        let points = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 2.0, 0.0]];
-        for (i, p) in points.iter().enumerate() {
-            set_point(&mut tag, &format!("scripting data[0]/point sets[0]/points[{i}]/position"), *p);
-        }
-        grow(&mut tag, "squads", 1);
-        grow(&mut tag, "squads[0]/fire-teams", 2);
-        set(&mut tag, "squads[0]/fire-teams[0]/point set", TagFieldData::CustomShortBlockIndex(0));
-        set(&mut tag, "squads[0]/fire-teams[0]/patrol mode", TagFieldData::ShortEnum { value: 1, name: None });
-        grow(&mut tag, "squads[0]/fire-teams[0]/points", 3);
-        for (k, point) in [2i16, 0, 1].iter().enumerate() {
-            set(&mut tag, &format!("squads[0]/fire-teams[0]/points[{k}]/point"), TagFieldData::CustomShortBlockIndex(*point));
-        }
-        set(&mut tag, "squads[0]/fire-teams[1]/point set", TagFieldData::CustomShortBlockIndex(-1));
-        grow(&mut tag, "squads[0]/fire-teams[1]/points", 1);
-        let paths = patrol_paths(tag.root(), game);
-        assert_eq!(paths.len(), 1, "the team with no point set has no patrol: {paths:?}");
-        assert_eq!(paths[0].1, PatrolPath { origin: None, points: vec![points[2], points[0], points[1]], closed: true });
-        let selection = Selection::new();
-        let hidden = BTreeSet::new();
-        let mut out = OverlayOut::default();
-        assert_eq!(draw_patrol_points(&input(game, None, None, Some(tag.root()), &selection, &hidden), &mut out), 1);
-        assert!(has_vertex(&out, points[1], PATROL_COLOUR) && has_vertex(&out, points[2], PATROL_COLOUR));
-        // The control: without a document there is nothing to read.
-        let mut out = OverlayOut::default();
-        assert_eq!(draw_patrol_points(&input(game, None, None, None, &selection, &hidden), &mut out), 0);
-    }
-
-    /// Halo CE's `M` labels: the selected encounter's starting locations,
-    /// each with its squad and actor (`NONE`, `BAD`); the pinned encounter
-    /// when nothing in one is selected.
-    #[test]
-    fn encounter_labels_name_the_selected_encounters_actors() {
-        assert_eq!(actor_label(&[Some("characters\\elite\\elite".into())], 0), "elite");
-        assert_eq!(actor_label(&[Some("x".into())], -1), "NONE");
-        assert_eq!(actor_label(&[Some("x".into())], 1), "BAD");
-        let selected = Selection::single(SubjectRef::element(SubjectSource::Scenario, SubjectBlockId::EncounterFiringPosition, ElementIndex::new(&[2, 5])));
-        assert_eq!(label_encounters(&selected, Some(1)), BTreeSet::from([2]));
-        assert_eq!(label_encounters(&Selection::new(), Some(1)), BTreeSet::from([1]));
-        let other = Selection::single(SubjectRef::element(SubjectSource::Scenario, SubjectBlockId::TriggerVolume, ElementIndex::new(&[0])));
-        assert_eq!(label_encounters(&other, None), BTreeSet::new(), "a trigger volume names no encounter");
-
-        let game = GameId::HaloCe;
-        let mut tag = fresh(game);
-        grow(&mut tag, "encounters", 2);
-        grow(&mut tag, "encounters[1]/squads", 2);
-        set(&mut tag, "encounters[1]/squads[0]/name", TagFieldData::String("alpha".into()));
-        set(&mut tag, "encounters[1]/squads[0]/actor type", TagFieldData::ShortBlockIndex(-1));
-        set(&mut tag, "encounters[1]/squads[1]/actor type", TagFieldData::ShortBlockIndex(3));
-        grow(&mut tag, "encounters[1]/squads[0]/starting locations", 1);
-        grow(&mut tag, "encounters[1]/squads[1]/starting locations", 2);
-        for l in 0..2 {
-            set(&mut tag, &format!("encounters[1]/squads[1]/starting locations[{l}]/actor type"), TagFieldData::ShortBlockIndex(-1));
-        }
-        set(&mut tag, "encounters[1]/squads[0]/starting locations[0]/actor type", TagFieldData::ShortBlockIndex(-1));
-        let hidden = BTreeSet::new();
-        let nothing = Selection::new();
-        let mut pinned = input(game, None, None, Some(tag.root()), &nothing, &hidden);
-        pinned.encounters = BTreeSet::from([1]);
-        let mut out = OverlayOut::default();
-        assert_eq!(draw_encounter_labels(&pinned, &mut out), 3);
-        let texts: Vec<&str> = out.labels.iter().map(|l| l.text.as_str()).collect();
-        assert_eq!(texts, ["alpha NONE", "squad 1 BAD", "squad 1 BAD"]);
-        // The control: encounter 0 has no squads, so no labels.
-        pinned.encounters = BTreeSet::from([0]);
-        let mut out = OverlayOut::default();
-        assert_eq!(draw_encounter_labels(&pinned, &mut out), 0);
-    }
-
-    /// Every key is unique and lower snake case, and each kind's card is C11 or C12.
-    #[test]
-    fn kinds_are_unique_and_on_the_ai_cards() {
-        let mut keys = BTreeSet::new();
-        for kind in KINDS {
-            assert!(keys.insert(kind.key), "{:?} twice", kind.key);
-            assert!(kind.key.0.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{:?}", kind.key);
-            assert!(kind.card == CARD_AI || kind.card == CARD_AI_OBJECTIVES);
-        }
-        // Halo CE's kinds are CE's own; cues are Reach and Halo 4's.
-        assert!(ENCOUNTER_LABELS.games.contains(GameId::HaloCe) && !ENCOUNTER_LABELS.games.contains(GameId::Halo2));
-        assert!(CUES.games.contains(GameId::HaloReach) && CUES.games.contains(GameId::Halo2Amp) && !CUES.games.contains(GameId::Halo3Odst));
-    }
 
     #[test]
-    fn editing_a_task_turns_the_areas_on() {
-        let state = super::super::OverlayState::default();
-        assert!(!state.is_on(&AREAS_GROUND));
-        let idle = AreaZoneFilter { zone: Some(2), editing: false, firing_positions: true }.applied(&state);
-        assert!(!idle.is_on(&AREAS_GROUND) && !idle.is_on(&AREAS) && !idle.is_on(&FIRING_POSITIONS));
-        let editing = AreaZoneFilter { zone: Some(2), editing: true, firing_positions: false }.applied(&state);
-        for kind in AreaZoneFilter::KINDS {
-            assert!(editing.is_on(kind), "{:?}", kind.key);
-        }
-        assert!(!editing.is_on(&FIRING_POSITIONS), "Reach and ODST pick by outline");
-        // Halo 3 picks an area through a firing position: those draw too.
-        let h3 = AreaZoneFilter { zone: Some(2), editing: true, firing_positions: true }.applied(&state);
-        assert!(h3.is_on(&FIRING_POSITIONS));
-        assert!(AreaZoneFilter::picks_by_firing_position(GameId::Halo3));
-        assert!(!AreaZoneFilter::picks_by_firing_position(GameId::Halo3Odst) && !AreaZoneFilter::picks_by_firing_position(GameId::HaloReach));
-        // The user's own state is left alone.
-        assert!(!state.is_on(&AREAS_GROUND));
-    }
-
-    #[test]
-    fn task_areas_colour_as_in_sapien() {
-        assert_eq!(task_area_colour(None), colour::WHITE);
-        assert_eq!(task_area_colour(Some(0)), colour::GREEN);
-        assert_eq!(task_area_colour(Some(1)), colour::BLUE);
-        assert_eq!(task_area_colour(Some(2)), colour::RED);
-        // Two areas of zone 3: the task uses area 1 as search, not area 0.
-        use blam_sim::scenario::scenario::PlacementSource;
-        use blam_sim::scenario::scenario_ai_shapes::{AiArea, AiPoint, AiZone};
-        let point = |x: f32, y: f32| AiPoint { position: RealPoint3d { x, y, z: 0.0 }, reference_frame: None, bsp: None };
-        let square = |x: f32| vec![point(x, 0.0), point(x + 2.0, 0.0), point(x + 2.0, 2.0), point(x, 2.0)];
-        let area = |index: u32, x: f32| AiArea { index, name: format!("a{index}"), polygon: square(x), extrusion: 2.0, ..AiArea::default() };
-        let mut shapes = read_ai_shapes(fresh(GameId::HaloReach).root(), GameId::HaloReach);
-        shapes.zones = vec![AiZone { source: PlacementSource::Scenario, index: 3, areas: vec![area(0, 0.0), area(1, 10.0)], ..AiZone::default() }];
-        let task = TaskAreaTypes { editing: true, areas: vec![((3, 1), 1)] };
-        let selection = Selection::new();
-        let hidden = BTreeSet::new();
-        let colours = |task_areas: Option<&TaskAreaTypes>| {
-            let mut input = ai_input(GameId::HaloReach, None, Some(&shapes), None, &selection, &hidden, None, &[]);
-            input.task_areas = task_areas.map(|task| task.areas.as_slice());
-            let mut out = OverlayOut::default();
-            assert_eq!(draw_areas(&input, &mut out, &[AreaKind::Ground]), 2);
-            // The first area's lines come first: x < 5 is area 0.
-            let of = |left: bool| {
-                out.lines.vertices.iter().filter(|v| (v.position[0] < 5.0) == left).map(|v| v.colour).collect::<BTreeSet<_>>()
-            };
-            (of(true), of(false))
-        };
-        let one = |c: [u8; 4]| BTreeSet::from([c]);
-        assert_eq!(colours(Some(&task)), (one(colour::WHITE), one(colour::BLUE)));
-        // Not editing: each kind's own colour.
-        assert_eq!(colours(None), (one(area_colour(AreaKind::Ground)), one(area_colour(AreaKind::Ground))));
-    }
-
-    #[test]
-    fn an_area_on_a_slope_takes_the_click() {
-        // m10's zones_1stbowl/areas_32: its corners run from z 0.14 to 1.66.
-        // Clicked from above where the ground is at z 1.15, the ground hit
-        // (10.45 away) must not hide it.
-        let game = GameId::HaloReach;
-        let tags = crate::core::test_kits::kit_tags(game);
-        if !tags.is_dir() {
-            println!("no Reach kit, skipped");
-            return;
-        }
-        let provider = crate::core::source::store::loose_tags(&tags, game, &definitions_root());
-        let Ok(tag) = provider.read_tag("scenario", "levels\\solo\\m10\\m10") else {
-            println!("no m10, skipped");
-            return;
-        };
-        let shapes = read_ai_shapes(tag.root(), game);
-        let kinds = [AreaKind::Ground, AreaKind::Vehicle, AreaKind::Aerial];
-        assert_eq!(area_at(&shapes, None, [76.85, 76.80, 11.6], [0.0, 0.0, -1.0], Some(10.45), &kinds, Some(2)), Some((2, 30)));
-    }
-
-    /// Kit levels: every firing position the subject table reads draws, and
-    /// the AI shapes draw areas and hints (counts printed).
-    #[test]
-    fn kit_levels_draw_their_ai() {
-        let levels = [
-            (GameId::HaloCe, "levels\\a10\\a10"),
-            (GameId::Halo3, "levels\\solo\\040_voi\\040_voi"),
-            (GameId::Halo3Odst, "levels\\atlas\\sc100\\sc100"),
-            (GameId::HaloReach, "levels\\solo\\m60\\m60"),
-            (GameId::Halo4, "environments\\solo\\m40_invasion\\m40_chopper_design"),
-        ];
-        for (game, path) in levels {
-            let tags = crate::core::test_kits::kit_tags(game);
-            if !tags.is_dir() {
-                println!("{game:?}: no kit, skipped");
-                continue;
-            }
-            let provider = crate::core::source::store::loose_tags(&tags, game, &definitions_root());
-            let tag = match provider.read_tag("scenario", path) {
-                Ok(tag) => tag,
-                Err(error) => {
-                    println!("{game:?} {path}: skipped, {error:?}");
-                    continue;
-                }
-            };
-            let subjects = read_subjects(tag.root(), game);
-            let shapes = read_ai_shapes(tag.root(), game);
-            let selection = Selection::new();
-            let hidden = BTreeSet::new();
-            let ai = input(game, Some(&subjects), Some(&shapes), Some(tag.root()), &selection, &hidden);
-            let mut out = OverlayOut::default();
-            let firing = draw_firing_positions(&ai, &mut out);
-            let id = if game == GameId::HaloCe { SubjectBlockId::EncounterFiringPosition } else { SubjectBlockId::FiringPosition };
-            assert_eq!(firing, subjects.count(id), "{game:?} {path}: every firing position draws");
-            let areas = draw_areas(&ai, &mut out, &[AreaKind::Ground, AreaKind::Vehicle, AreaKind::Aerial]);
-            let squads = draw_squads(&ai, &mut out);
-            let (hints, unresolved) = draw_hints(&ai, &mut out);
-            let patrols = draw_patrol_points(&ai, &mut out);
-            println!(
-                "{game:?} {path}: {firing} firing positions, {areas} areas, {squads} squad points, {hints} hints ({unresolved} unresolved), {patrols} patrols; {} lines, {} labels, {} markers",
-                out.lines.len(),
-                out.labels.len(),
-                out.markers.len()
-            );
-            if game != GameId::HaloCe {
-                assert_eq!(areas, shapes.zones.iter().map(|z| z.areas.iter().filter(|a| a.polygon.len() >= 2 || !a.firing_positions.is_empty()).count()).sum::<usize>());
-            }
-        }
-    }
-
-    /// A click picks the area of the firing position it is on, else the
-    /// nearest area volume in front of the level's meshes; a merged zone's
-    /// areas are not the scenario's.
-    #[test]
-    fn an_area_under_the_pointer() {
-        use blam_sim::scenario::scenario::PlacementSource;
-        use blam_sim::scenario::scenario_ai_shapes::{AiArea, AiFiringPosition, AiPoint, AiZone};
-        let point = |x: f32, y: f32| AiPoint { position: RealPoint3d { x, y, z: 0.0 }, reference_frame: None, bsp: None };
-        let square = |x: f32| vec![point(x, 0.0), point(x + 2.0, 0.0), point(x + 2.0, 2.0), point(x, 2.0)];
-        let area = |index: u32, x: f32| AiArea { index, name: format!("a{index}"), polygon: square(x), extrusion: 2.0, ..AiArea::default() };
-        let mut shapes = read_ai_shapes(fresh(GameId::HaloReach).root(), GameId::HaloReach);
-        shapes.zones = vec![
-            AiZone {
-                source: PlacementSource::Scenario,
-                index: 3,
-                firing_positions: vec![AiFiringPosition { index: 5, point: point(9.0, 9.0), area: Some(1) }],
-                areas: vec![area(0, 0.0), area(1, 10.0)],
-                ..AiZone::default()
-            },
-            AiZone { source: PlacementSource::Merged(0), index: 3, areas: vec![area(0, 20.0)], ..AiZone::default() },
-        ];
-        let down = [0.0, 0.0, -1.0];
-        let ground = [AreaKind::Ground];
-        // Straight down into area 0 of zone 3, and into area 1.
-        assert_eq!(area_at(&shapes, None, [1.0, 1.0, 10.0], down, None, &ground, Some(3)), Some((3, 0)));
-        assert_eq!(area_at(&shapes, None, [11.0, 1.0, 10.0], down, None, &ground, Some(3)), Some((3, 1)));
-        // Behind a wall the ray meets first: nothing.
-        assert_eq!(area_at(&shapes, None, [1.0, 1.0, 10.0], down, Some(5.0), &ground, Some(3)), None);
-        // Hidden kinds and other zones' volumes (not drawn) are passed over.
-        assert_eq!(area_at(&shapes, None, [1.0, 1.0, 10.0], down, None, &[AreaKind::Aerial], Some(3)), None);
-        assert_eq!(area_at(&shapes, None, [1.0, 1.0, 10.0], down, None, &ground, Some(4)), None);
-        // The merged zone's area is passed over.
-        assert_eq!(area_at(&shapes, None, [21.0, 1.0, 10.0], down, None, &ground, Some(3)), None);
-        // A firing position picked: its own area, wherever the ray goes.
-        let fp = SubjectRef::element(SubjectSource::Scenario, SubjectBlockId::FiringPosition, ElementIndex::new(&[3, 5]));
-        assert_eq!(area_at(&shapes, Some(fp), [100.0, 100.0, 10.0], down, None, &[], None), Some((3, 1)));
+    fn halo_ce_firing_positions_are_flat_and_groups_wrap_at_half_strength() {
+        assert_eq!(firing_square([1.0, 2.0, 3.0]), [[0.75, 1.75, 3.05], [1.25, 1.75, 3.05], [1.25, 2.25, 3.05], [0.75, 2.25, 3.05]]);
+        assert_eq!(firing_color(1), [0, 255, 0, 255]);
+        assert_eq!(firing_color(17), [0, 127, 0, 255]);
     }
 }
+

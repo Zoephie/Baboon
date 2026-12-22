@@ -1,65 +1,51 @@
-//! The scenario view's overlays: the markers, volumes, AI shapes,
-//! structure debug, light and sound shapes, ruler and grid drawn over the
-//! level (plan §1.5), with their labels and the shapes a click or a band
-//! picks. Owned by P2-A; each P2 package adds its own kind file
-//! (notes-p2-a.md §1 is the contract).
-//!
-//! - **A kind** is an [`OverlayKind`] in a kind file's `KINDS` slice, listed
-//!   in [`REGISTRY`]: a key, a label, the card whose checkbox turns it on,
-//!   its games, and a `build` fn that appends lines, labels and pickable
-//!   markers to an [`OverlayOut`] from what an [`OverlayCx`] holds.
-//! - **Drawing.** The lines go through P1-C's overlay pass
-//!   (`stages::overlay`, depth tested as Sapien's are; the see-through pass
-//!   only when the Layers card's toggle asks), so the
-//!   app and `level_shot` draw the same; the labels are egui text projected
-//!   from world space ([`labels`]); the markers join the click and band
-//!   candidates (`level::picking::pick_subject`, `editor::band_candidates`).
-//! - **Toggles** are the tab's ([`OverlayState`]): each kind's checkbox sits
-//!   on its card and, the same, in the toolbar's View menu ([`card_toggles`],
-//!   [`card_menu`]), so nothing needs a wheel or a middle button.
-//! - **Caching.** Kinds that read neither the view nor the pointer are built
-//!   once per change of the level, the toggles, the selection, the hover or
-//!   the hierarchy's hidden nodes; `dynamic` kinds every frame.
+//! Retained overlay pieces and their background reads, owned by the level tab.
 
-pub mod labels; // P2-A
+pub mod labels;
 pub mod occlusion;
-pub mod markers; // P2-A
-pub mod ai; // P2-B
-pub mod structure; // P2-C
-pub mod lights; // P2-D
-pub mod sound; // P2-D
-pub mod objects; // P2-E
-pub mod ruler; // P2-E
-pub mod grid; // P2-E
+pub mod markers;
+pub mod ai;
+pub mod structure;
+pub mod lights;
+pub mod sound;
+pub mod objects;
+pub mod ruler;
+pub mod grid;
 pub mod outside_bsp;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use blam_render::main::preview_load::LoadError;
+use blam_render::render::render_debug::{OverlayInput, OverlayLines, OverlayMesh};
+use blam_render::render::render_debug_structure::DebugColor;
+use blam_render::render::render_picking::AnalyticSubject;
+use blam_render::render::render_scene_patch::PlacementPose;
+use blam_render::render::render_world::WorldRef;
+use blam_render::render::views::render_view_frame::ViewId;
 use blam_sim::objects::object_placement::CreationOptions;
-use blam_sim::scenario::scenario_subjects::{SubjectBlockId, SubjectElement, SubjectTable};
-use blam_tags::TagFile;
-use blam_tags::game::GameId;
+use blam_sim::render::render_view::View;
+use blam_sim::scenario::scenario_subjects::{SubjectBlockId, SubjectElement, SubjectOrientation, SubjectRef, SubjectTable};
+use blam_sim::structures::structure_bsp_constants::ClusterReference;
+use blam_sim::tag_files::{TagKit, Tags};
+use blam_tags::game::{GameId, GameSet};
+use blam_tags::math::RealPoint3d;
 use eframe::egui;
 
-use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::editor::catalog;
-use blam_render::render::render_picking_placements::PlacementIndex;
-use crate::app::model_preview::next::editor::selection::{EditorTabState, Selection};
-use blam_sim::scenario::scenario_subjects::SubjectRef;
-use crate::app::model_preview::next::host::input::with_viewport_state;
+use crate::app::audio::scene::SceneView;
+use crate::app::model_preview::load::job::{JobKind, LoadJob};
+use crate::app::model_preview::next::camera::Focus;
+use crate::app::model_preview::next::editor::{catalog, selection_overlay};
+use crate::app::model_preview::next::editor::selection::Selection;
+use crate::app::model_preview::next::editor::sync::{LiveSync, ShownLevel};
 use crate::app::model_preview::next::host::sidebar::hierarchy::HierarchyState;
-use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, GameSet, ToolbarMenu};
-use crate::app::model_preview::next::host::state::with_tab_state;
-use blam_render::main::main_game::LoadedLevel;
-use blam_render::render::render_picking::AnalyticSubject;
-#[cfg(test)]
-use blam_render::render::render_debug::OverlayInput;
-// The engine's debug commands and glyphs, for the kind files.
-pub use blam_render::render::render_debug_commands::{
-    LabelRole, MARKER_HALF, WorldLabel, compose,
-};
+use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, ToolbarMenu, go_to};
 use crate::app::ui_kit::CheckboxUi as _;
+
+pub use blam_render::render::render_debug_commands::{FrameOverlay, LabelRole, MARKER_HALF, OverlayOut, WorldLabel};
+use blam_render::render::render_debug_commands::{KeptOverlay, compose};
+pub use lights::lighting;
+pub use sound::sound;
+pub use structure::palette_table;
 
 // ---------------------------------------------------------------------------
 // Card ids: kinds name their card without importing it.
@@ -94,7 +80,7 @@ pub const CARD_MEASURE: CardId = CardId("measure");
 pub struct OverlayKey(pub &'static str);
 
 /// Appends a kind's lines, labels and markers.
-pub type BuildFn = fn(&OverlayCx<'_>, &mut OverlayOut);
+pub type BuildFn = fn(&OverlayTab, &OverlayCx<'_>, &mut OverlayOut);
 
 /// One overlay.
 #[derive(Clone, Copy)]
@@ -107,7 +93,7 @@ pub struct OverlayKind {
     pub card: CardId,
     pub games: GameSet,
     pub default_on: bool,
-    /// Reads `cx.view` or `cx.pointer`: built every frame, never cached.
+    /// Has a per-view piece.
     pub dynamic: bool,
     pub build: BuildFn,
 }
@@ -129,14 +115,6 @@ pub const REGISTRY: &[&[OverlayKind]] = &[
     ruler::KINDS,
     grid::KINDS,
 ];
-
-/// Words `level_shot`'s `BABOON_LEVEL_OVERLAYS` accepts besides P1-C's
-/// (`placements`, `opaque`), `all` and the kinds' keys: the ones a P2
-/// package's own `level_shot` block reads. Add yours here through the lead
-/// (notes-p2-a.md §1.10).
-#[cfg(test)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only by the macOS-only tests"))]
-pub const EXTRA_SHOT_KEYS: &[&str] = &[];
 
 /// Every kind, in [`REGISTRY`] order.
 pub fn kinds() -> impl Iterator<Item = &'static OverlayKind> {
@@ -213,347 +191,581 @@ impl OverlayState {
     }
 }
 
-/// Run `f` on the tab's overlay state. `f` runs inside egui's memory lock:
-/// it must not call into the context.
-pub fn with_overlay_state<R>(ctx: &egui::Context, tab_key: &str, f: impl FnOnce(&mut OverlayState) -> R) -> R {
-    with_tab_state::<OverlayState, R>(ctx, tab_key, f)
+#[derive(Default)]
+pub struct OverlayTab {
+    pub state: OverlayState,
+    pub grid: grid::GridState,
+    pub ruler: ruler::RulerState,
+    pub structure: structure::StructureSettings,
+    pub encounter: ai::EncounterFocus,
+    pub objective: ai::ObjectiveHighlight,
+    pub task_areas: ai::TaskAreaTypes,
+    pub area_zone: ai::AreaZoneFilter,
+    kept: HashMap<(OverlayKey, Option<ViewId>), CachedPiece>,
+    panes: HashMap<ViewId, PaneOverlays>,
+    revision: u64,
+    reads: Reads,
 }
 
-/// The creation options the tab's level loads with.
-pub fn creation_options(ctx: &egui::Context, tab_key: &str) -> CreationOptions {
-    with_overlay_state(ctx, tab_key, |state| state.creation.clone())
-}
-
-/// Store `options` for the tab and, when they changed, ask the panel to
-/// load the level again with the zone set it shows. Whether they changed.
-pub fn set_creation(cx: &mut CardCx<'_, '_>, options: CreationOptions) -> bool {
-    let changed = cx.tab_state::<OverlayState, _>(|state| {
-        if state.creation == options {
-            false
-        } else {
-            state.creation = options;
-            true
-        }
-    });
-    if changed {
-        // The zone set shown, or the one a load in flight is bringing.
-        let shown = cx.loaded.as_ref().and_then(|loaded| loaded.selection);
-        let selection = cx.view.job.as_ref().map_or(shown, |job| job.selection);
-        cx.requests.selection = Some(selection);
-    }
-    changed
-}
-
-// ---------------------------------------------------------------------------
-// What a kind reads and writes
-
-/// What a kind's `build` reads.
-pub struct OverlayCx<'a> {
-    /// For a kind's own per-tab state (`with_tab_state(cx.ctx, cx.tab_key, ..)`).
-    pub ctx: &'a egui::Context,
-    pub tab_key: &'a str,
-    pub game: GameId,
-    pub loaded: &'a LoadedLevel,
-    /// The editor's copy of the scenario, for fields the subject table does
-    /// not read; `None` in a shot.
-    pub document: Option<&'a TagFile>,
-    pub index: &'a PlacementIndex,
-    pub selection: &'a Selection,
-    /// The hierarchy's hidden node keys (P1-D).
-    pub hidden_nodes: &'a BTreeSet<&'static str>,
-    pub state: &'a OverlayState,
-    /// This frame's view (dynamic kinds only).
-    pub view: &'a View,
-    /// The world point under the pointer (dynamic kinds only).
-    pub pointer: Option<[f32; 3]>,
-    /// The subject table re-read after an edit (P3-C's `LiveSync::subjects`);
-    /// `None`: the loaded level's.
-    pub subjects: Option<Arc<SubjectTable>>,
-}
-
-impl OverlayCx<'_> {
-    /// The level's merged subject table (the loader reads it).
-    pub fn subjects(&self) -> Option<&SubjectTable> {
-        self.subjects.as_deref().or(self.loaded.subjects.as_deref())
-    }
-
-    /// The table's elements of `id`, or none.
-    pub fn elements(&self, id: SubjectBlockId) -> &[SubjectElement] {
-        self.subjects().and_then(|table| table.block(id)).map(|block| block.elements.as_slice()).unwrap_or_default()
-    }
-
-    /// Whether the hierarchy hides `subject` (its node or one above it).
-    pub fn hides(&self, subject: &SubjectRef) -> bool {
-        if self.hidden_nodes.is_empty() {
-            return false;
-        }
-        let Some(row) = catalog::row_of_subject(self.game, subject) else { return false };
-        self.hidden_nodes.iter().any(|hidden| catalog::is_under(self.game, row.key, hidden))
-    }
-
+impl OverlayTab {
     pub fn is_on(&self, key: OverlayKey) -> bool {
         kind(key.0).is_some_and(|kind| self.state.is_on(kind))
     }
-
 }
 
-/// What kinds append: the engine's [`OverlayOut`](blam_render::render::render_debug_commands::OverlayOut)
-/// with this app's pickable markers.
-pub type OverlayOut = blam_render::render::render_debug_commands::OverlayOut<AnalyticSubject>;
-
-
-/// Every kind that is on and that `cx.game` has, in [`REGISTRY`] order.
-#[cfg(test)]
-pub fn build(cx: &OverlayCx<'_>) -> OverlayOut {
-    build_where(cx, |_| true)
+pub struct OverlayCx<'a> {
+    pub ctx: &'a egui::Context,
+    pub game: GameId,
+    pub shown: &'a ShownLevel,
+    pub world: WorldRef<'a>,
+    pub live: &'a LiveSync,
+    pub tags: &'a TagKit,
+    pub selection: &'a Selection,
+    pub hover: Option<SubjectRef>,
+    pub hidden: &'a HierarchyState,
+    pub view_id: ViewId,
+    pub view: &'a View,
+    pub pointer: Option<[f32; 3]>,
+    pub color: Option<DebugColor>,
+    pub sound: Option<Arc<SceneView>>,
 }
 
-/// As [`build`], only the kinds `keep` keeps.
-pub fn build_where(cx: &OverlayCx<'_>, keep: impl Fn(&OverlayKind) -> bool) -> OverlayOut {
-    let mut out = OverlayOut::default();
-    for kind in kinds_for(cx.game).filter(|kind| cx.state.is_on(kind) && keep(kind)) {
-        (kind.build)(cx, &mut out);
+impl OverlayCx<'_> {
+    pub fn hides(&self, subject: &SubjectRef) -> bool {
+        catalog::row_of_subject(self.game, subject).is_some_and(|row| self.hidden.is_hidden(self.game, row.key))
     }
-    out
+
+    fn subjects(&self) -> &SubjectTable {
+        &self.shown.level.scenario.subjects
+    }
+
+    fn elements(&self, id: SubjectBlockId) -> &[SubjectElement] {
+        self.subjects().block(id).map_or(&[], |block| &block.elements)
+    }
+
+    fn placed_element(&self, id: SubjectBlockId, element: &SubjectElement) -> Option<SubjectElement> {
+        let pose = self.live.pose_of(&SubjectRef::element(element.source, id, element.index))?;
+        let offset = blam_tags::math::real_math::minus(pose.position, element.position.to_array());
+        let mut element = element.clone();
+        let [x, y, z] = pose.position;
+        element.position = RealPoint3d { x, y, z };
+        match &mut element.shape {
+            blam_sim::scenario::scenario_subjects::SubjectShape::Sector { points, .. }
+            | blam_sim::scenario::scenario_subjects::SubjectShape::Polygon { points, .. } => {
+                for point in points {
+                    point.x += offset[0];
+                    point.y += offset[1];
+                    point.z += offset[2];
+                }
+            }
+            _ => {}
+        }
+        element.orientation = SubjectOrientation::Euler(pose.rotation);
+        Some(element)
+    }
 }
 
-// ---------------------------------------------------------------------------
-// The frame entry (the panel)
+pub struct OverlayDataCx<'a> {
+    pub ctx: &'a egui::Context,
+    pub shown: &'a ShownLevel,
+    pub tags: &'a TagKit,
+}
 
-/// One frame's overlay.
-pub type FrameOverlay = blam_render::render::render_debug_commands::FrameOverlay<AnalyticSubject>;
+struct Read<T> {
+    generation: Option<u64>,
+    job: Option<LoadJob<T>>,
+    data: Option<Arc<T>>,
+    note: Option<String>,
+}
 
-/// What the static kinds were built for.
-#[derive(Clone, Debug, PartialEq)]
-struct CacheKey {
-    level: u64,
-    /// The subject table, held by address (`lights::Pinned`): a re-read
-    /// after an edit is a new one.
-    subjects: Option<lights::Pinned>,
-    state: OverlayState,
+impl<T> Default for Read<T> {
+    fn default() -> Self {
+        Self { generation: None, job: None, data: None, note: None }
+    }
+}
+
+impl<T: Send + Sync + 'static> Read<T> {
+    fn service(&mut self, cx: &OverlayDataCx<'_>, work: impl FnOnce(&ShownLevel, &Tags) -> Result<T, LoadError> + Send + 'static) {
+        if self.generation != Some(cx.shown.generation) {
+            let shown = ShownLevel { level: Arc::clone(&cx.shown.level), index: Arc::clone(&cx.shown.index), generation: cx.shown.generation };
+            let tags = cx.tags.tags();
+            *self = Self {
+                generation: Some(cx.shown.generation),
+                job: Some(LoadJob::start(cx.ctx, JobKind::Small, true, move |job| {
+                    job.cancel.watch(tags.view());
+                    job.cancel.check()?;
+                    let result = work(&shown, &tags);
+                    job.cancel.check()?;
+                    result
+                })),
+                data: None,
+                note: None,
+            };
+        }
+        if let Some(result) = self.job.as_mut().and_then(LoadJob::poll) {
+            self.job = None;
+            match result {
+                Ok(data) => self.data = Some(Arc::new(data)),
+                Err(LoadError::Failed(note)) => self.note = Some(note),
+                Err(LoadError::Cancelled) => self.generation = None,
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Reads {
+    generation: Option<u64>,
+    lighting: Read<lights::LightingData>,
+    sound: Read<sound::SoundData>,
+    remastered: bool,
+    scenario: Read<ai::ScenarioOverlayData>,
+    markers: Read<markers::MarkerModels>,
+    palettes: Read<structure::ClusterPaletteTable>,
+    pathfinding: Read<structure::PathfindingData>,
+    collision: Read<OverlayOut>,
+    outline: Read<OverlayOut>,
+    models: Read<objects::DebugModels>,
+}
+
+impl Reads {
+    fn reset(&mut self, generation: u64) {
+        if self.generation != Some(generation) {
+            *self = Self { generation: Some(generation), ..Self::default() };
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Default)]
+struct SubjectKey {
     selection: Selection,
     hover: Option<SubjectRef>,
     hidden: BTreeSet<&'static str>,
-    /// The AI Objectives window's zone: the areas drawn change with it.
-    area_zone: ai::AreaZoneFilter,
-    /// The task it edits: the areas' colours change with it.
-    task_areas: ai::TaskAreaTypes,
+    poses: Vec<(SubjectRef, PlacementPose)>,
 }
 
-/// The tab's built static kinds.
-#[derive(Clone, Default)]
-struct OverlayCache {
-    key: Option<CacheKey>,
-    statics: Arc<OverlayOut>,
-}
-
-/// The tab's overlay for this frame: the static kinds from the cache when
-/// nothing they read changed, the dynamic kinds built now. Before input the
-/// panel needs only the pick markers; it can skip copying cached lines and labels.
-#[allow(clippy::too_many_arguments)]
-pub fn frame_overlay(
-    ctx: &egui::Context,
-    tab_key: &str,
-    document: Option<&TagFile>,
-    loaded: &LoadedLevel,
-    index: &PlacementIndex,
-    selection: &Selection,
-    hover: Option<SubjectRef>,
-    view: &View,
-    subjects: Option<Arc<SubjectTable>>,
-    pick_only: bool,
-) -> Arc<FrameOverlay> {
-    let game = loaded.level.scenario.game;
-    // While a task is edited in the AI Objectives window its areas draw,
-    // whatever the area checkboxes say.
-    let area_zone = with_tab_state::<ai::AreaZoneFilter, _>(ctx, tab_key, |filter| *filter);
-    let state = with_overlay_state(ctx, tab_key, |state| area_zone.applied(state));
-    let hidden = with_tab_state::<HierarchyState, _>(ctx, tab_key, |state| state.hidden.clone());
-    let pointer = with_viewport_state(ctx, tab_key, |state| state.pointer_world);
-    let subjects_at = subjects.as_ref().or(loaded.subjects.as_ref()).map(lights::Pinned::of);
-    let key = CacheKey {
-        level: loaded.id,
-        subjects: subjects_at,
-        state: state.clone(),
-        selection: selection.clone(),
-        hover,
-        hidden: hidden.clone(),
-        area_zone,
-        task_areas: with_tab_state::<ai::TaskAreaTypes, _>(ctx, tab_key, |task| task.clone()),
-    };
-    let cx = OverlayCx {
-        ctx,
-        tab_key,
-        game,
-        loaded,
-        document,
-        index,
-        selection,
-        hidden_nodes: &hidden,
-        state: &state,
-        view,
-        pointer,
-        subjects,
-    };
-    let cached = with_tab_state::<OverlayCache, _>(ctx, tab_key, |cache| (cache.key.as_ref() == Some(&key)).then(|| Arc::clone(&cache.statics)));
-    let statics = match cached {
-        Some(statics) => statics,
-        None => {
-            let statics = Arc::new(build_where(&cx, |kind| !kind.dynamic));
-            let stored = Arc::clone(&statics);
-            with_tab_state::<OverlayCache, _>(ctx, tab_key, move |cache| {
-                cache.key = Some(key);
-                cache.statics = stored;
-            });
-            statics
+impl SubjectKey {
+    fn of(cx: &OverlayCx<'_>) -> Self {
+        Self {
+            selection: cx.selection.clone(),
+            hover: cx.hover,
+            hidden: cx.hidden.hidden.clone(),
+            poses: cx.selection.iter().filter_map(|subject| Some((*subject, cx.live.pose_of(subject)?))).collect(),
         }
-    };
-    let mut out = if pick_only && !blam_render::render::render::frame_caches_off("campaign_ui") {
-        OverlayOut { markers: statics.markers.clone(), ..OverlayOut::default() }
-    } else {
-        (*statics).clone()
-    };
-    let caches_off = blam_render::render::render::frame_caches_off("campaign_pick");
-    let markers_only = pick_only && !caches_off;
-    out.extend(build_where(&cx, |kind| {
-        // These producers append only drawing geometry. Their render-time
-        // pass still runs with the camera and selection after input.
-        kind.dynamic
-            && !(markers_only
-                && matches!(kind.key, grid::GRID | structure::STRUCTURE_COLLISION | objects::COLLISION_MODELS | objects::PHYSICS_MODELS))
-    }));
-    if markers_only && cx.is_on(grid::GRID) {
-        // Held height can be initialized by the pre-input pointer, so follow
-        // it here even though the grid's geometry has no pick markers.
-        grid::follow_pointer(&cx);
     }
-    // Sapien's automatic wireframe with the camera outside the BSP (no
-    // toggle: `debug_structure_automatic` is on and on no menu).
-    if caches_off {
-        if let Some(outside) = outside_bsp::frame(ctx, tab_key, loaded, view.position) {
-            out.extend(outside);
+
+    fn for_kind(&self, selection: bool, hover: bool) -> Self {
+        Self {
+            selection: if selection { self.selection.clone() } else { Selection::new() },
+            hover: if hover { self.hover } else { None },
+            hidden: self.hidden.clone(),
+            poses: self.poses.clone(),
         }
-    } else {
-        outside_bsp::append_frame(ctx, tab_key, loaded, view.position, markers_only, &mut out);
     }
-    Arc::new(FrameOverlay { out, see_through: state.see_through, labels: state.labels })
+
+    fn matches(&self, before: &Self, selection: bool, hover: bool) -> bool {
+        self.hidden == before.hidden && self.poses == before.poses
+            && (!selection || self.selection == before.selection)
+            && (!hover || self.hover == before.hover)
+    }
 }
 
+#[derive(PartialEq)]
+enum KindKey {
+    Level,
+    Subjects,
+    Encounter(ai::EncounterFocus),
+    Areas(ai::AreaZoneFilter, ai::TaskAreaTypes),
+    Objective(ai::ObjectiveHighlight),
+    Grid(Option<[f32; 3]>, f32),
+    Ruler(ruler::RulerState, Option<[f32; 3]>),
+    Portals(u8),
+    Planes(Vec<structure::CollisionPlane>),
+    Pvs(Option<ClusterReference>),
+    Palette(Option<structure::ClusterPaletteKind>, bool),
+    Read(bool),
+    Objects(bool, bool, u64),
+    CeFiring(Option<ClusterReference>, bool),
+    SoundScene(ScenePublication),
+}
 
-// ---------------------------------------------------------------------------
-// Widgets
+// SceneView carries a read-only publication, replaced when the mixer answers.
+struct ScenePublication(Option<Arc<SceneView>>);
 
-/// One kind's checkbox (absent when the tab's game lacks it). Whether it
-/// changed.
-pub fn kind_toggle(ui: &mut egui::Ui, cx: &CardCx<'_, '_>, key: OverlayKey) -> bool {
-    let Some(kind) = kind(key.0).filter(|kind| kind.games.admits(cx.game)) else { return false };
-    let mut on = cx.tab_state::<OverlayState, _>(|state| state.is_on(kind));
+impl PartialEq for ScenePublication {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            (None, Some(_)) | (Some(_), None) => false,
+        }
+    }
+}
+
+struct CachedPiece {
+    generation: u64,
+    supplement: bool,
+    marker_models: bool,
+    encounter: Option<ai::EncounterFocus>,
+    state: KindKey,
+    subjects: Option<SubjectKey>,
+    piece: Arc<KeptOverlay>,
+    meshes: Vec<OverlayMesh>,
+}
+
+#[derive(Default)]
+struct PaneOverlays {
+    last_seen: u64,
+    analytic_pieces: Vec<Arc<[AnalyticSubject]>>,
+    analytic: Arc<[AnalyticSubject]>,
+    input_pieces: Vec<Arc<KeptOverlay>>,
+    input_subjects: SubjectKey,
+    input_generation: Option<u64>,
+    input_colors: Option<ColorKey>,
+    input_gizmo: Option<Arc<OverlayLines>>,
+    input: Arc<OverlayInput>,
+    selection_overlay: OverlayInput,
+    selection_markers: Arc<[AnalyticSubject]>,
+    only: Option<Arc<[u32]>>,
+    labels: occlusion::LabelPane,
+}
+
+impl PaneOverlays {
+    fn keep_analytic(&mut self, pieces: &[Arc<KeptOverlay>]) {
+        let marker_parts = || pieces.iter().map(|part| &part.markers).filter(|markers| !markers.is_empty());
+        let mut current = marker_parts();
+        if self.analytic_pieces.iter().all(|part| current.next().is_some_and(|markers| Arc::ptr_eq(part, markers))) && current.next().is_none() {
+            return;
+        }
+        self.analytic_pieces = marker_parts().cloned().collect();
+        self.analytic = self.analytic_pieces.iter().flat_map(|part| part.iter().cloned()).collect();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct ColorKey {
+    generation: u64,
+    color: DebugColor,
+    from: Option<ClusterReference>,
+}
+
+fn same_pieces(a: &[Arc<KeptOverlay>], b: &[Arc<KeptOverlay>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b))
+}
+
+fn same_lines(a: &Option<Arc<OverlayLines>>, b: &Option<Arc<OverlayLines>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        (None, Some(_)) | (Some(_), None) => false,
+    }
+}
+
+fn kind_key(tab: &OverlayTab, cx: &OverlayCx<'_>, key: OverlayKey) -> KindKey {
+    match key {
+        grid::GRID => KindKey::Grid(tab.grid.at.map(|at| grid::snapped(at, tab.grid.spacing)), tab.grid.spacing),
+        ruler::RULER => KindKey::Ruler(tab.ruler, (tab.ruler.a.is_some() && tab.ruler.b.is_none()).then_some(cx.pointer).flatten()),
+        structure::PORTALS => KindKey::Portals(tab.structure.portal_transparency),
+        structure::COLLISION_PLANES => KindKey::Planes(tab.structure.planes.clone()),
+        structure::PVS => KindKey::Pvs(structure::pvs_from(tab, cx)),
+        structure::UNPAINTED_CLUSTERS => KindKey::Palette(tab.structure.palette_for(cx.game), tab.reads.palettes.data.is_some()),
+        structure::STRUCTURE_COLLISION => KindKey::Read(tab.reads.collision.data.is_some()),
+        structure::PATHFINDING => KindKey::Read(tab.reads.pathfinding.data.is_some()),
+        outside_bsp::OUTLINE => KindKey::Read(tab.reads.outline.data.is_some()),
+        objects::COLLISION_MODELS | objects::PHYSICS_MODELS => KindKey::Objects(tab.is_on(objects::ONLY_SELECTED), tab.reads.models.data.is_some(), objects::pose_revision(cx)),
+        objects::MARKER_HANDLES | objects::BOUNDING_SPHERES | objects::OBJECT_NAMES => {
+            KindKey::Objects(tab.is_on(objects::ONLY_SELECTED), true, objects::pose_revision(cx))
+        }
+        sound::SCENE_SOUND_OWNERS => KindKey::SoundScene(ScenePublication(cx.sound.clone())),
+        _ if lights::KINDS.iter().any(|kind| kind.key == key) => KindKey::Read(tab.reads.lighting.data.is_some()),
+        _ if sound::KINDS.iter().any(|kind| kind.key == key) => KindKey::Read(tab.reads.sound.data.is_some()),
+        key if key == ai::FIRING_POSITIONS.key && cx.game == GameId::HaloCe => {
+            KindKey::CeFiring(cx.shown.level.cluster_at(cx.view.position), tab.is_on(ai::ENCOUNTER_LABELS.key))
+        }
+        key if ai::AreaZoneFilter::KINDS.iter().any(|kind| kind.key == key) || key == ai::FIRING_POSITIONS.key => {
+            KindKey::Areas(tab.area_zone, tab.task_areas.clone())
+        }
+        key if key == ai::OBJECTIVE_FIRING_POINTS.key => KindKey::Objective(tab.objective.clone()),
+        key if key == ai::ENCOUNTER_LABELS.key => KindKey::Encounter(tab.encounter),
+        key if structure::KINDS.iter().any(|kind| kind.key == key) => KindKey::Level,
+        _ => KindKey::Subjects,
+    }
+}
+
+fn service_reads(tab: &mut OverlayTab, cx: &OverlayCx<'_>, picking: bool, outline: bool) {
+    let now = cx.ctx.cumulative_frame_nr();
+    tab.panes.retain(|_, pane| now.saturating_sub(pane.last_seen) <= 1);
+    tab.kept.retain(|(_, view), piece| {
+        piece.generation == cx.shown.generation && view.is_none_or(|view| view == cx.view_id || tab.panes.contains_key(&view))
+    });
+    tab.panes.entry(cx.view_id).or_default().last_seen = now;
+    tab.reads.reset(cx.shown.generation);
+    let data = OverlayDataCx { ctx: cx.ctx, shown: cx.shown, tags: cx.tags };
+    if kinds_for(cx.game).any(|kind| tab.state.is_on(kind) && ai::uses_supplement(kind.key)) {
+        tab.reads.scenario.service(&data, ai::ScenarioOverlayData::read);
+    }
+    if cx.game == GameId::HaloCe && kinds_for(cx.game).any(|kind| tab.state.is_on(kind) && markers::uses_model(kind.key)) {
+        tab.reads.markers.service(&data, |_, tags| Ok(markers::MarkerModels::load(tags)));
+    }
+    if !picking {
+        structure::service(tab, &data);
+        if lights::KINDS.iter().any(|kind| tab.state.is_on(kind)) {
+            lighting(tab, &data);
+        }
+        if sound::KINDS.iter().any(|kind| kind.key != sound::SCENE_SOUND_OWNERS && tab.state.is_on(kind)) {
+            sound(tab, &data);
+        }
+        objects::service(tab, &data);
+        if outline {
+            outside_bsp::service(tab, &data);
+        }
+    }
+}
+
+fn pieces(tab: &mut OverlayTab, cx: &OverlayCx<'_>, picking: bool) -> Vec<Arc<KeptOverlay>> {
+    let outline = !picking && outside_bsp::wanted(cx);
+    service_reads(tab, cx, picking, outline);
+    if !picking && tab.is_on(grid::GRID) {
+        tab.grid.follow(cx.pointer);
+    }
+    let selected = SubjectKey::of(cx);
+    let mut result = Vec::new();
+    for kind in kinds_for(cx.game).chain(outline.then_some(&outside_bsp::KIND)) {
+        let key = kind.key;
+        let pickable = markers::KINDS.iter().chain(ai::KINDS).any(|kind| kind.key == key)
+            || matches!(key, lights::LIGHT_VOLUMES | lights::CUBEMAPS | lights::AIRPROBES | sound::SOUND_SCENERY);
+        let on = key == outside_bsp::OUTLINE || tab.state.is_on(kind) || tab.area_zone.enables(kind);
+        if !on || (picking && !pickable) || key == objects::ONLY_SELECTED {
+            continue;
+        }
+        let settings = kind_key(tab, cx, key);
+        let reads_subjects = pickable || matches!(key, objects::MARKER_HANDLES | objects::BOUNDING_SPHERES | objects::COLLISION_MODELS
+            | objects::PHYSICS_MODELS | objects::OBJECT_NAMES)
+            || lights::KINDS.iter().chain(sound::KINDS).any(|kind| kind.key == key);
+        let slot = (key, by_view(kind, cx));
+        let see_through = tab.state.see_through && key != outside_bsp::OUTLINE;
+        let ce_model = cx.game == GameId::HaloCe && markers::uses_model(key);
+        let ce_firing = cx.game == GameId::HaloCe && key == ai::FIRING_POSITIONS.key;
+        let reads_hover = ce_model || ce_firing;
+        let reads_selection = reads_hover || key == ai::ENCOUNTER_LABELS.key
+            || matches!(settings, KindKey::Objects(true, _, _));
+        let marker_models = ce_model && tab.reads.markers.data.is_some();
+        let encounter = ce_model.then_some(tab.encounter);
+        let supplement = (ai::uses_supplement(key) || ce_model) && tab.reads.scenario.data.is_some();
+        let held = tab.kept.get_mut(&slot).filter(|piece| {
+            piece.generation == cx.shown.generation && piece.state == settings
+                && (!reads_subjects || piece.subjects.as_ref().is_some_and(|before| selected.matches(before, reads_selection, reads_hover)))
+                && piece.supplement == supplement && piece.marker_models == marker_models && piece.encounter == encounter
+        });
+        if let Some(held) = held {
+            if held.piece.piece.see_through != see_through {
+                Arc::make_mut(&mut held.piece).piece.see_through = see_through;
+            }
+            result.push(Arc::clone(&held.piece));
+            continue;
+        }
+        let mut out = OverlayOut::default();
+        (kind.build)(tab, cx, &mut out);
+        let meshes = markers::meshes(tab, cx, key, &mut out);
+        let piece = Arc::new(out.keep(see_through));
+        result.push(Arc::clone(&piece));
+        tab.kept.insert(slot, CachedPiece {
+            generation: cx.shown.generation, supplement, marker_models, encounter,
+            state: settings, subjects: reads_subjects.then(|| selected.for_kind(reads_selection, reads_hover)), piece, meshes,
+        });
+    }
+    result
+}
+
+fn by_view(kind: &OverlayKind, cx: &OverlayCx<'_>) -> Option<ViewId> {
+    (kind.dynamic || (kind.key == ai::FIRING_POSITIONS.key && cx.game == GameId::HaloCe)).then_some(cx.view_id)
+}
+
+pub fn analytic_subjects(tab: &mut OverlayTab, cx: &OverlayCx<'_>) -> Arc<[AnalyticSubject]> {
+    let parts = pieces(tab, cx, true);
+    let pane = tab.panes.entry(cx.view_id).or_default();
+    pane.keep_analytic(&parts);
+    Arc::clone(&pane.analytic)
+}
+
+pub fn frame_overlay(tab: &mut OverlayTab, cx: &OverlayCx<'_>) -> FrameOverlay {
+    FrameOverlay { kept: pieces(tab, cx, false), labels: tab.state.labels }
+}
+
+pub fn overlay_input(tab: &mut OverlayTab, cx: &OverlayCx<'_>, frame: &FrameOverlay, gizmo: Option<Arc<OverlayLines>>) -> Arc<OverlayInput> {
+    let colors = cx.color.filter(|color| matches!(color, DebugColor::Palette(_) | DebugColor::Pvs)).and_then(|color| {
+        tab.reads.palettes.data.as_ref()?;
+        let from = if color == DebugColor::Pvs { Some(structure::pvs_from(tab, cx)?) } else { None };
+        Some(ColorKey { generation: cx.shown.generation, color, from })
+    });
+    let subjects = SubjectKey::of(cx);
+    let only = tab.is_on(objects::ONLY_SELECTED);
+    let pane = tab.panes.entry(cx.view_id).or_default();
+    if only {
+        if pane.only.is_none() || pane.input_generation != Some(cx.shown.generation) || pane.input_subjects.selection != subjects.selection {
+            pane.only = Some(selected_slots(cx));
+        }
+    } else {
+        pane.only = None;
+    }
+    if pane.input_generation == Some(cx.shown.generation) && same_pieces(&frame.kept, &pane.input_pieces)
+        && subjects == pane.input_subjects && colors == pane.input_colors && same_lines(&gizmo, &pane.input_gizmo)
+    {
+        return Arc::clone(&pane.input);
+    }
+    pane.keep_analytic(&frame.kept);
+    if pane.input_generation != Some(cx.shown.generation) || subjects != pane.input_subjects || !Arc::ptr_eq(&pane.analytic, &pane.selection_markers) {
+        pane.selection_overlay = selection_overlay(cx.shown, cx.world, cx.selection, cx.hover, &pane.analytic);
+        pane.selection_markers = pane.analytic.clone();
+    }
+    let mut input = compose(frame, &pane.selection_overlay);
+    if let Some(grid) = tab.kept.get(&(grid::GRID, Some(cx.view_id))).filter(|grid| frame.kept.iter().any(|part| Arc::ptr_eq(part, &grid.piece))) {
+        input.under = Some(Arc::clone(&grid.piece.piece.lines));
+        input.pieces.retain(|piece| !Arc::ptr_eq(&piece.lines, &grid.piece.piece.lines));
+    }
+    input.on_top = gizmo.clone();
+    // Use frame order, rather than iteration order of the cache.
+    for kind in kinds_for(cx.game) {
+        let slot = (kind.key, by_view(kind, cx));
+        if let Some(cached) = tab.kept.get(&slot).filter(|cached| frame.kept.iter().any(|part| Arc::ptr_eq(part, &cached.piece))) {
+            input.meshes.extend(cached.meshes.iter().cloned());
+        }
+    }
+    if cx.game == GameId::HaloCe {
+        // All normal-marker underlays precede the depth-tested marker pass.
+        input.meshes.sort_by_key(|mesh| mesh.depth_test);
+    }
+    input.cluster_colors = if colors == pane.input_colors {
+        pane.input.cluster_colors.clone()
+    } else {
+        colors.and_then(|key| structure::colors(tab.reads.palettes.data.as_deref()?, cx, key.color, key.from))
+    };
+    tab.revision = tab.revision.wrapping_add(1);
+    input.revision = tab.revision;
+    pane.input_pieces.clone_from(&frame.kept);
+    pane.input_subjects = subjects;
+    pane.input_generation = Some(cx.shown.generation);
+    pane.input_colors = colors;
+    pane.input_gizmo = gizmo;
+    pane.input = Arc::new(input);
+    Arc::clone(&pane.input)
+}
+
+pub fn only_selected(tab: &OverlayTab, cx: &OverlayCx<'_>) -> Option<Arc<[u32]>> {
+    if !tab.is_on(objects::ONLY_SELECTED) {
+        return None;
+    }
+    Some(tab.panes.get(&cx.view_id)
+        .filter(|pane| pane.input_generation == Some(cx.shown.generation) && &pane.input_subjects.selection == cx.selection)
+        .and_then(|pane| pane.only.clone())
+        .unwrap_or_else(|| selected_slots(cx)))
+}
+
+fn selected_slots(cx: &OverlayCx<'_>) -> Arc<[u32]> {
+    let mut slots = cx.selection.iter().flat_map(|subject| cx.shown.index.instances_of(subject)).copied().collect::<Vec<_>>();
+    slots.sort_unstable();
+    slots.dedup();
+    slots.into()
+}
+
+pub fn set_creation(cx: &mut CardCx<'_, '_>, options: CreationOptions) -> bool {
+    let creation = &mut cx.tab.overlays.state.creation;
+    if *creation == options {
+        return false;
+    }
+    *creation = options;
+    true
+}
+
+pub fn kind_toggle(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, key: OverlayKey) -> bool {
+    let Some(kind) = kind(key.0).filter(|kind| kind.games.admits(cx.game())) else { return false };
+    let state = &mut cx.tab.overlays.state;
+    let mut on = state.is_on(kind);
     let changed = ui.baboon_checkbox(&mut on, kind.label).changed();
     if changed {
-        cx.tab_state::<OverlayState, _>(|state| state.set_on(kind, on));
+        state.set_on(kind, on);
     }
     changed
 }
 
-/// A checkbox per kind of `card` the tab's game has.
-pub fn card_toggles(ui: &mut egui::Ui, cx: &CardCx<'_, '_>, card: CardId) {
-    for kind in kinds_of_card(card, cx.game) {
+pub fn card_toggles(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, card: CardId) {
+    for kind in kinds_of_card(card, cx.game()) {
         kind_toggle(ui, cx, kind.key);
     }
-}
-
-/// In the View menu: the same checkboxes as [`card_toggles`].
-pub fn card_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &CardCx<'_, '_>, card: CardId) {
-    if menu != ToolbarMenu::View || kinds_of_card(card, cx.game).next().is_none() {
-        return;
-    }
-    ui.separator();
-    card_toggles(ui, cx, card);
-}
-
-/// Labels and see-through, for every overlay of the tab.
-pub fn global_toggles(ui: &mut egui::Ui, cx: &CardCx<'_, '_>) {
-    let (mut labels, mut see_through) = cx.tab_state::<OverlayState, _>(|state| (state.labels, state.see_through));
-    let labels_changed = ui.baboon_checkbox(&mut labels, "Overlay labels").on_hover_text("Names, indices and comment text over the markers").changed();
-    let see_changed =
-        ui.baboon_checkbox(&mut see_through, "See-through overlays").on_hover_text("Draw the parts of markers and volumes behind geometry, faint").changed();
-    if labels_changed || see_changed {
-        cx.tab_state::<OverlayState, _>(|state| {
-            state.labels = labels;
-            state.see_through = see_through;
-        });
-    }
-}
-
-/// The tab's level's subject table, from a card.
-pub fn card_subjects<'c>(cx: &'c CardCx<'_, '_>) -> Option<&'c SubjectTable> {
-    cx.loaded.as_ref().and_then(|loaded| loaded.subjects.as_deref())
-}
-
-/// Stand the camera off `point` (`radius` around it), as Go To does.
-pub fn go_to(cx: &mut CardCx<'_, '_>, point: [f32; 3], radius: f32) {
-    let Some(loaded) = cx.loaded.clone() else { return };
-    let mut camera = match cx.view.camera {
-        Some((id, camera)) if id == loaded.id => camera,
-        _ => loaded.start_camera(),
+    let tab = &cx.tab.overlays;
+    let note = match card {
+        CARD_LIGHTING => lights::lighting_note(tab),
+        CARD_SOUND => sound::sound_note(tab),
+        CARD_CLUSTERS => tab.reads.palettes.note.as_deref().or(tab.reads.collision.note.as_deref()).or(tab.reads.outline.note.as_deref()),
+        CardId::LAYERS => tab.reads.models.note.as_deref().or_else(|| tab.reads.models.data.as_ref()?.notes.first().map(String::as_str)),
+        CARD_AI | CARD_AI_OBJECTIVES | CARD_NETGAME | CARD_CINEMATICS | CARD_COMMENTS | CARD_VOLUMES => {
+            tab.reads.scenario.note.as_deref()
+                .or_else(|| tab.reads.scenario.data.as_ref()?.notes.first().map(String::as_str))
+                .or(tab.reads.markers.note.as_deref())
+                .or_else(|| tab.reads.markers.data.as_ref()?.note.as_deref())
+        }
+        _ => None,
     };
-    let distance = camera.framing_distance(radius);
-    camera.stand_off(point, distance);
-    cx.view.camera = Some((loaded.id, camera));
-    cx.ctx.request_repaint();
+    if let Some(note) = note {
+        super::host::sidebar::note(ui, note);
+    }
 }
 
-/// The level's elements of `id` as a list: a click selects one (the view
-/// and the hierarchy follow), Go to stands the camera off it. Rows are
-/// virtualized and the list scrolls by its bar (no wheel needed). `text`
-/// names a row. Nothing when the level has none.
+pub fn card_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>, card: CardId) {
+    if menu == ToolbarMenu::View && kinds_of_card(card, cx.game()).next().is_some() {
+        ui.separator();
+        card_toggles(ui, cx, card);
+    }
+}
+
+pub fn global_toggles(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
+    let state = &mut cx.tab.overlays.state;
+    ui.baboon_checkbox(&mut state.labels, "Overlay labels").on_hover_text("Names, indices and comment text over the markers");
+    ui.baboon_checkbox(&mut state.see_through, "See-through overlays").on_hover_text("Draw the parts of markers and volumes behind geometry, faint");
+}
+
 pub fn element_list(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, id: SubjectBlockId, text: &dyn Fn(&SubjectElement) -> String) {
-    let Some(loaded) = cx.loaded.clone() else { return };
-    let Some(elements) = loaded.subjects.as_deref().and_then(|table| table.block(id)).map(|block| &block.elements) else { return };
+    let Some(shown) = cx.tab.live.shown().cloned() else { return };
+    let Some(block) = shown.level.scenario.subjects.block(id) else { return };
+    let elements = &block.elements;
     if elements.is_empty() {
         return;
     }
-    let selection = cx.tab_state::<EditorTabState, _>(|editor| editor.selection.clone());
     let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
-    let mut picked: Option<(SubjectRef, Option<[f32; 3]>)> = None;
-    crate::app::ScrollArea::vertical()
-        .id_salt(("scenario-overlay-list", cx.tab_key, format!("{id:?}")))
-        .max_height(row_height * 8.0)
-        .auto_shrink([false, true])
+    let mut picked = None;
+    crate::app::ScrollArea::vertical().id_salt(("scenario-overlay-list", id)).max_height(row_height * 8.0).auto_shrink([false, true])
         .show_rows(ui, row_height, elements.len(), |ui, rows| {
             for element in &elements[rows] {
-                let subject = SubjectRef::element(element.source.into(), id, element.index);
+                let subject = SubjectRef::element(element.source, id, element.index);
                 ui.horizontal(|ui| {
                     if ui.small_button("Go to").on_hover_text("Select it and stand the camera off it").clicked() {
-                        let p = element.position;
-                        picked = Some((subject, Some([p.x, p.y, p.z])));
+                        let point = cx.tab.live.pose_of(&subject).map_or(element.position.to_array(), |pose| pose.position);
+                        picked = Some((subject, Some(point)));
                     }
-                    if ui.selectable_label(selection.contains(&subject), text(element)).clicked() {
+                    if ui.selectable_label(cx.tab.editor.selection.contains(&subject), text(element)).clicked() && picked.is_none() {
                         picked = Some((subject, None));
                     }
                 });
             }
         });
-    if let Some((subject, go)) = picked {
-        cx.tab_state::<EditorTabState, _>(|editor| editor.select(Selection::single(subject)));
-        if let Some(point) = go {
-            go_to(cx, point, MARKER_HALF * 4.0);
+    if let Some((subject, point)) = picked {
+        cx.tab.editor.select(Selection::single(subject));
+        if let Some(center) = point {
+            go_to(cx, Focus { center, radius: MARKER_HALF * 4.0 });
         }
         cx.ctx.request_repaint();
     }
 }
 
-/// An element's row text: its name, else `prefix` and its index (with the
-/// tag it lives in when merged).
 pub fn element_text(prefix: &str, element: &SubjectElement) -> String {
     let own = element.index.own();
-    let base = match element.name.as_deref().filter(|n| !n.is_empty()) {
+    let base = match element.name.as_deref().filter(|name| !name.is_empty()) {
         Some(name) => format!("{own}: {name}"),
         None => format!("{prefix} {own}"),
     };
     match element.source {
         blam_sim::scenario::scenario::PlacementSource::Scenario => base,
-        blam_sim::scenario::scenario::PlacementSource::Merged(m) => format!("{base} (merged #{m})"),
+        blam_sim::scenario::scenario::PlacementSource::Merged(merged) => format!("{base} (merged #{merged})"),
     }
 }
 
@@ -603,9 +815,30 @@ mod tests {
         let state = OverlayState::default();
         assert!(!state.see_through, "Sapien's default: depth tested only");
         assert!(state.labels);
-        let frame = FrameOverlay { out: OverlayOut::default(), see_through: state.see_through, labels: true };
-        assert!(!compose(&frame, &OverlayInput::default()).see_through);
-        let on = FrameOverlay { see_through: true, ..frame };
-        assert!(compose(&on, &OverlayInput::default()).see_through, "control: the toggle's pass");
+        let frame = FrameOverlay { kept: vec![Arc::new(OverlayOut::default().keep(state.see_through))], labels: true };
+        assert!(!frame.kept[0].piece.see_through);
+    }
+
+    #[test]
+    fn moving_a_drawing_only_piece_does_not_replace_pick_markers() {
+        use blam_render::render::render_picking::MarkerShape;
+        use blam_sim::scenario::scenario::PlacementSource;
+        use blam_sim::scenario::scenario_subjects::ElementIndex;
+
+        let out = OverlayOut {
+            markers: vec![AnalyticSubject {
+                subject: SubjectRef::element(PlacementSource::Scenario, SubjectBlockId::PlayerStartingLocation, ElementIndex::new(&[0])),
+                origin: [0.0; 3], shape: MarkerShape::Point { radius: MARKER_HALF },
+            }],
+            ..OverlayOut::default()
+        };
+        let kept = Arc::new(out.keep(false));
+        let mut pane = PaneOverlays::default();
+        pane.keep_analytic(&[kept.clone()]);
+        let before = pane.analytic.clone();
+        let grid = Arc::new(OverlayOut::default().keep(false));
+        pane.keep_analytic(&[kept, grid]);
+        assert!(Arc::ptr_eq(&before, &pane.analytic));
+        assert_eq!(pane.analytic.len(), 1);
     }
 }

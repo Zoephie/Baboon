@@ -1,65 +1,23 @@
-//! Sapien's object display options (P2-E): the filters on what objects draw
-//! and the debug-object overlays, as overlay kinds on C2 Layers & render
-//! (notes-p2-a.md §1). Owned by P2-E. The lines, the filter and the debug
-//! models are the engine's (`blam_render::render::old_render_debug`); the
-//! kinds, toggles, caches and the models' read through the tag store are
-//! here.
-//!
-//! - **Don't draw objects** and **Draw transparent geometry** (tool page
-//!   228, every game) are C2's Objects and Transparents layers
-//!   (`host::layers`): the card's own layer rows, and the View menu under
-//!   Sapien's names ([`layers_menu`]). Halo 2's checkbox is dead in its
-//!   Sapien (`halo2.md` §3.4: written by the DDX, read by nothing); Baboon's
-//!   layer works there too.
-//! - **Only draw selected items** (tool page 228, every game): a kind with
-//!   no lines of its own, so its toggle is the tab's overlay state (cached
-//!   with it, on C2 and in the View menu like every kind). While it is on,
-//!   object instances not of the selection leave the visible set and every
-//!   per-view stage's own set ([`ObjectFilter`], [`apply_object_filter`]);
-//!   structure and whatever is not an object stay; an empty selection draws
-//!   no objects. The debug overlays below follow it.
-//! - **Show all marker handles** (ODST on): every created placement's
-//!   handle (its axes at its origin), not only the selection's. The handle
-//!   geometry is P3-D's gizmo; until then the axes stand in ([U]: Sapien's
-//!   exact handle drawing is not in the census).
-//! - **Debug objects** (Halo 4's Game Settings > Debug; Baboon offers them
-//!   in every game): names, bounding spheres, collision models, physics
-//!   models, as `object_render_debug_internal` draws them (Ares
-//!   `objects/objects.cpp:9860`): the name `"%s|n"` then the definition
-//!   `"%s.%s|n"` (stripped path, group) at the object's origin, green; the
-//!   bounding sphere (`render_debug_sphere`, `render/render_debug.cpp:1001`:
-//!   three circles of 16 segments) at the definition's offset, radius ×
-//!   scale, 0.25 where the radius is 0. Collision and physics are the object
-//!   preview's own geometry (`load::overlays`, the engine's `physics::collision_models_halo1`) placed at each
-//!   placement, read on a worker ([`service_debug_models`], the panel calls
-//!   it each frame) the first time either is on for a level.
-//! - Not offered: **Draw objects not created automatically**. Baboon opens
-//!   a level with no scripts running (the owner's decision, 2026-12-10), so
-//!   there are no script-placed objects for it to add.
+//! Object helpers, including collision and physics edges loaded on demand.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
-
-use blam_render::render::old_render_debug::{
-    DebugModels, ModelLines, ModelPart, ObjectFilter, ObjectScope, bounding_spheres, distinct_definitions, marker_handles, model_lines, names, preview_edges,
-};
-use blam_render::render::render_debug::OverlayLines;
-use blam_render::render::render_picking_placements::PlacementIndex;
-use blam_render::render::render_scene::Scene;
-use blam_render::render::render_stages::FrameDesc;
-use blam_render::render::render_visibility::VisibleSet;
+use std::collections::{BTreeMap, BTreeSet};
+use blam_render::main::preview_load::LoadError;
+use blam_render::render::old_render_debug::{HANDLE_COLORS, ModelPart, NAME_COLOR, SPHERE_COLOR, object_label_text, preview_edges};
+use blam_render::render::render_layer_filter::{Layer, LevelLayers};
+use blam_sim::geometry::derived_geometry::physics_model_geometry;
+use blam_sim::objects::object_markers::{Follow, MarkerAt};
+use blam_sim::objects::object_placement::{ObjectIndex, ObjectOrigin};
+use blam_sim::physics::collision_models::CollisionModel;
+use blam_sim::scenario::scenario::Placement;
 use blam_sim::scenario::scenario_subjects::SubjectRef;
-use blam_tags::game::GameId;
+use blam_sim::tag_files::Tags;
+use blam_tags::game::{GameId, GameSet};
+use blam_tags::math::matrix_math::{IDENTITY_TRANSFORM, transform_point};
+use blam_tags::math::real_math::{length, plus, scaled};
 use eframe::egui;
 
-use super::{OverlayCx, OverlayKey, OverlayKind, OverlayOut, with_overlay_state};
-use crate::app::model_preview::next::editor::selection::Selection;
-use blam_render::render::render_layer_filter::{Layer, LevelLayers};
-use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, GameSet, ToolbarMenu};
-use crate::app::model_preview::next::host::state::with_tab_state;
-use blam_render::main::main_game::LoadedLevel;
+use super::{LabelRole, OverlayCx, OverlayDataCx, OverlayKey, OverlayKind, OverlayOut, OverlayTab, ShownLevel};
+use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, ToolbarMenu};
 use crate::app::ui_kit::CheckboxUi as _;
 
 /// The games whose tool page has Show all marker handles (ODST's template
@@ -78,244 +36,170 @@ pub const KINDS: &[OverlayKind] = &[
     OverlayKind { key: ONLY_SELECTED, label: "Only draw selected items", card: CardId::LAYERS, games: GameSet::ALL, default_on: false, dynamic: false, build: build_nothing },
     OverlayKind { key: MARKER_HANDLES, label: "Show all marker handles", card: CardId::LAYERS, games: MARKER_HANDLE_GAMES, default_on: false, dynamic: false, build: build_marker_handles },
     OverlayKind { key: BOUNDING_SPHERES, label: "Bounding spheres", card: CardId::LAYERS, games: GameSet::ALL, default_on: false, dynamic: false, build: build_bounding_spheres },
-    // Dynamic: the models arrive from a worker after the toggle, and a
-    // static kind's cache would not see them come.
-    OverlayKind { key: COLLISION_MODELS, label: "Collision models", card: CardId::LAYERS, games: GameSet::ALL, default_on: false, dynamic: true, build: build_collision },
-    OverlayKind { key: PHYSICS_MODELS, label: "Physics models", card: CardId::LAYERS, games: GameSet::ALL, default_on: false, dynamic: true, build: build_physics },
+    OverlayKind { key: COLLISION_MODELS, label: "Collision models", card: CardId::LAYERS, games: GameSet::ALL, default_on: false, dynamic: false, build: build_collision },
+    OverlayKind { key: PHYSICS_MODELS, label: "Physics models", card: CardId::LAYERS, games: GameSet::ALL, default_on: false, dynamic: false, build: build_physics },
     OverlayKind { key: OBJECT_NAMES, label: "Object names", card: CardId::LAYERS, games: GameSet::ALL, default_on: false, dynamic: false, build: build_names },
 ];
 
-/// Whether a kind is on for the tab.
-pub fn is_on(ctx: &egui::Context, tab_key: &str, key: OverlayKey) -> bool {
-    let Some(kind) = super::kind(key.0) else { return false };
-    with_overlay_state(ctx, tab_key, |state| state.is_on(kind))
-}
+fn build_nothing(_: &OverlayTab, _: &OverlayCx<'_>, _: &mut OverlayOut) {}
 
-// ---------------------------------------------------------------------------
-// Only draw selected items
-
-/// Apply the tab's Only draw selected items to what the view draws: the
-/// panel calls it on its copies of the walk's set and the frame.
-pub fn apply_object_filter(ctx: &egui::Context, tab_key: &str, scene: &Scene, index: &PlacementIndex, selection: &Selection, visible: &mut VisibleSet, frame: &mut FrameDesc) {
-    if !is_on(ctx, tab_key, ONLY_SELECTED) {
-        return;
-    }
-    let selected = |subject: &SubjectRef| selection.contains(subject);
-    let filter = ObjectFilter::new(scene, index, &selected);
-    filter.filter_visible(visible);
-    filter.filter_frame(frame);
-}
-
-// ---------------------------------------------------------------------------
-// The kinds
-
-fn build_nothing(_: &OverlayCx<'_>, _: &mut OverlayOut) {}
-
-fn with_scope<R>(cx: &OverlayCx<'_>, f: impl FnOnce(&ObjectScope<'_>) -> R) -> R {
-    let hides = |subject: &SubjectRef| cx.hides(subject);
-    let selected = |subject: &SubjectRef| cx.selection.contains(subject);
-    let scope = ObjectScope {
-        game: cx.game,
-        placements: &cx.loaded.level.scenario.placements,
-        index: cx.index,
-        selected: &selected,
-        only_selected: cx.is_on(ONLY_SELECTED),
-        hides: &hides,
-    };
-    f(&scope)
-}
-
-fn build_marker_handles(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_scope(cx, |scope| marker_handles(&mut out.lines, scope));
-}
-
-fn build_bounding_spheres(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_scope(cx, |scope| bounding_spheres(&mut out.lines, scope));
-}
-
-fn build_names(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    with_scope(cx, |scope| names(out, scope, &cx.loaded.level.scenario.object_names));
-}
-
-fn build_collision(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    build_models(cx, out, ModelPart::Collision);
-}
-
-fn build_physics(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    build_models(cx, out, ModelPart::Physics);
-}
-
-// ---------------------------------------------------------------------------
-// Collision and physics models
-
-/// Where the kit's tags are, for the debug models' read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KitRoots {
-    pub tags_root: PathBuf,
-    pub definitions_root: PathBuf,
-    pub game: GameId,
-}
-
-enum ModelsLoad {
-    Reading(Receiver<DebugModels>),
-    Read(Arc<DebugModels>),
-}
-
-/// What the placed lines of one part were built for.
-#[derive(Clone, Debug, PartialEq)]
-struct PlacedKey {
-    level: u64,
-    /// The models, held by address (`lights::Pinned`): a new read is a new
-    /// key.
-    models: super::lights::Pinned,
-    part: ModelPart,
-    only_selected: bool,
-    selection: Selection,
-    hidden: BTreeSet<&'static str>,
-}
-
-/// The tab's debug models: the read for a level, and each part's placed
-/// lines (rebuilt only when what they read changes, though the kinds run
-/// every frame).
-#[derive(Clone, Default)]
-pub struct DebugModelsState {
-    load: Option<(u64, Arc<Mutex<ModelsLoad>>)>,
-    placed: Vec<(PlacedKey, Arc<OverlayLines>)>,
-}
-
-/// The tab's read models for `level`, once the read is done.
-fn read_models(ctx: &egui::Context, tab_key: &str, level: u64) -> Option<Arc<DebugModels>> {
-    let slot = with_tab_state::<DebugModelsState, _>(ctx, tab_key, |state| state.load.clone())?;
-    if slot.0 != level {
-        return None;
-    }
-    match &*slot.1.lock().unwrap_or_else(PoisonError::into_inner) {
-        ModelsLoad::Read(models) => Some(Arc::clone(models)),
-        ModelsLoad::Reading(_) => None,
-    }
-}
-
-fn build_models(cx: &OverlayCx<'_>, out: &mut OverlayOut, part: ModelPart) {
-    let Some(models) = read_models(cx.ctx, cx.tab_key, cx.loaded.id) else { return };
-    let key = PlacedKey {
-        level: cx.loaded.id,
-        models: super::lights::Pinned::of(&models),
-        part,
-        only_selected: cx.is_on(ONLY_SELECTED),
-        selection: if cx.is_on(ONLY_SELECTED) { cx.selection.clone() } else { Selection::new() },
-        hidden: cx.hidden_nodes.clone(),
-    };
-    let cached = with_tab_state::<DebugModelsState, _>(cx.ctx, cx.tab_key, |state| state.placed.iter().find(|(k, _)| *k == key).map(|(_, lines)| Arc::clone(lines)));
-    let lines = match cached {
-        Some(lines) => lines,
-        None => {
-            let mut lines = OverlayLines::default();
-            with_scope(cx, |scope| model_lines(&mut lines, scope, &models, part));
-            let lines = Arc::new(lines);
-            let stored = Arc::clone(&lines);
-            with_tab_state::<DebugModelsState, _>(cx.ctx, cx.tab_key, move |state| {
-                state.placed.retain(|(k, _)| k.part != key.part);
-                state.placed.push((key, stored));
-            });
-            lines
+fn placed<'a>(cx: &'a OverlayCx<'_>) -> impl Iterator<Item = (ObjectIndex, SubjectRef, &'a Placement)> + 'a {
+    let scenario = &cx.shown.level.scenario;
+    cx.world.objects.objects().iter().filter_map(move |(object, row)| {
+        let ObjectOrigin::Placed { placement, .. } = row.origin else { return None };
+        if !cx.world.objects.row(object).shown {
+            return None;
         }
-    };
-    out.lines.extend(&lines);
+        let placement = scenario.placements.get(placement as usize)?;
+        let subject = SubjectRef::of_placement(placement);
+        Some((object, subject, &**placement))
+    })
 }
 
-/// Start, and take, the read of the level's collision and physics models:
-/// the panel calls it each frame. Nothing happens unless one of the two
-/// kinds is on; the first frame one is, the read starts on a worker from
-/// the kit `roots` names (called only then), and the frame it finishes
-/// the kinds draw (the worker repaints). What did not read goes to the log.
-pub fn service_debug_models(ctx: &egui::Context, tab_key: &str, loaded: &LoadedLevel, roots: impl FnOnce() -> Option<KitRoots>) {
-    if !is_on(ctx, tab_key, COLLISION_MODELS) && !is_on(ctx, tab_key, PHYSICS_MODELS) {
-        return;
-    }
-    let slot = with_tab_state::<DebugModelsState, _>(ctx, tab_key, |state| state.load.clone());
-    let slot = match slot {
-        Some((level, slot)) if level == loaded.id => slot,
-        _ => {
-            let Some(roots) = roots() else { return };
-            let definitions = distinct_definitions(&loaded.level.scenario.placements);
-            let (tx, rx) = std::sync::mpsc::channel();
-            crate::app::shell::spawn_worker(&tx, ctx, move || read_debug_models(&roots, &definitions), |panic| DebugModels::with_note(format!("the collision and physics read panicked: {panic}")));
-            let slot = Arc::new(Mutex::new(ModelsLoad::Reading(rx)));
-            let stored = Arc::clone(&slot);
-            let level = loaded.id;
-            with_tab_state::<DebugModelsState, _>(ctx, tab_key, move |state| *state = DebugModelsState { load: Some((level, stored)), placed: Vec::new() });
-            slot
+fn shown<'a>(tab: &OverlayTab, cx: &'a OverlayCx<'_>) -> impl Iterator<Item = (ObjectIndex, SubjectRef, &'a Placement)> + 'a {
+    let only = tab.is_on(ONLY_SELECTED);
+    placed(cx).filter(move |(_, subject, _)| !cx.hides(subject) && (!only || cx.selection.contains(subject)))
+}
+
+fn at_node(cx: &OverlayCx<'_>, object: ObjectIndex, node: u16) -> [f32; 12] {
+    cx.world.objects.marker(&MarkerAt { object, node, marker: None, local: IDENTITY_TRANSFORM, follow: Follow::Node })
+}
+
+pub(super) fn pose_revision(cx: &OverlayCx<'_>) -> u64 {
+    // Count changed object poses without hashing their matrices. The sum is
+    // monotone within a shown generation; deleted rows remain in ObjectStates.
+    cx.world.objects.objects().iter().filter(|(_, object)| matches!(object.origin, ObjectOrigin::Placed { .. }))
+        .fold(0_u64, |revision, (object, _)| revision.wrapping_add(cx.world.objects.revision(object)))
+}
+
+fn build_marker_handles(tab: &OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    for (object, _, _) in shown(tab, cx) {
+        let transform = at_node(cx, object, u16::MAX);
+        let origin = transform_point(&transform, [0.0; 3]);
+        let radius = cx.world.objects.row(object).sphere.radius.clamp(0.25, 2.0);
+        for (axis, color) in HANDLE_COLORS.into_iter().enumerate() {
+            let offset = axis * 3;
+            let direction = [transform[offset], transform[offset + 1], transform[offset + 2]];
+            let size = length(direction);
+            if size > 1e-6 {
+                out.lines.line(origin, plus(origin, scaled(direction, radius / size)), color);
+            }
         }
-    };
-    let mut load = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    let ModelsLoad::Reading(rx) = &*load else { return };
-    let read = match rx.try_recv() {
-        Ok(models) => models,
-        Err(TryRecvError::Empty) => return,
-        Err(TryRecvError::Disconnected) => DebugModels::with_note("the collision and physics read ended without a result".to_owned()),
-    };
-    for note in &read.notes {
-        crate::app::model_preview::next::host::sidebar::log::push(ctx, tab_key, crate::app::model_preview::next::host::sidebar::LogLevel::Warning, note.as_str());
     }
-    *load = ModelsLoad::Read(Arc::new(read));
-    ctx.request_repaint();
 }
 
-/// Read each definition's collision and physics models (the object
-/// preview's geometry, posed on the model's bind pose) as edges.
-pub fn read_debug_models(roots: &KitRoots, definitions: &[(String, String)]) -> DebugModels {
-    use crate::app::model_preview::load::TagReader;
-    use crate::app::model_preview::load::overlays::{OverlaySkeleton, hlmt_collision_overlay, hlmt_physics_overlay};
-    let provider = crate::core::source::store::loose_tags(&roots.tags_root, roots.game, &roots.definitions_root);
-    let source = crate::core::source::TagSource::LooseFolder {
-        root: roots.tags_root.clone(),
-        game: Some(roots.game),
-        definitions_root: roots.definitions_root.clone(),
-    };
-    let reader = TagReader::new(&source);
-    let mut models = DebugModels::default();
-    for (group, path) in definitions {
-        let object = match provider.read_tag(group, path) {
-            Ok(tag) => tag,
-            Err(error) => {
-                models.notes.push(format!("debug objects: {path}.{group} did not read: {error:?}"));
-                continue;
-            }
-        };
-        let mut lines = ModelLines::default();
-        if roots.game == GameId::HaloCe {
-            match blam_sim::physics::collision_models_halo1::halo1_object_collision_overlay(&object, &reader) {
-                Ok(Some(preview)) => lines.collision = preview_edges(&preview),
-                Ok(None) => {}
-                Err(error) => models.notes.push(format!("debug objects: {error}")),
-            }
-            // Halo CE's `physics` (`phys`) holds mass points, no shapes: no
-            // physics model to draw.
-        } else if let Some(model) = crate::app::editor::object_reference(&object, "model").filter(|p| !p.is_empty()) {
-            match reader.load(&model, "model", *b"hlmt") {
-                Ok(model_tag) => {
-                    let skeleton = OverlaySkeleton::new();
-                    match hlmt_collision_overlay(&model_tag, &reader, &skeleton) {
-                        Ok(Some(preview)) => lines.collision = preview_edges(&preview),
-                        Ok(None) => {}
-                        Err(error) => models.notes.push(format!("debug objects: {error}")),
-                    }
-                    match hlmt_physics_overlay(&model_tag, &reader, &skeleton) {
-                        Ok(Some(preview)) => lines.physics = preview_edges(&preview),
-                        Ok(None) => {}
-                        Err(error) => models.notes.push(format!("debug objects: {error}")),
+fn build_bounding_spheres(tab: &OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    for (object, _, _) in shown(tab, cx) {
+        let sphere = cx.world.objects.row(object).sphere;
+        out.lines.sphere(sphere.center, sphere.radius, SPHERE_COLOR);
+    }
+}
+
+fn build_names(tab: &OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    let names = &cx.shown.level.scenario.object_names;
+    for (object, subject, placement) in shown(tab, cx) {
+        let name = placement.name.and_then(|index| names.get(usize::from(index))).map(|row| row.name.as_str());
+        let definition = placement.definition.as_ref().map(|reference| {
+            (reference.group.and_then(blam_tags::paths::group_tag_to_extension).unwrap_or_default(), reference.path.as_str())
+        });
+        if let Some(name) = object_label_text(name, definition) {
+            let at = transform_point(&at_node(cx, object, u16::MAX), [0.0; 3]);
+            out.label(at, name, NAME_COLOR, LabelRole::Name, Some(subject));
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct DebugModels {
+    by_definition: BTreeMap<u32, DefinitionEdges>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Default)]
+struct DefinitionEdges {
+    collision: BTreeMap<u16, Vec<[[f32; 3]; 2]>>,
+    physics: Vec<[[f32; 3]; 2]>,
+}
+
+pub(super) fn service(tab: &mut OverlayTab, cx: &OverlayDataCx<'_>) {
+    if tab.is_on(COLLISION_MODELS) || tab.is_on(PHYSICS_MODELS) {
+        tab.reads.models.service(cx, read_models);
+    }
+}
+
+fn read_models(shown: &ShownLevel, tags: &Tags) -> Result<DebugModels, LoadError> {
+    let objects = &shown.level.objects;
+    let definitions: BTreeSet<_> = objects.iter().filter_map(|(_, object)| {
+        matches!(object.origin, ObjectOrigin::Placed { .. }).then_some(object.definition).flatten()
+    }).collect();
+    let mut data = DebugModels::default();
+    for index in definitions {
+        if tags.is_cancelled() {
+            return Err(LoadError::Cancelled);
+        }
+        let Some(definition) = objects.definitions.get(index as usize) else { continue };
+        let mut edges = DefinitionEdges::default();
+        if let Some(reference) = &definition.collision {
+            match tags.runtime::<CollisionModel>(reference, &()) {
+                Ok(model) => {
+                    let sections: BTreeSet<_> = model.regions.iter().flat_map(|region| region.permutations.iter().flat_map(|(_, sections)| sections.iter().copied())).collect();
+                    for (node, index) in sections {
+                        if let Some(bsp) = model.bsps.get(index as usize) {
+                            let lines = edges.collision.entry(node).or_default();
+                            for edge in &bsp.edges {
+                                let (Some(a), Some(b)) = (bsp.vertices.get(edge.start_vertex as usize), bsp.vertices.get(edge.end_vertex as usize)) else { continue };
+                                lines.push([a.to_array(), b.to_array()]);
+                            }
+                        }
                     }
                 }
-                Err(error) => models.notes.push(format!("debug objects: {model}.model did not read: {error}")),
+                Err(error) => data.notes.push(error.to_string()),
             }
         }
-        models.insert(group, path, lines);
+        if let Some(reference) = &definition.physics {
+            // A CE mass-point `physics` tag has no debug shape.
+            if reference.group == Some(u32::from_be_bytes(*b"phmo")) {
+                let skeleton = definition.model.as_ref().and_then(|model| tags.raw(&model.render_model).ok())
+                    .and_then(|model| blam_tags::jms::render_model_skeleton(&model).ok());
+                match tags.raw(reference).map_err(|error| error.to_string()).and_then(|tag| physics_model_geometry(&tag, skeleton.as_deref())) {
+                    Ok(model) => edges.physics = preview_edges(&model),
+                    Err(error) => data.notes.push(error),
+                }
+            }
+        }
+        data.by_definition.insert(index, edges);
     }
-    models
+    Ok(data)
 }
 
-// ---------------------------------------------------------------------------
-// The View menu's layer rows under Sapien's names
+fn build_collision(tab: &OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    build_models(tab, cx, out, ModelPart::Collision);
+}
+
+fn build_physics(tab: &OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    build_models(tab, cx, out, ModelPart::Physics);
+}
+
+fn build_models(tab: &OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut, part: ModelPart) {
+    let Some(models) = &tab.reads.models.data else { return };
+    let objects = cx.world.objects.objects();
+    for (object, _, _) in shown(tab, cx) {
+        let Some(model) = objects.get(object).and_then(|object| object.definition).and_then(|definition| models.by_definition.get(&definition)) else { continue };
+        let mut draw = |edges: &[[[f32; 3]; 2]], transform: [f32; 12]| {
+            for [a, b] in edges {
+                out.lines.line(transform_point(&transform, *a), transform_point(&transform, *b), part.color());
+            }
+        };
+        match part {
+            ModelPart::Collision => {
+                for (&node, edges) in &model.collision {
+                    draw(edges, at_node(cx, object, node));
+                }
+            }
+            ModelPart::Physics => draw(&model.physics, at_node(cx, object, u16::MAX)),
+        }
+    }
+}
 
 /// View > Don't draw objects / Draw transparent geometry: C2's Objects and
 /// Transparents layers (C2's menu calls it; its body has the layer rows).
@@ -323,9 +207,7 @@ pub fn layers_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>
     if menu != ToolbarMenu::View {
         return;
     }
-    let mut layers = cx.view.layers;
-    layer_toggles(ui, &mut layers);
-    cx.view.layers = layers;
+    layer_toggles(ui, &mut cx.tab.picture.layers);
 }
 
 /// Sapien's names for two layers: Don't draw objects is the Objects layer
@@ -341,43 +223,3 @@ pub fn layer_toggles(ui: &mut egui::Ui, layers: &mut LevelLayers) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use blam_render::render::render_instance::{DrawableTags, Instance, InstanceLighting, PickId};
-    use blam_render::render::render_mesh::MeshId;
-    use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
-    use blam_sim::visibility::visibility_collection::FadeRange;
-
-    fn instance(tags: DrawableTags, pick: PickId) -> Instance {
-        Instance { mesh: MeshId(0), transform: IDENTITY_TRANSFORM, lighting: InstanceLighting::None, cubemap: None, fade: FadeRange::default(), cluster: None, tags, pick }
-    }
-
-    /// The filter runs only while the tab's Only draw selected items kind
-    /// is on (the control: off, nothing leaves). A structure instance stays
-    /// either way; an object no placement made leaves once it is on.
-    #[test]
-    fn the_filter_follows_the_tabs_toggle() {
-        let scene = Scene { instances: vec![instance(DrawableTags::STRUCTURE, PickId::instance(0)), instance(DrawableTags::OBJECT, PickId::object(0))], ..Scene::default() };
-        let index = PlacementIndex::default();
-        let selection = Selection::new();
-        let ctx = egui::Context::default();
-        let mut visible = VisibleSet { instances: vec![(0, 1.0), (1, 1.0)], objects: Vec::new() };
-        let mut frame = FrameDesc::default();
-        apply_object_filter(&ctx, "t", &scene, &index, &selection, &mut visible, &mut frame);
-        assert_eq!(visible.instances.len(), 2);
-        let kind = super::super::kind(ONLY_SELECTED.0).expect("the kind is registered");
-        with_overlay_state(&ctx, "t", |state| state.set_on(kind, true));
-        apply_object_filter(&ctx, "t", &scene, &index, &selection, &mut visible, &mut frame);
-        assert_eq!(visible.instances.iter().map(|&(i, _)| i).collect::<Vec<_>>(), vec![0]);
-    }
-
-    /// Every kind sits on C2 and the handles only in the games whose page
-    /// has them.
-    #[test]
-    fn the_kinds_are_on_the_layers_card() {
-        assert!(KINDS.iter().all(|k| k.card == CardId::LAYERS));
-        let handles = KINDS.iter().find(|k| k.key == MARKER_HANDLES).expect("the handles kind");
-        assert!(handles.games.contains(GameId::Halo3Odst) && !handles.games.contains(GameId::Halo3));
-    }
-}

@@ -11,11 +11,9 @@
 //! menu; the spacing and the held height are the card's. Its build keeps
 //! the grid's last place in the tab's [`GridState`] (its own tab state).
 
-use eframe::egui;
 
 use super::{CARD_MEASURE, OverlayCx, OverlayKey, OverlayKind, OverlayOut};
-use crate::app::model_preview::next::host::sidebar::GameSet;
-use crate::app::model_preview::next::host::state::with_tab_state;
+use blam_tags::game::GameSet;
 use blam_render::render::render_debug::OverlayLines;
 
 pub const GRID: OverlayKey = OverlayKey("grid");
@@ -103,34 +101,18 @@ fn push(lines: &mut OverlayLines, a: [f32; 3], b: [f32; 3], ca: [u8; 4], cb: [u8
     if ca[3] == 0 && cb[3] == 0 {
         return;
     }
-    lines.vertices.push(OverlayVertex { position: a, colour: ca });
-    lines.vertices.push(OverlayVertex { position: b, colour: cb });
+    lines.vertices.push(OverlayVertex { position: a, color: ca });
+    lines.vertices.push(OverlayVertex { position: b, color: cb });
 }
 
-/// The tab's grid.
-pub fn grid(ctx: &egui::Context, tab_key: &str) -> GridState {
-    with_tab_state::<GridState, _>(ctx, tab_key, |state| *state)
+pub(super) fn snapped(at: [f32; 3], spacing: f32) -> [f32; 3] {
+    [(at[0] / spacing).round(), (at[1] / spacing).round(), at[2]]
 }
 
-/// Change the tab's grid.
-pub fn set_grid(ctx: &egui::Context, tab_key: &str, grid: GridState) {
-    with_tab_state::<GridState, _>(ctx, tab_key, |state| *state = grid);
-}
-
-/// The grid this frame: it follows the pointer's last hit, nothing until
-/// it has had one.
-fn build_grid(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    let state = follow_pointer(cx);
-    if let Some(at) = state.at {
-        out.lines.extend(&grid_lines(at, state.spacing));
+fn build_grid(tab: &super::OverlayTab, _: &OverlayCx<'_>, out: &mut OverlayOut) {
+    if let Some(at) = tab.grid.at {
+        out.lines = grid_lines(at, tab.grid.spacing);
     }
-}
-
-pub(super) fn follow_pointer(cx: &OverlayCx<'_>) -> GridState {
-    with_tab_state::<GridState, _>(cx.ctx, cx.tab_key, |state| {
-        state.follow(cx.pointer);
-        *state
-    })
 }
 
 /// The spacing's name in the card.
@@ -156,7 +138,7 @@ mod tests {
             }
         }
         let near = lines.vertices.iter().find(|v| (v.position[0] - 3.5).abs() < 1e-4 && (v.position[1] + 7.5).abs() < 1e-4).expect("a line through the snapped centre");
-        assert!(near.colour[3] > 100);
+        assert!(near.color[3] > 100);
         assert!(lines.vertices.iter().all(|v| (v.position[0] - 3.5).abs() <= 10.0 + 1e-3));
         // Control: another spacing spaces it otherwise (no line at x = 3.5
         // on a 2 wu grid).
