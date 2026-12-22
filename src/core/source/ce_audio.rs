@@ -601,13 +601,30 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+static KEPT: Mutex<Vec<Arc<SourceSounds>>> = Mutex::new(Vec::new());
+
+fn take_closed(every: &mut Vec<Arc<SourceSounds>>) -> Option<Vec<Arc<SourceSounds>>> {
+    let closed: Vec<_> = every.extract_if(.., |sounds| sounds.packages.strong_count() == 0).collect();
+    (!closed.is_empty()).then_some(closed)
+}
+
 impl CeSounds {
+    /// Take the media stores of closed sources for disposal off the UI
+    /// thread. A decode in flight keeps its package index alive until done.
+    pub(crate) fn take_closed() -> Option<impl Send + 'static> {
+        let mut every = match KEPT.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        take_closed(&mut every)
+    }
+
     /// The sounds of `source`; `None` when it is another game's. Asking again
     /// for a loaded source gives the same ones for a lock and a compare, so a
     /// page may ask each frame. A source loaded or mounted again is another
     /// one, and opens its paks anew.
     pub fn of(source: &TagSource) -> Option<Self> {
-        static KEPT: Mutex<Vec<Arc<SourceSounds>>> = Mutex::new(Vec::new());
         let mut every = locked(&KEPT);
         // Whatever is asked about, a source that is closed lets its paks go.
         every.retain(|sounds| sounds.packages.strong_count() > 0);
@@ -713,6 +730,25 @@ mod tests {
         drop((first, sounds, again));
         assert!(CeSounds::of(&TagSource::SingleFile { path: PathBuf::from("a.sound") }).is_none());
         assert!(closed.upgrade().is_none(), "a closed source's paks are let go");
+    }
+
+    #[test]
+    fn the_final_closed_media_store_needs_no_subsequent_open() {
+        let packages = Arc::new(ContainerPackageIndex::default());
+        let mut every = vec![Arc::new(SourceSounds {
+            packages: Arc::downgrade(&packages),
+            utocs: Vec::new(),
+            media: Mutex::new(CeMediaStore::new(PathBuf::from("Paks"))),
+            bindings: Mutex::default(),
+        })];
+        let retained = Arc::downgrade(&every[0]);
+        assert!(take_closed(&mut every).is_none());
+        drop(packages);
+        let released = take_closed(&mut every).expect("closed store");
+        assert!(every.is_empty());
+        assert!(retained.upgrade().is_some());
+        drop(released);
+        assert!(retained.upgrade().is_none());
     }
 
     #[test]

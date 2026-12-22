@@ -994,6 +994,9 @@ impl AudioState {
     }
 
     pub(super) fn process(&mut self, ctx: &egui::Context) {
+        if let Some(closed) = CeSounds::take_closed() {
+            crate::app::model_preview::load::job::drop_off_thread(closed, 0);
+        }
         // Stop, selection changes and a seek after Play must be seen before a
         // ready reply can commit that play to an output sink.
         while let Some(request) = self.pending.pop_front() {
