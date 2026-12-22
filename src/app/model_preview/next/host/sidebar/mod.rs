@@ -528,8 +528,9 @@ pub(in crate::app::model_preview::next) fn subject_rows(
 
 /// Stand the camera off `focus`, so that its sphere fills the view.
 pub fn go_to(cx: &mut CardCx<'_, '_>, focus: Focus) {
+    let rules = blam_sim::game::game_rules::GameRules::of(cx.game()).camera;
     if let Some(camera) = &mut cx.tab.camera {
-        camera.frame(focus);
+        camera.frame(focus, rules);
         cx.ctx.request_repaint();
     }
 }

@@ -36,8 +36,8 @@ pub fn view_rect(prefs: &ViewportPrefs, rect: egui::Rect) -> egui::Rect {
 /// Go To Selection (CE, live everywhere in Baboon): stand back from the
 /// selection along the view, 2.5 wu as Sapien does, further when the
 /// selection would not fit the view. Refused with nothing selected.
-pub fn go_to_focus(camera: &mut FlyingCamera, focus: Option<Focus>) -> Result<(), &'static str> {
-    frame_flying(camera, focus.ok_or(NOTHING_SELECTED)?);
+pub fn go_to_focus(camera: &mut FlyingCamera, focus: Option<Focus>, game: Option<GameId>) -> Result<(), &'static str> {
+    frame_flying(camera, focus.ok_or(NOTHING_SELECTED)?, GameRules::of(game).camera);
     Ok(())
 }
 

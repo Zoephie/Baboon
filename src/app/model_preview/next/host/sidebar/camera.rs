@@ -159,7 +159,7 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
             .on_hover_text("Stand back from the selection (G)")
             .on_disabled_hover_text("Select something first")
             .clicked()
-            && let Err(why) = go_to_focus(&mut camera, focus)
+            && let Err(why) = go_to_focus(&mut camera, focus, game)
         {
             refused = Some(why);
         }

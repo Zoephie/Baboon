@@ -660,7 +660,8 @@ impl ModelPreviewState {
             ViewCamera::Orbit(camera) => before.map(|before| (camera.center, before.center, camera.scale)),
             ViewCamera::Fly(_) => None,
         };
-        self.camera.frame(now);
+        let game = self.shown().and_then(|shown| shown.world.assets.game);
+        self.camera.frame(now, blam_sim::game::game_rules::GameRules::of(game).camera);
         if let (Some((center, middle, scale)), ViewCamera::Orbit(camera)) = (view, &mut self.camera) {
             camera.center = std::array::from_fn(|axis| center[axis] + now.center[axis] - middle[axis]);
             // The zoom counts from the object's size, so one that kept its size keeps its picture. Zoomed out, more depth is in it.

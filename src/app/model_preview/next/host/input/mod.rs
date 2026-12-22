@@ -654,7 +654,7 @@ fn fly_level(pass: &Pass<'_>, camera: &mut FlyingCamera, state: &mut ViewportSta
             Gesture::Key(action) => match action {
                 Action::Mode(_) | Action::SwitchZoneSet | Action::EditTypes | Action::EncounterLabels => state.actions.push(action),
                 Action::FrameSelection => {
-                    if let Err(why) = go_to_focus(camera, input.focus) {
+                    if let Err(why) = go_to_focus(camera, input.focus, input.game) {
                         state.said.push(why.to_owned());
                     }
                 }
@@ -762,7 +762,7 @@ fn draw_context_menu(ui: &mut egui::Ui, target: &MenuTarget, camera: &mut Flying
     let go = shortcut_menu_button(ui, "Go to selection", None, egui::Modifiers::NONE, egui::Key::G, input.focus.is_some());
     // The two below are off with nothing selected, so neither is refused.
     if go.clicked() {
-        let _ = go_to_focus(camera, input.focus);
+        let _ = go_to_focus(camera, input.focus, input.game);
         close_menu(ui);
     }
     let orbit = if state.orbit.is_some() { "Stop orbiting" } else { "Orbit the selection" };

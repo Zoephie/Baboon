@@ -74,7 +74,7 @@ impl ViewCamera {
 
     /// Bring `focus` into the middle of the picture, whole, looking the way
     /// the camera looks now.
-    pub fn frame(&mut self, focus: Focus) {
+    pub fn frame(&mut self, focus: Focus, rules: &CameraRules) {
         match self {
             ViewCamera::Orbit(camera) => {
                 camera.center = focus.center;
@@ -82,7 +82,7 @@ impl ViewCamera {
                 camera.scale = 1.0;
                 camera.depth_radius = least_depth_radius(camera);
             }
-            ViewCamera::Fly(camera) => frame_flying(camera, focus),
+            ViewCamera::Fly(camera) => frame_flying(camera, focus, rules),
         }
     }
 }
@@ -98,12 +98,9 @@ pub(super) fn least_depth_radius(camera: &OrbitingCamera) -> f32 {
 
 /// Stand back from `focus` along the view: 2.5 world units as every Sapien
 /// does, further when it would not fit the height of the picture.
-///
-/// The height is [`CameraRules::HALO3`]'s for the camera's degrees: the same
-/// in every game but ODST, which sees a little more and so has room to spare.
-pub(super) fn frame_flying(camera: &mut FlyingCamera, focus: Focus) {
-    let degrees = if camera.field_of_view > 0.0 { camera.field_of_view } else { CameraRules::HALO3.field_of_view };
-    let half = CameraRules::HALO3.vertical_fov(degrees) * 0.5;
+pub(super) fn frame_flying(camera: &mut FlyingCamera, focus: Focus, rules: &CameraRules) {
+    let degrees = if camera.field_of_view > 0.0 { camera.field_of_view } else { rules.field_of_view };
+    let half = rules.vertical_fov(degrees) * 0.5;
     let fit = focus.radius.max(0.0) / half.sin().max(1e-3);
     camera.stand_off(focus.center, fit.max(STAND_OFF_DISTANCE));
 }
@@ -155,19 +152,29 @@ mod tests {
     fn framing_shows_the_whole_sphere_and_keeps_the_heading() {
         let focus = Focus { center: [10.0, -4.0, 2.0], radius: 0.1 };
         let mut near = flying(0.0);
-        near.frame(focus);
+        near.frame(focus, &CameraRules::HALO3);
         let [x, y, z] = near.position();
         assert!((x - 7.5).abs() < 1e-4 && (y + 4.0).abs() < 1e-4 && (z - 2.0).abs() < 1e-4, "a small thing: 2.5 back, {x} {y} {z}");
         let mut far = flying(0.0);
-        far.frame(Focus { radius: 10.0, ..focus });
+        far.frame(Focus { radius: 10.0, ..focus }, &CameraRules::HALO3);
         assert!(10.0 - far.position()[0] > 10.0 / 35.0_f32.to_radians().sin(), "a large one: further");
 
         let mut orbit = ViewCamera::Orbit(orbiting());
-        orbit.frame(Focus { radius: 5.0, ..focus });
+        orbit.frame(Focus { radius: 5.0, ..focus }, &CameraRules::HALO3);
         let ViewCamera::Orbit(camera) = orbit else { unreachable!("it stays an orbit") };
         assert_eq!((camera.center, camera.radius, camera.scale), (focus.center, 5.0, 1.0));
         assert_eq!((camera.yaw, camera.pitch), (0.4, 0.2));
         assert!(camera.depth_radius >= 5.0, "all of it lies in the depth it is drawn with");
+    }
+
+    #[test]
+    fn odst_fits_selection_with_the_same_lens_as_the_view() {
+        for degrees in [0.0, 65.0] {
+            let mut camera = flying(degrees);
+            camera.frame(Focus { center: [0.0; 3], radius: 10.0 }, &CameraRules::ODST);
+            let half = vertical(GameId::Halo3Odst, degrees, [1280, 720]).to_radians() * 0.5;
+            assert!((-camera.position()[0] * half.sin() - 10.0).abs() < 1e-4);
+        }
     }
 
     #[test]
