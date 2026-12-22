@@ -22,7 +22,7 @@ use super::data::Offered;
 use super::hud::HudPreviewState;
 use super::load::changes::TagChanges;
 use super::load::job::{LoadJob, drop_off_thread};
-use super::load::jobs::{HelpersRead, RefreshJob};
+use super::load::jobs::{ErrorReports, HelpersRead, RefreshJob};
 use super::load::settings::ObjectChoices;
 use super::next::camera::{Focus, ViewCamera};
 use super::next::host::clock::PreviewClock;
@@ -87,6 +87,8 @@ impl PreviewTab {
         self.object.complete = None;
         self.object.refresh = None;
         self.object.helpers = None;
+        self.object.error_report_job = None;
+        self.object.error_report_changes.clear();
         self.object.animation.decoding = None;
         self.object.adoption_failure = None;
         self.object.needs_load();
@@ -98,6 +100,11 @@ impl PreviewTab {
     /// What the shown world was read from. HUD jobs keep their own read lists.
     pub(in crate::app) fn reads(&self) -> Option<&TagReadList> {
         self.shown().map(|shown| &shown.reads)
+    }
+
+    /// Import diagnostics have their own dependencies and refresh independently of the world.
+    pub(in crate::app) fn error_report_reads(&self) -> Option<&TagReadList> {
+        self.object.error_report_reads.as_ref()
     }
 
     /// The world on show, level or object.
@@ -130,6 +137,7 @@ impl Drop for PreviewTab {
         self.object.complete = None;
         self.object.refresh = None;
         self.object.helpers = None;
+        self.object.error_report_job = None;
         self.object.animation.decoding = None;
         if let Some(data) = self.object.data.take() {
             drop_off_thread(data, 0);
@@ -178,6 +186,10 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app::model_preview) helpers_read: Arc<OnceLock<HelpersRead>>,
     pub(in crate::app::model_preview) helper_changes: Vec<blam_tags::TagChange>,
     pub(in crate::app::model_preview) helpers_failed: bool,
+    pub(in crate::app::model_preview) error_report_job: Option<LoadJob<ErrorReports>>,
+    pub(in crate::app::model_preview) error_report_reads: Option<TagReadList>,
+    pub(in crate::app::model_preview) error_report_changes: Vec<blam_tags::TagChange>,
+    pub(in crate::app::model_preview) error_report_failed: bool,
     /// The choices the object on show was loaded with.
     pub(in crate::app::model_preview) loaded_with: Option<ObjectChoices>,
     /// The choices of `job`; without a job those that would not load, not tried again as they are.
@@ -470,6 +482,10 @@ impl Default for ModelPreviewState {
             helpers_read: Arc::default(),
             helper_changes: Vec::new(),
             helpers_failed: false,
+            error_report_job: None,
+            error_report_reads: None,
+            error_report_changes: Vec::new(),
+            error_report_failed: false,
             loaded_with: None,
             asked_with: None,
             load_again: false,

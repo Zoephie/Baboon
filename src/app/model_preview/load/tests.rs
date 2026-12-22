@@ -10,7 +10,7 @@ use blam_tags::game::GameId;
 use blam_tags::{ChangeCause, ChangedParts, StoreId, TagChange, TagFileName, TagKey, TagReadList, TagVersion};
 
 use super::changes::{DueChanges, TagChanges};
-use super::jobs::reject_adoption;
+use super::jobs::{reject_adoption, relabel_reports};
 use super::settings::{LoadNeed, ObjectChoices};
 use crate::app::model_preview::state::{ModelPreviewState, ObjectAdoption, PreviewTab};
 
@@ -160,6 +160,21 @@ fn renderer_refusal_keeps_the_prior_world_and_its_play_head() {
     assert_eq!(tab.object.adoption_failure.as_deref(), Some("out of memory"));
     assert_eq!(tab.object.load_changes.len(), 1);
     assert!(tab.reads().and_then(|reads| reads.get(&own)).is_some_and(|read| read.same(&version(1))));
+}
+
+#[test]
+fn a_report_result_relabels_a_save_but_rejects_a_changed_input() {
+    let own = key("report source");
+    let unrelated = key("not read by reports");
+    let mut reads = TagReadList::default();
+    reads.set(&own, version(1));
+    assert!(relabel_reports(&mut reads, &[
+        change(&unrelated, 1, 2, ChangedParts::Whole),
+        change(&own, 1, 2, ChangedParts::Nothing),
+    ]));
+    assert!(reads.get(&own).is_some_and(|read| read.same(&version(2))));
+    assert!(!relabel_reports(&mut reads, &[change(&own, 2, 3, ChangedParts::Whole)]));
+    assert!(!relabel_reports(&mut reads, &[change(&own, 3, 4, ChangedParts::Nothing)]));
 }
 
 #[test]

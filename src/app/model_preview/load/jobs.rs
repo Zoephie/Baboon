@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use blam_render::main::preview_load::{LoadError, LoadServices, LoadedPreview, PreviewLoad, Refresh, RefreshBase};
 use blam_sim::animations::clip_poses::ObjectClips;
-use blam_sim::models::models::{LoadedObject, LoadedRenderModel, load_helpers};
+use blam_sim::models::models::{LoadedObject, LoadedRenderModel, ModelErrorPrimitive, load_error_reports, load_helpers};
 use blam_sim::objects::object_placement::ObjectIndex;
 use blam_sim::tag_files::TagKit;
 use blam_sim::units::units::{UnitHolds, kit_equippables};
@@ -35,6 +35,12 @@ pub(in crate::app::model_preview) struct RefreshJob {
 }
 
 pub(in crate::app::model_preview) struct HelpersRead {
+    reads: TagReadList,
+    notes: Vec<Arc<str>>,
+}
+
+pub(in crate::app::model_preview) struct ErrorReports {
+    primitives: Arc<[ModelErrorPrimitive]>,
     reads: TagReadList,
     notes: Vec<Arc<str>>,
 }
@@ -100,7 +106,8 @@ impl Baboon {
                     level.poll_load(ctx);
                 }
                 let state = &tab.object;
-                if (state.adoption.is_some() || state.job.is_some() || state.refresh.is_some() || state.complete.is_some() || state.helpers.is_some())
+                if (state.adoption.is_some() || state.job.is_some() || state.refresh.is_some() || state.complete.is_some()
+                    || state.helpers.is_some() || state.error_report_job.is_some())
                     && let Some((source, entry)) = kit.source.as_ref().zip(kit.entry_for_key(key))
                 {
                     let own = tag_key(&source.tags, entry);
@@ -179,6 +186,7 @@ pub(super) fn note_tab_changes(tab: &mut PreviewTab, own: &TagKey, changes: &[Ta
         return;
     }
     let state = &mut tab.object;
+    note_report_changes(state, changes);
     if state.adoption_failure.is_some()
         && let Some(shown) = state.shown()
         && changes.iter().any(|change| shown.reads.affected_by(change))
@@ -274,6 +282,8 @@ fn request_work(model: &crate::app::model::Model, index: usize, key: &str, tab: 
         state.complete = None;
         state.helpers = None;
         state.helper_changes.clear();
+        state.error_report_job = None;
+        state.error_report_changes.clear();
         state.adoption_failure = None;
         state.asked_with = Some(choices);
         state.load_again = false;
@@ -331,7 +341,7 @@ fn request_work(model: &crate::app::model::Model, index: usize, key: &str, tab: 
         }));
         started = true;
     }
-    let wants_helpers = state.show_collision || state.show_physics || state.show_errors || state.pose.on;
+    let wants_helpers = state.show_collision || state.show_physics || state.pose.on;
     if wants_helpers && state.helpers.is_none() && !state.helpers_failed
         && let Some(object) = state.loaded_object().filter(|object| object.helpers.get().is_none())
         && let Some(tags) = model.page_tags(index, key, tab.changes.drafts())
@@ -346,6 +356,22 @@ fn request_work(model: &crate::app::model::Model, index: usize, key: &str, tab: 
             job.cancel.check()?;
             let _ = read.set(HelpersRead { reads: tags.finish(), notes: tags.report().notes() });
             Ok(helpers)
+        }));
+        started = true;
+    }
+    if state.show_errors && state.error_report_job.is_none() && !state.error_report_failed
+        && let Some(object) = state.loaded_object().filter(|object| object.error_reports.get().is_none())
+        && let Some(kit) = model.page_tags(index, key, tab.changes.drafts())
+    {
+        // Only the accepted object receives the result, after checking the reader's versions.
+        let object = LoadedObject { error_reports: Arc::default(), ..LoadedObject::clone(object) };
+        state.error_report_changes.clear();
+        state.error_report_job = Some(LoadJob::start(ctx, JobKind::Small, true, move |job| {
+            let tags = kit.tags();
+            job.cancel.watch(tags.view());
+            let primitives = load_error_reports(&object, &tags);
+            job.cancel.check()?;
+            Ok(ErrorReports { primitives, reads: tags.finish(), notes: tags.report().notes() })
         }));
         started = true;
     }
@@ -448,6 +474,7 @@ fn poll_object(tab: &mut PreviewTab, own: &TagKey) {
         apply_refresh(tab, own, result, true, None);
     }
     poll_helpers(tab);
+    poll_error_reports(tab);
 }
 
 fn poll_adoption(tab: &mut PreviewTab, own: &TagKey, host: Option<&Host>) {
@@ -491,7 +518,7 @@ pub(super) fn reject_adoption(tab: &mut PreviewTab, own: &TagKey, refused: Optio
     drop_off_thread(trial.loaded, 0);
 }
 
-fn land_object(tab: &mut PreviewTab, loaded: LoadedPreview) {
+fn land_object(tab: &mut PreviewTab, mut loaded: LoadedPreview) {
     let state = &mut tab.object;
     let before_bounds = state.shown().map(|shown| shown.world.assets.bounds);
     if let Some(object) = &loaded.object {
@@ -512,6 +539,18 @@ fn land_object(tab: &mut PreviewTab, loaded: LoadedPreview) {
     if !kept_helpers {
         state.helpers_read = Arc::default();
         state.helpers_failed = false;
+    }
+    let kept_reports = state.loaded_object().zip(loaded.object.as_ref())
+        .is_some_and(|(before, after)| Arc::ptr_eq(&before.error_reports, &after.error_reports));
+    if !kept_reports {
+        state.error_report_reads = None;
+        state.error_report_failed = false;
+        if let Some(object) = &mut loaded.object
+            && object.error_reports.get().is_some()
+        {
+            Arc::make_mut(object).error_reports = Arc::default();
+        }
+        tab.notes.set(NoteSource::Reports, []);
     }
     tab.notes.set(NoteSource::Load, load_notes(&loaded));
     tab.notes.set(NoteSource::Change, []);
@@ -570,7 +609,10 @@ fn apply_refresh(
                 shown.level = Some(level);
             }
             shown.complete |= completing;
-            if let Some(animation) = animation {
+            if let Some(mut animation) = animation {
+                if let Some(object) = &shown.object {
+                    animation.error_reports = Arc::clone(&object.error_reports);
+                }
                 let animation = Arc::new(animation);
                 let old = shown.object.replace(Arc::clone(&animation));
                 let name = old.as_ref().and_then(|object| object.entries.get(state.animation.selected?)).map(|entry| entry.name.as_str());
@@ -641,6 +683,63 @@ fn poll_helpers(tab: &mut PreviewTab) {
         Err(LoadError::Failed(why)) => {
             state.helpers_failed = true;
             failure(&mut tab.notes, &why);
+        }
+    }
+}
+
+fn note_report_changes(state: &mut crate::app::model_preview::state::ModelPreviewState, changes: &[TagChange]) {
+    if state.error_report_job.is_some() {
+        for change in changes {
+            put(&mut state.error_report_changes, change.clone());
+        }
+    } else if let Some(reads) = &mut state.error_report_reads
+        && !relabel_reports(reads, changes)
+    {
+        state.error_report_reads = None;
+        state.error_report_failed = false;
+        if let Some(object) = state.shown_mut().and_then(|shown| shown.object.as_mut()) {
+            drop_off_thread(std::mem::take(&mut Arc::make_mut(object).error_reports), 0);
+        }
+    }
+}
+
+/// A content-free save can relabel the report. Anything else requires reading it again.
+pub(super) fn relabel_reports(reads: &mut TagReadList, changes: &[TagChange]) -> bool {
+    for change in changes {
+        if !reads.affected_by(change) {
+            continue;
+        }
+        if change.parts != ChangedParts::Nothing
+            || reads.get(&change.tag).is_some_and(|version| !version.same(&change.from))
+        {
+            return false;
+        }
+        reads.set(&change.tag, change.to.clone());
+    }
+    true
+}
+
+fn poll_error_reports(tab: &mut PreviewTab) {
+    let state = &mut tab.object;
+    let Some(result) = state.error_report_job.as_mut().and_then(LoadJob::poll) else { return };
+    state.error_report_job = None;
+    let changes = std::mem::take(&mut state.error_report_changes);
+    match result {
+        Ok(mut reports) => {
+            if !relabel_reports(&mut reports.reads, &changes) {
+                drop_off_thread(reports, 0);
+                return;
+            }
+            if let Some(object) = state.loaded_object() {
+                let _ = object.error_reports.set(reports.primitives);
+            }
+            state.error_report_reads = Some(reports.reads);
+            tab.notes.set(NoteSource::Reports, reports.notes.into_iter().map(|text| Note { level: NoteLevel::Partial, text }));
+        }
+        Err(LoadError::Cancelled) => {}
+        Err(LoadError::Failed(why)) => {
+            state.error_report_failed = true;
+            tab.notes.set(NoteSource::Reports, [Note { level: NoteLevel::Partial, text: why.into() }]);
         }
     }
 }
