@@ -41,6 +41,7 @@ pub(in crate::app) enum NoteSource {
     Frame,
     Materials,
     Change,
+    Reports,
     Sound,
 }
 

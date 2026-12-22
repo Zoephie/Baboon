@@ -53,6 +53,7 @@ const MOST_STATES: usize = 64;
 
 /// What cards, overlays, picking and the editor read: the level as the open
 /// documents have it. There is no other copy.
+#[derive(Clone)]
 pub(in crate::app) struct ShownLevel {
     pub(in crate::app) level: Arc<LoadedLevel>,
     pub(in crate::app) index: Arc<PlacementIndex>,
@@ -321,9 +322,30 @@ impl LiveSync {
             if self.is_needed(&mut change, reads) {
                 self.waiting.add(change);
             } else {
+                if change.parts == ChangedParts::Nothing && reads.get(&change.tag).is_some_and(|version| version.same(&change.to)) {
+                    self.relabel_layer(&change);
+                }
                 self.heard.add(change);
             }
         }
+    }
+
+    /// A save can give the same rows a new version without a refresh job.
+    /// Document-backed lists must ask for the version that is now readable.
+    fn relabel_layer(&mut self, change: &TagChange) {
+        let Some(shown) = &mut self.shown else { return };
+        let scenario = &shown.level.scenario;
+        let Some(layer) = scenario.layer_of(&change.tag) else { return };
+        if !layer.version.same(&change.from) || layer.version.same(&change.to) {
+            return;
+        }
+        let index = layer.source.layer();
+        let shown = Arc::make_mut(shown);
+        let level = Arc::make_mut(&mut shown.level);
+        let scenario = Arc::make_mut(&mut level.level.scenario);
+        Arc::make_mut(&mut scenario.layers)[index].version = change.to.clone();
+        self.generation += 1;
+        shown.generation = self.generation;
     }
 
     fn is_needed(&self, change: &mut TagChange, reads: &mut TagReadList) -> bool {

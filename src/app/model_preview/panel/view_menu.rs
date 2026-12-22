@@ -5,7 +5,7 @@
 //! draws them twice, once out of sight to measure them.
 
 use blam_sim::camera::orbiting_camera::{MAX_ORBIT_SCALE, WIDEST_ORBIT_VIEW};
-use blam_sim::models::models::{LoadedObject, LoadedRenderModel, RenderModelLayer};
+use blam_sim::models::models::{LoadedObject, RenderModelLayer};
 use blam_sim::models::models_campaign_evolved::is_campaign_evolved_model;
 use blam_sim::models::render_model_definitions_dx9::DetailLevels;
 use blam_sim::objects::object_definitions::{FarModelKind, ObjectDefinition};
@@ -349,7 +349,7 @@ pub(super) fn draw_model_other_menu(
         }
         model_view_icon_checkbox(ui, &mut state.show_markers, ModelViewCheckboxIcon::Markers, "Show Markers");
         draw_marker_filter_field(ui, &mut state.marker_filter);
-        draw_error_choices(ui, state, loaded.and_then(|loaded| loaded.helpers.get()).map(|helpers| &**helpers));
+        draw_error_choices(ui, state, loaded.and_then(|loaded| loaded.error_reports.get()).map(|reports| reports.len()));
 
         let definition = loaded.and_then(opened_definition);
         if state.bounding_sphere.is_some() {
@@ -372,9 +372,8 @@ pub(super) fn draw_model_other_menu(
 
 /// The import tool's error reports. Their geometry is read when they are
 /// first shown, so until then nobody knows whether there are any.
-fn draw_error_choices(ui: &mut Ui, state: &mut ModelPreviewState, helpers: Option<&LoadedRenderModel>) {
-    let count = helpers.map(|helpers| helpers.errors.len());
-    ui.add_enabled_ui(count != Some(0), |ui| {
+fn draw_error_choices(ui: &mut Ui, state: &mut ModelPreviewState, count: Option<usize>) {
+    ui.add_enabled_ui(count != Some(0) || state.show_errors, |ui| {
         let row = model_view_icon_checkbox(ui, &mut state.show_errors, ModelViewCheckboxIcon::Errors, "Show Errors");
         match count {
             Some(count) => row.on_hover_text(format!(

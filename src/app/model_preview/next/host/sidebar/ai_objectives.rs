@@ -273,6 +273,18 @@ pub fn show(tab: &mut LevelTab, objective: usize, task: Option<usize>) {
     window.request = Some((objective, task));
 }
 
+pub(super) fn show_layer(tab: &mut LevelTab, owner: TagKey, objective: usize, task: Option<usize>) {
+    tab.cards.layer_objective = Some(LayerObjective {
+        owner,
+        index: objective,
+        task,
+        tag: super::Kept::default(),
+        loaded: None,
+        rows: Arc::default(),
+    });
+    tab.cards.objectives.open = true;
+}
+
 /// The window's area picking: while it is armed (the window open
 /// on a task, picking on, the tag editable), a click on an area in the view
 /// is kept in `clicks` for the window to add to or take from the task,
@@ -371,15 +383,7 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
                         if ui.add_enabled(ready, egui::Button::new(format!("{} ({} tasks)", row.name, row.detail)))
                             .on_hover_text(layer.key.name.as_str()).clicked()
                         {
-                            cx.tab.cards.layer_objective = Some(LayerObjective {
-                                owner: layer.key.clone(),
-                                index: row.index as usize,
-                                task: None,
-                                tag: super::Kept::default(),
-                                loaded: None,
-                                rows: Arc::default(),
-                            });
-                            cx.tab.cards.objectives.open = true;
+                            show_layer(cx.tab, layer.key.clone(), row.index as usize, None);
                         }
                     }
                 });

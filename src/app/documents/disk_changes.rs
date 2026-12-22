@@ -671,7 +671,7 @@ impl Baboon {
         let pages: Vec<TagReadList> = caches
             .model_previews
             .values()
-            .flat_map(|tab| tab.reads().into_iter().chain(tab.hud.read_lists()))
+            .flat_map(|tab| tab.reads().into_iter().chain(tab.error_report_reads()).chain(tab.hud.read_lists()))
             .chain(caches.grids.values().map(|grid| &grid.reads))
             .cloned()
             .collect();

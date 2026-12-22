@@ -10,7 +10,7 @@ use blam_render::render::render_studio::grid_overlay;
 use blam_render::render::render_world::WorldId;
 use blam_sim::animations::animation_pose::{WeightRule, skin_point};
 use blam_sim::geometry::derived_geometry::{COLLISION_COLOR, PHYSICS_COLOR};
-use blam_sim::models::models::{BatchOutline, LoadedRenderModel, RenderModelLayer};
+use blam_sim::models::models::{BatchOutline, LoadedRenderModel, ModelErrorPrimitive, RenderModelLayer};
 use blam_sim::objects::object_states::ObjectState;
 use blam_sim::render::render_view::View;
 use blam_sim::tag_files::object_load::{LayerMask, visible_batches};
@@ -111,9 +111,17 @@ struct MarkerKey {
 struct ShapeKey {
     mesh: Identity<LoadedRenderModel>,
     root: RootKey,
-    layers: u32,
+    layer: u32,
     instances: u128,
+}
+
+#[derive(PartialEq)]
+struct ErrorKey {
+    reports: Identity<[ModelErrorPrimitive]>,
+    root: RootKey,
     non_critical: bool,
+    collision: bool,
+    physics: bool,
     render: bool,
     lod: bool,
     imposter: bool,
@@ -170,7 +178,7 @@ pub struct ObjectHelpers {
     markers: Kept<MarkerKey, (OverlayLines, Vec<MarkerAxes>)>,
     collision: Kept<ShapeKey, Shapes>,
     physics: Kept<ShapeKey, Shapes>,
-    errors: Kept<ShapeKey, Shapes>,
+    errors: Kept<ErrorKey, Shapes>,
     shapes_revision: u64,
     helper_hit: Kept<HelperPick, Option<HelperHit>>,
     outline: Kept<FaceOutline, OverlayLines>,
@@ -229,35 +237,42 @@ impl ObjectHelpers {
             }
             (lines, markers)
         });
-        let layers = (if tab.show_collision { LayerMask::COLLISION.0 } else { 0 })
-            | (if tab.show_physics { LayerMask::PHYSICS.0 } else { 0 })
-            | (if tab.show_errors { LayerMask::ERRORS.0 } else { 0 });
         let source = loaded.object.as_ref().and_then(|object| object.helpers.get());
         let instances = loaded.object.as_ref().and_then(|object| object.objects.get(ROOT)).map_or(u128::MAX, |root| root.instances);
         let mut shapes_changed = false;
-        for (layer, kept) in [
-            (LayerMask::COLLISION, &mut self.collision),
-            (LayerMask::PHYSICS, &mut self.physics),
-            (LayerMask::ERRORS, &mut self.errors),
+        for (enabled, layer, kept) in [
+            (tab.show_collision, LayerMask::COLLISION, &mut self.collision),
+            (tab.show_physics, LayerMask::PHYSICS, &mut self.physics),
         ] {
-            let enabled = layers & layer.0 != 0;
             let changed = match (enabled, source, root) {
                 (false, _, _) | (_, _, None) => kept.update(None, |_| Shapes::default()),
                 (true, Some(mesh), Some(root)) => {
-                    let errors = layer == LayerMask::ERRORS;
                     let key = ShapeKey {
                         root: RootKey::of(loaded, root), mesh: Identity::of(mesh), instances,
-                        layers: if errors { layers } else { layer.0 },
-                        non_critical: errors && tab.show_non_critical_errors,
-                        render: errors && tab.show_render, lod: errors && tab.show_lod_model, imposter: errors && tab.show_imposter,
+                        layer: layer.0,
                     };
-                    kept.update(Some(key), |key| shapes(mesh, root, key, world.assets.bounds.radius()))
+                    kept.update(Some(key), |key| shapes(mesh, root, key))
                 }
                 // A reload keeps the previous helpers while their replacement is read.
                 (true, None, Some(_)) => false,
             };
             shapes_changed |= changed;
         }
+        let reports = loaded.object.as_ref().and_then(|object| object.error_reports.get());
+        shapes_changed |= match (tab.show_errors, reports, root) {
+            (false, _, _) | (_, _, None) => self.errors.update(None, |_| Shapes::default()),
+            (true, Some(reports), Some(root)) => {
+                let key = ErrorKey {
+                    reports: Identity::of(reports), root: RootKey::of(loaded, root),
+                    non_critical: tab.show_non_critical_errors, collision: tab.show_collision, physics: tab.show_physics,
+                    render: tab.show_render, lod: tab.show_lod_model, imposter: tab.show_imposter,
+                };
+                let rule = world.assets.game.map_or(WeightRule::Normalized, WeightRule::of);
+                self.errors.update(Some(key), |key| report_shapes(reports, root, key, rule, world.assets.bounds.radius()))
+            }
+            // Keep the displayed diagnostics until their replacement is ready.
+            (true, None, Some(_)) => false,
+        };
         if shapes_changed {
             self.shapes_revision = self.shapes_revision.wrapping_add(1);
         }
@@ -399,15 +414,11 @@ fn armature(tab: &ModelPreviewState, loaded: &LoadedPreview, eye: &Eye<'_>) -> A
     result
 }
 
-fn shapes(mesh: &LoadedRenderModel, root: &ObjectState, key: &ShapeKey, radius: f32) -> Shapes {
+fn shapes(mesh: &LoadedRenderModel, root: &ObjectState, key: &ShapeKey) -> Shapes {
     let mut out = Shapes::default();
     let rows = root.pose.as_deref();
     let rule = mesh.game.map_or(WeightRule::Normalized, WeightRule::of);
-    let batches = if key.layers & LayerMask::ERRORS.0 != 0 {
-        Vec::new()
-    } else {
-        visible_batches(mesh, &root.permutations, key.instances, LayerMask(key.layers))
-    };
+    let batches = visible_batches(mesh, &root.permutations, key.instances, LayerMask(key.layer));
     let mut surfaces: BTreeMap<([u8; 3], bool), (Vec<u32>, Vec<SurfaceRange>)> = BTreeMap::new();
     let position = |index: u32| mesh.vertices.get(index as usize).map(|vertex| rows.map_or(vertex.position, |rows| {
         skin_point(rows, vertex.node_indices.map(|node| node as u16), vertex.node_weights, vertex.position, rule)
@@ -451,20 +462,24 @@ fn shapes(mesh: &LoadedRenderModel, root: &ObjectState, key: &ShapeKey, radius: 
             out.surfaces.push(ranges);
         }
     }
-    if key.layers & LayerMask::ERRORS.0 != 0 {
-        out.errors.extend(mesh.errors.iter().filter(|error| {
-            let visible = match error.layer {
-                RenderModelLayer::Render => key.render,
-                RenderModelLayer::Collision => key.layers & LayerMask::COLLISION.0 != 0,
-                RenderModelLayer::Physics => key.layers & LayerMask::PHYSICS.0 != 0,
-                RenderModelLayer::LodModel => key.render && key.lod,
-                RenderModelLayer::Imposter => key.imposter,
-            };
-            visible && (!error.non_critical || key.non_critical)
-        }).map(|error| ErrorShape::posed(error, rows, &root.transform, rule)));
-        for error in &out.errors {
-            error.draw(&mut out.lines, &mut out.meshes, (radius * 0.01).clamp(0.002, 1.0));
-        }
+    out
+}
+
+fn report_shapes(reports: &[ModelErrorPrimitive], root: &ObjectState, key: &ErrorKey, rule: WeightRule, radius: f32) -> Shapes {
+    let mut out = Shapes::default();
+    let rows = root.pose.as_deref();
+    out.errors.extend(reports.iter().filter(|error| {
+        let visible = match error.layer {
+            RenderModelLayer::Render => key.render,
+            RenderModelLayer::Collision => key.collision,
+            RenderModelLayer::Physics => key.physics,
+            RenderModelLayer::LodModel => key.render && key.lod,
+            RenderModelLayer::Imposter => key.imposter,
+        };
+        visible && (!error.non_critical || key.non_critical)
+    }).map(|error| ErrorShape::posed(error, rows, &root.transform, rule)));
+    for error in &out.errors {
+        error.draw(&mut out.lines, &mut out.meshes, (radius * 0.01).clamp(0.002, 1.0));
     }
     out
 }

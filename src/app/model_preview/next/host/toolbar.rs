@@ -411,6 +411,7 @@ fn generate_pvs_items(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
     ui.separator();
     let refused = pvs::why_not_offered(cx.game())
         .or_else(|| cx.level().is_none().then_some("the level has not loaded"))
+        .or_else(|| (!cx.tab.rows_ready()).then_some("the level is updating"))
         .or_else(|| cx.tab.pvs.is_some().then_some("the last one is still being made"));
     let current = cx.level().and_then(|level| match level.selection {
         BspSelection::ZoneSet(i) => Some(usize::from(i)),
@@ -445,7 +446,7 @@ fn generate_pvs_items(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
 /// level's again. Its operations name zone sets by row, so it is dropped when
 /// the zone sets are others by then.
 fn take_generated_pvs(cx: &mut CardCx<'_, '_>) {
-    if !cx.tab.rows_ready() {
+    if !cx.tab.rows_ready() || cx.tab.live.has_work() {
         return;
     }
     let Some(finished) = cx.tab.pvs.as_mut().and_then(|job| job.poll()) else { return };
@@ -455,9 +456,9 @@ fn take_generated_pvs(cx: &mut CardCx<'_, '_>) {
         stamp == cx.page.stamp && Arc::ptr_eq(&level.scenario.zone_sets, &made_for)
     });
     match finished {
-        Ok(generated) if !same_rows || cx.tab.shown.as_ref().is_some_and(|shown| {
-            generated.reads.iter().any(|(key, version)| shown.reads.get(key).is_some_and(|current| !current.same(version)))
-        }) => cx.log(LogLevel::Warning, "Generate PVS data: the scenario or a BSP changed meanwhile; ask again"),
+        Ok(generated) if !same_rows || cx.tab.shown.as_ref().is_none_or(|shown| !generated.matches_observed(&shown.reads)) => {
+            cx.log(LogLevel::Warning, "Generate PVS data: the scenario or a BSP changed meanwhile; ask again");
+        }
         Ok(generated) => {
             for note in generated.notes {
                 cx.log(LogLevel::Info, note);
