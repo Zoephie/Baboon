@@ -341,8 +341,8 @@ fn scenario_rotation_frame_cost() {
                         assert!(stats.errors.is_empty(), "{pose:?} {:?}", stats.errors);
                         if stats.picture_held || stats.draws_waiting > 0 {
                             held += 1;
-                            eprintln!("bridge {pass}:{step} at {pose:?} held={} pipelines={} textures={} screens={}",
-                                stats.picture_held, stats.waiting_pipelines, stats.waiting_textures, stats.waiting_screens);
+                            eprintln!("bridge {pass}:{step} at {pose:?} held={} pipelines={} textures={} screens={} stage={:?}",
+                                stats.picture_held, stats.waiting_pipelines, stats.waiting_textures, stats.waiting_screens, stats.waiting_stage);
                         }
                         if cost[3] > 50.0 {
                             eprintln!("bridge {pass}:{step} frame_ms={cost:.2?}");
