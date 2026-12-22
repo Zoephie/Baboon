@@ -222,4 +222,3 @@ pub fn layer_toggles(ui: &mut egui::Ui, layers: &mut LevelLayers) {
         layers.set(Layer::Transparents, transparents);
     }
 }
-

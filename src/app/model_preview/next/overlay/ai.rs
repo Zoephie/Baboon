@@ -589,4 +589,3 @@ mod tests {
         assert_eq!(firing_color(17), [0, 127, 0, 255]);
     }
 }
-
