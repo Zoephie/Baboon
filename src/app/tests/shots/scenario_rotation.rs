@@ -5,6 +5,7 @@
 //! `h4` or `h2amp`. `m10_walk` exercises Reach's lighting transitions
 //! through the live viewport including first-use shader and texture loads.
 //! `bridge` crosses New Mombasa's bridge twice, counting held pictures.
+//! `sanctuary` approaches the ruins from the old exterior camera twice.
 //! `BABOON_LOAD_TIMING` stops after timing the initial view.
 //! `b30`, `voi` and `m020` select campaign alternatives
 //! for the CE, H3 and H4 multiplayer cases. No turn may leave a draw waiting
@@ -218,6 +219,10 @@ fn scenario_rotation_frame_cost() {
                 ],
             ),
             // The sun-facing fog/sky regression and the Station 7 stencil regression.
+            "sanctuary" => (
+                GameId::Halo2Amp, "levels/sway/ca_sanctuary", "ca_sanctuary.scenario",
+                &[("Sanctuary", None)],
+            ),
             "h2amp" => (
                 GameId::Halo2Amp, "levels/sway/ca_zanzibar", "ca_zanzibar.scenario",
                 &[
@@ -225,7 +230,7 @@ fn scenario_rotation_frame_cost() {
                     ("Station 7", Some([10.32, 14.55, 7.24, std::f32::consts::FRAC_PI_2, 0.0])),
                 ],
             ),
-            other => panic!("unknown BABOON_ROTATION {other:?}; use b30, monaco, h2, bridge, voi, h3, odst, m10, m10_walk, m020, h4 or h2amp"),
+            other => panic!("unknown BABOON_ROTATION {other:?}; use b30, monaco, h2, bridge, voi, h3, odst, m10, m10_walk, m020, h4, sanctuary or h2amp"),
         };
     let profile = std::env::var_os("BABOON_ROTATION_PROFILE").is_some();
     let stages = std::env::var_os("BABOON_ROTATION_STAGES").is_some();
@@ -321,18 +326,27 @@ fn scenario_rotation_frame_cost() {
             window.frame(&mut h, vec![]);
             let ready = report(&h, &page, is_whole);
             let audio = h.app.audio.benchmark_audio();
-            if ready && (rotation == "bridge" || (audio.0 > 0 && audio.1 > 0 && audio.2 > 0)) { break; }
+            if ready && (rotation == "bridge" || rotation == "sanctuary" || (audio.0 > 0 && audio.1 > 0 && audio.2 > 0)) { break; }
             assert!(warm.elapsed().as_secs() < 150, "{name}: picture {ready}, audio {audio:?}, {}",
                 report(&h, &page, |report| format!("{:?} {:?}", report.gate, report.problem)));
         }
         assert_eq!(size(&h), [2460, 1568]);
-        if rotation == "bridge" {
+        if rotation == "bridge" || rotation == "sanctuary" {
+            eprintln!("{name} opening camera: {start:?}");
             let mut held = 0;
             for pass in 0..2 {
                 let mut costs = Vec::new();
                 for step in 0..=240 {
                     let t = step as f32 / 240.0;
-                    let pose = [-415.0 + 116.67 * t, 326.83 - 8.61 * t, -1.94 + 5.71 * t, -0.19, -0.10];
+                    let pose = if rotation == "sanctuary" {
+                        let outside = [-1533.4213, -1285.9937, 691.0976, std::f32::consts::FRAC_PI_4, -0.35];
+                        let ridge = [-28.06, 11.7, 18.84, -0.47, -0.54];
+                        let ruins = [-1.0, -1.0, 2.0, -0.35, -0.15];
+                        let (a, b, u) = if t < 0.5 { (outside, ridge, 2.0 * t) } else { (ridge, ruins, 2.0 * t - 1.0) };
+                        std::array::from_fn(|i| a[i] + (b[i] - a[i]) * u)
+                    } else {
+                        [-415.0 + 116.67 * t, 326.83 - 8.61 * t, -1.94 + 5.71 * t, -0.19, -0.10]
+                    };
                     stand(camera(&mut h, &page), pose);
                     let cost = window.frame(&mut h, vec![]);
                     costs.push(cost[3]);
@@ -341,18 +355,18 @@ fn scenario_rotation_frame_cost() {
                         assert!(stats.errors.is_empty(), "{pose:?} {:?}", stats.errors);
                         if stats.picture_held || stats.draws_waiting > 0 {
                             held += 1;
-                            eprintln!("bridge {pass}:{step} at {pose:?} held={} pipelines={} textures={} screens={} stage={:?}",
+                            eprintln!("{name} {pass}:{step} at {pose:?} held={} pipelines={} textures={} screens={} stage={:?}",
                                 stats.picture_held, stats.waiting_pipelines, stats.waiting_textures, stats.waiting_screens, stats.waiting_stage);
                         }
                         if cost[3] > 50.0 {
-                            eprintln!("bridge {pass}:{step} frame_ms={cost:.2?}");
+                            eprintln!("{name} {pass}:{step} frame_ms={cost:.2?}");
                         }
                     });
                 }
                 costs.sort_by(f64::total_cmp);
-                eprintln!("bridge {pass}: median/p95/max {:.2}/{:.2}/{:.2}ms", costs[120], costs[228], costs[240]);
+                eprintln!("{name} {pass}: median/p95/max {:.2}/{:.2}/{:.2}ms", costs[120], costs[228], costs[240]);
             }
-            assert_eq!(held, 0, "bridge crossing stalled");
+            assert_eq!(held, 0, "{name} crossing stalled");
             return;
         }
         if rotation == "m10_walk" {
