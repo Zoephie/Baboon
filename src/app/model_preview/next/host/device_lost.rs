@@ -334,6 +334,7 @@ impl Harness {
     /// Passes until every view shows its whole picture with nothing pending.
     fn settle(&mut self, content: &mut Screen) {
         let started = Instant::now();
+        let mut passes = 0u64;
         loop {
             self.pass(content);
             content.check();
@@ -342,6 +343,15 @@ impl Harness {
                 // only where the picture was whole before it.
                 self.pass(content);
                 return;
+            }
+            passes += 1;
+            if passes.is_power_of_two() {
+                for (index, view) in content.views().enumerate().filter(|(_, view)| !view.settled()) {
+                    let report = view.last_pane().and_then(|pane| view.report(pane, |r| {
+                        (r.world, r.gate, r.wants_frame, r.stats.draws, r.stats.draws_waiting, r.stats.errors.clone())
+                    }));
+                    eprintln!("device {} pass {passes} view {index}: {report:?}", self.generation);
+                }
             }
             assert!(started.elapsed() < SETTLE, "the views never settled");
             std::thread::sleep(Duration::from_millis(20));
