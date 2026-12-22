@@ -1078,6 +1078,11 @@ pub(in crate::app) fn clipboard_mark_text(mark: Color32) -> Color32 {
     mark.lerp_to_gamma(text_dark(), 0.5)
 }
 
+/// Backdrop for coloured marker, joint and error labels over the rendered model.
+pub(in crate::app) fn model_helper_label_bg() -> Color32 {
+    Color32::from_black_alpha(180)
+}
+
 // Function graphs.
 
 /// The two curves of a function graph: the first, then the second.

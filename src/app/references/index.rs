@@ -19,7 +19,7 @@ impl Model {
 }
 
 impl Baboon {
-    /// Applies `WorkerMessage::ReverseDependenciesBuilt`, rejecting stale source generations.
+    /// Applies `WorkerMessage::ReverseDependenciesBuilt` for the active build request.
     pub(in crate::app) fn handle_reverse_dependencies_built(
         &mut self,
         stamp: KitStamp,
@@ -254,6 +254,9 @@ mod tests {
             }, Vec::new())
         });
         let stamp = app.model.kit_stamp();
+        let jobs = &mut app.model.kits[0].index_jobs;
+        jobs.building_references = true;
+        jobs.references_build_request = Some(stamp.generation);
 
         app.handle_reverse_dependencies_built(stamp, TagDependencies::default(), 3);
 

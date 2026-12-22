@@ -109,9 +109,9 @@ impl PreviewClock {
             self.noted = false;
         }
         self.moments = if self.is_paused() || !self.advanced {
-            WorldMoments { still: self.is_paused(), early: !self.advanced, ..WorldMoments::one(self.advance(0.0)) }
+            WorldMoments { still: self.is_paused(), early: !self.advanced, ..WorldMoments::one(self.advance(0.0, None)) }
         } else if drawn_every.is_none() {
-            WorldMoments::one(self.advance(elapsed))
+            WorldMoments::one(self.advance(elapsed, None))
         } else {
             self.advance_in_pieces(elapsed)
         };
@@ -121,24 +121,27 @@ impl PreviewClock {
     /// Up to [`SLOW_CAP`] of `elapsed`, in pieces the game takes in a frame.
     fn advance_in_pieces(&mut self, elapsed: f64) -> WorldMoments {
         let mut left = elapsed.min(SLOW_CAP);
-        // Past `SLOW_CAP` this was a stall. The first piece is offered the
-        // rest too: its step drops that and says so.
+        // Report a stall on the first piece, cutting it off in seconds so
+        // none of the discarded time can change the carried tick fraction.
         let stalled = elapsed - left;
         let piece = left.min(self.cap);
         left -= piece;
-        let mut moments = WorldMoments::one(self.advance(piece + stalled));
-        while left > TIMER_SLACK && moments.len < MOST_PIECES {
+        let mut moments = WorldMoments::one(self.advance(piece + stalled, Some(self.cap)));
+        while left > f64::EPSILON && moments.len < MOST_PIECES {
             let piece = left.min(self.cap);
             left -= piece;
-            let moment = self.advance(piece);
+            let moment = self.advance(piece, None);
             moments.push(moment);
         }
         moments
     }
 
-    fn advance(&mut self, elapsed: f64) -> WorldMoment {
+    fn advance(&mut self, elapsed: f64, cap: Option<f64>) -> WorldMoment {
         let before = self.clock.seconds();
-        let step = self.clock.accept_frame(elapsed);
+        let step = match cap {
+            Some(cap) => self.clock.accept(elapsed, cap),
+            None => self.clock.accept_frame(elapsed),
+        };
         let time = self.clock.seconds();
         WorldMoment { time, dt: (time - before) as f32, step }
     }

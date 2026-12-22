@@ -100,6 +100,21 @@ pub(in crate::app) fn installed_sound_languages(
     game: Option<GameId>,
     tags_root: &Path,
 ) -> Vec<String> {
+    scanned_sound_languages(ctx, game, tags_root).unwrap_or_else(|| {
+        if is_fmod_language_game(game) {
+            FMOD_LANGUAGES.iter().map(|(bank, _)| (*bank).to_owned()).collect()
+        } else {
+            Vec::new()
+        }
+    })
+}
+
+/// The last completed scan, or `None` while the first result is pending.
+pub(in crate::app) fn scanned_sound_languages(
+    ctx: &egui::Context,
+    game: Option<GameId>,
+    tags_root: &Path,
+) -> Option<Vec<String>> {
     let scan = language_scan(ctx, game, tags_root);
     let mut scan = scan.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     scan.take_answer();
@@ -113,11 +128,7 @@ pub(in crate::app) fn installed_sound_languages(
         scan.asked_at = Some(now);
         scan.answer = Some(answer);
     }
-    match &scan.languages {
-        Some(languages) => languages.clone(),
-        None if is_fmod_language_game(game) => FMOD_LANGUAGES.iter().map(|(bank, _)| (*bank).to_owned()).collect(),
-        None => Vec::new(),
-    }
+    scan.languages.clone()
 }
 
 /// The languages with banks beside `tags_root`. Reads folders: workers only.
@@ -141,7 +152,17 @@ pub(super) fn scan_sound_languages(game: Option<GameId>, tags_root: &Path) -> Ve
 /// disk takes.
 #[cfg(test)]
 pub(super) fn await_sound_languages(ctx: &egui::Context, game: Option<GameId>, tags_root: &Path) -> Vec<String> {
-    installed_sound_languages(ctx, game, tags_root);
+    let _ = scanned_sound_languages(ctx, game, tags_root);
+    wait_for_sound_language_scan(ctx, game, tags_root)
+}
+
+/// Wait for a scan already requested by the UI without asking for another.
+#[cfg(test)]
+pub(in crate::app) fn wait_for_sound_language_scan(
+    ctx: &egui::Context,
+    game: Option<GameId>,
+    tags_root: &Path,
+) -> Vec<String> {
     let scan = language_scan(ctx, game, tags_root);
     let mut scan = scan.lock().unwrap();
     if let Some(answer) = scan.answer.take() {

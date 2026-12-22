@@ -3719,13 +3719,16 @@ mod tests {
             .new_path_input = "crate_copy".to_owned();
         app.begin_rename_tag(&ctx());
 
+        let copy_key = kit.key("objects\\props\\crate_copy.model");
+        pump_until(&mut app, "the loose duplicate", |app| {
+            app.model.entry_for_key(&copy_key).is_some()
+        });
         let copy = kit.path("objects\\props\\crate_copy.model");
         assert_eq!(fs::read(&copy).unwrap(), fs::read(kit.path(MODEL)).unwrap());
         assert_eq!(
             app.model.status,
             format!("Duplicated {MODEL} → {}", copy.display())
         );
-        let copy_key = kit.key("objects\\props\\crate_copy.model");
         assert!(app.model.entry_for_key(&copy_key).is_some(), "registered in the browser");
         assert!(app.model.kits[0].parsed_tags.contains_key(&copy_key), "and opened clean");
         assert!(!app.model.kits[0].parsed_tags[&copy_key].dirty.is_set());
@@ -3764,6 +3767,10 @@ mod tests {
             .new_path_input = "crate_edited".to_owned();
         app.begin_rename_tag(&ctx());
 
+        let copy_key = kit.key("objects\\props\\crate_edited.model");
+        pump_until(&mut app, "the edited loose duplicate", |app| {
+            app.model.entry_for_key(&copy_key).is_some()
+        });
         let copy = TagFile::read(kit.path("objects\\props\\crate_edited.model")).unwrap();
         assert_eq!(real_of(&copy, "disappear distance"), Some(9.0));
         assert_eq!(fs::read(kit.path(MODEL)).unwrap(), original);

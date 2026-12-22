@@ -1427,7 +1427,9 @@ mod tests {
         app.install_loaded_source(LoadedSourceData { game: None, ..loose_source(&root, Some(game), names, entries) });
         // A build starts, and reads the tag as it is: pointing at nothing.
         let stamp = app.model.kit_stamp();
-        app.model.kits[0].index_jobs.building_references = true;
+        let jobs = &mut app.model.kits[0].index_jobs;
+        jobs.building_references = true;
+        jobs.references_build_request = Some(stamp.generation);
         let mut read_before_the_save = TagDependencies::default();
         read_before_the_save.set_tag_dependencies(entry.key.clone(), Vec::new());
 

@@ -20,7 +20,7 @@ use rodio::{DeviceTrait, OutputStream, OutputStreamHandle, Sink, Source};
 
 use crate::app::export::sound_extract::{EventBanks, ExtractRequest, extract_batch};
 use crate::app::kits::kit::KitId;
-use crate::app::shell::worker::{panic_text, spawn_worker};
+use crate::app::shell::worker::{panic_text, spawn_background, spawn_worker};
 use crate::app::status::Status;
 use crate::app::ui_kit::pace::{self, Pace};
 use crate::core::source::ce_audio::{self, CeSounds};
@@ -657,7 +657,7 @@ fn output_thread() -> &'static Sender<OutputRequest> {
     static OUTPUT: OnceLock<Sender<OutputRequest>> = OnceLock::new();
     OUTPUT.get_or_init(|| {
         let (send, receive) = mpsc::channel::<OutputRequest>();
-        std::thread::spawn(move || {
+        spawn_background("audio output thread", move || {
             let mut engine: Option<Engine> = None;
             let mut endpoint = 0;
             for OutputRequest { request, reuse, reply, ctx } in receive {

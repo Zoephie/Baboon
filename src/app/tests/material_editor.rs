@@ -190,8 +190,22 @@ fn switch_card(h: &mut Harness, name: &str, opened: &str, shaders: &[(&[u8; 4], 
     });
     kit.install(&mut h.app);
     let model = kit.open(&mut h.app, opened);
-    // Loaded from the render model, whichever tag the page is of.
+    // The synthetic mesh supplies the drawn materials. On the `.model` page
+    // the editor also needs the root object's link to the render-model tag.
     let mut object = ModelPreviewState::loaded_with_shaders_for_test("objects\\smoke.render_model", shaders);
+    if opened == "objects\\smoke.model" {
+        use blam_sim::objects::object_definitions::ObjectDefinition;
+        use std::sync::Arc;
+
+        let tags = h.app.model.kits[h.app.model.active].source.as_ref().unwrap().tags.tags();
+        let definition = tags.runtime::<ObjectDefinition>((b"hlmt", "objects\\smoke"), &()).expect("the fixture's model definition");
+        let render_model = definition.model.clone().expect("the model names a render model");
+        let shown = object.data.as_mut().unwrap().as_mut().unwrap();
+        let loaded = Arc::make_mut(shown.object.as_mut().unwrap());
+        let objects = Arc::make_mut(&mut loaded.objects);
+        objects.objects[0].model = Some(0);
+        objects.models = vec![render_model];
+    }
     object.open_material_editor_for_test();
     h.app.model.prefs.viewport.setup_width = 760.0;
     h.screen = egui::vec2(SCREEN.x, 2400.0);

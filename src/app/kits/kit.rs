@@ -1134,36 +1134,40 @@ mod tests {
         let entry = |name: &str| TagEntry {
             key: format!("file:{name}"),
             display_path: name.to_owned(),
-            group_tag: u32::from_be_bytes(*b"mode"),
-            group_name: Some("render_model".into()),
+            group_tag: u32::from_be_bytes(*b"hlmt"),
+            group_name: Some("model".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from(name)),
         };
-        let entries = [entry("a.render_model"), entry("b.render_model"), entry("c.render_model")];
+        // Render models are excluded from the values pass. Object models
+        // have searchable values, so a missing row makes them unknown.
+        let entries = [entry("a.model"), entry("b.model"), entry("c.model")];
         let kit = app.model.kits[0].id;
         for entry in &entries {
-            app.model.kits[0].set_tag_row(&entry.key, KitTagRow::default());
+            let mut row = KitTagRow::default();
+            row.values.text = crate::core::source::rows::DeflatedText::of("base variant");
+            app.model.kits[0].set_tag_row(&entry.key, row);
         }
         assert!(app.model.kits[0].values.is_complete(&entries));
 
         let change = |name: &str, to: TagVersion, cause: ChangeCause| {
             let tag = blam_tags::TagKey {
                 store: blam_tags::StoreId::of(Path::new("tags"), None, None),
-                group: u32::from_be_bytes(*b"mode"),
-                name: blam_tags::TagName::new(name.trim_end_matches(".render_model")),
+                group: u32::from_be_bytes(*b"hlmt"),
+                name: blam_tags::TagName::new(name.trim_end_matches(".model")),
             };
             let change = TagChange { tag, from: TagVersion::Missing, to, parts: ChangedParts::Whole, cause, settled: true };
             ChangeBatch { kit, changes: vec![change], entries: vec![Some(format!("file:{name}").into())] }
         };
         let written = TagVersion::File(Default::default());
-        app.kit_rows_changed(&change("a.render_model", TagVersion::Document { id: 1, revision: 1 }, ChangeCause::Edit));
+        app.kit_rows_changed(&change("a.model", TagVersion::Document { id: 1, revision: 1 }, ChangeCause::Edit));
         assert!(app.model.kits[0].values.is_complete(&entries), "an unsaved edit is no change of the file");
 
-        app.kit_rows_changed(&change("b.render_model", written, ChangeCause::Disk));
+        app.kit_rows_changed(&change("b.model", written, ChangeCause::Disk));
         let values = &app.model.kits[0].values;
         assert!(!values.is_complete(&entries[1..2]), "read again before the next search");
         assert!(values.is_complete(&entries[..1]) && values.is_complete(&entries[2..]), "the others stay known");
 
-        app.kit_rows_changed(&change("c.render_model", TagVersion::Missing, ChangeCause::Delete));
+        app.kit_rows_changed(&change("c.model", TagVersion::Missing, ChangeCause::Delete));
         assert!(app.model.kits[0].values.is_complete(&entries[..1]));
         assert!(!app.model.kits[0].values.is_complete(&entries[2..]));
     }

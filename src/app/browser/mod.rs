@@ -269,21 +269,17 @@ pub(in crate::app) fn set_browser_sound_language_source(
     ui.data_mut(|data| data.insert_temp(browser_sound_language_source_id(), source));
 }
 
-/// How many localized bank sets this browser's kit has installed, or `None` when
-/// the game keeps its languages in the tag rather than in a bank directory.
+/// How many localized bank sets this browser's kit has installed. The count
+/// is unknown until the first scan answers, or if the game has no bank languages.
 pub(in crate::app) fn browser_sound_available_languages(ui: &Ui) -> Option<usize> {
     let (game, tags_root) = ui
         .data(|data| data.get_temp::<Option<(GameId, PathBuf)>>(browser_sound_language_source_id()))
         .flatten()?;
-    crate::app::editor::sound_languages_are_bank_installed(Some(game))
-        .then(|| {
-            crate::app::editor::installed_sound_languages(
-                ui.ctx(),
-                Some(game),
-                &tags_root,
-            )
-            .len()
-        })
+    if !crate::app::editor::sound_languages_are_bank_installed(Some(game)) {
+        return None;
+    }
+    crate::app::editor::scanned_sound_languages(ui.ctx(), Some(game), &tags_root)
+        .map(|languages| languages.len())
 }
 
 fn browser_entries_scanning_id() -> egui::Id {
@@ -889,7 +885,17 @@ mod tests {
                 crate::app::loose_fixture::screen(Vec::new(), time),
                 move |ui| {
                     set_browser_sound_language_source(ui, Some(game), Some(&root));
-                    *out.lock().unwrap() = Some(browser_sound_available_languages(ui));
+                    // The menu starts the scan. Wait only for work it asked for,
+                    // so an unexpected second scan cannot hide behind a cached count.
+                    let before = browser_sound_available_languages(ui);
+                    if crate::app::editor::sound_languages_are_bank_installed(Some(game)) {
+                        let _ = crate::app::editor::wait_for_sound_language_scan(ui.ctx(), Some(game), &root);
+                    }
+                    let count = browser_sound_available_languages(ui);
+                    if time == 0.0 {
+                        assert!(before.is_none() || before == count, "the menu guessed a count before the scan");
+                    }
+                    *out.lock().unwrap() = Some(count);
                 },
             );
             (*cell.lock().unwrap()).flatten()
@@ -905,6 +911,7 @@ mod tests {
         assert_eq!(pane(2.0, GameId::Halo3, &root), Some(3));
         // Campaign Evolved names its languages in the tag; a bank scan would read
         // zero there, and the extract menus would disable themselves.
+        assert_eq!(pane(3.0, GameId::CampaignEvolved, &root), None);
         assert_eq!(pane(3.0, GameId::HaloCe, &root), None);
         let _ = std::fs::remove_dir_all(&base);
     }

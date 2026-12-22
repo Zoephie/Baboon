@@ -1551,10 +1551,12 @@ impl Baboon {
         // restarted a running search and emptied the remembered results.
         (kit.id, find.query.within, find.query.look_in, find.query.match_case, find.query.whole_word, self.model.prefs.expert_mode, self.model.prefs.angles_in_degrees)
             .hash(&mut hasher);
-        // Every edit of the query moves the All Tags request: only its own
-        // searches depend on it, and others are remembered across queries.
+        // An explicit rerun clears the signature before it gets a new request
+        // id. That alone makes the displayed results stale, even if the
+        // query and documents still match.
         if find.query.within == FindWithin::AllTags && with_all_request {
-            (find.all_request_id, find.progress.searching, find.all_closed.revision()).hash(&mut hasher);
+            (find.all_signature, find.all_request_id, find.progress.searching, find.all_closed.revision())
+                .hash(&mut hasher);
         }
         if let Some(options) = &find.query.strings {
             let context = find.string_context.as_ref()?;

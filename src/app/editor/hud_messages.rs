@@ -384,7 +384,10 @@ pub(in crate::app::editor) mod tests {
         }
         let scenario = kit.open(&mut app, "levels/a10/a10.scenario");
         app.publish_changes(&egui::Context::default());
-        draw(&mut app, &[&global, &mission]);
+        // The menu pass after drawing notices the new open referrer. Both
+        // lists can ask for their new usages on the following draw.
+        let opened = draw(&mut app, &[&global, &mission]) + draw(&mut app, &[&global, &mission]);
+        assert_eq!(opened, 2, "opening a referrer refreshes both lists");
         refer(&mut app, &scenario, "nowhere\\at_all");
         assert_eq!(app.hud_message_usage(0, &mission), HudMessageUsage::Mission, "the old one stays up");
         assert_eq!(draw(&mut app, &[&global, &mission]), 1);

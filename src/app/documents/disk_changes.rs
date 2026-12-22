@@ -513,7 +513,19 @@ impl DiskLook {
             }
         }
         for (tag, file) in files {
-            self.look_at_tag(tag, &file);
+            // The first pass only has the file's size and time. Confirm
+            // against what the pages read using the content stamp where
+            // the read budget allows it.
+            let to = self.version_of(&file);
+            if !to.same(&to) {
+                continue;
+            }
+            let from = self.pages.iter().filter_map(|read| read.get(&tag)).find(|version| {
+                !matches!(version, TagVersion::Document { .. }) && !version.same(&to)
+            });
+            if let Some(from) = from {
+                self.note(tag, from.clone(), to, Some(file_entry_key(&file).into()));
+            }
         }
     }
 

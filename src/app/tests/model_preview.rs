@@ -403,11 +403,53 @@ fn refresh_model_is_in_the_viewport_header() {
     assert!((refresh.center().y - title.center().y).abs() < 4.0, "not on the header row");
 }
 
+/// A loose render model the loader can draw again from disk.
+fn refresh_model_fixture() -> crate::app::loose_fixture::LooseKit {
+    use crate::app::loose_fixture::{LooseKit, definition};
+    use blam_tags::math::{RealPoint2d, RealPoint3d, RealQuaternion, RealVector3d};
+    use blam_tags::render_import::{RenderOptions, render_model_from_jms};
+    use blam_tags::{JmsFile, JmsMaterial, JmsNode, JmsTriangle, JmsVertex};
+
+    let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+    let jms = JmsFile {
+        nodes: vec![JmsNode {
+            name: "frame".into(),
+            parent: -1,
+            rotation: RealQuaternion { i: 0.0, j: 0.0, k: 0.0, w: 1.0 },
+            translation: RealPoint3d::default(),
+        }],
+        materials: vec![JmsMaterial { name: "smoke".into(), material_name: "(1) default".into() }],
+        vertices: [(0.0, 0.0, 0.0), (100.0, 0.0, 0.0), (0.0, 100.0, 100.0)]
+            .into_iter()
+            .map(|(x, y, z)| JmsVertex {
+                position: RealPoint3d { x, y, z },
+                normal: RealVector3d { i: 0.0, j: -diagonal, k: diagonal },
+                tangent: None,
+                binormal: None,
+                node_sets: vec![(0, 1.0)],
+                uvs: vec![RealPoint2d { x: x / 100.0, y: y / 100.0 }],
+                color: None,
+            })
+            .collect(),
+        triangles: vec![JmsTriangle { material: 0, v: [0, 1, 2], region: 0 }],
+        ..Default::default()
+    };
+    let kit = LooseKit::new("refresh_model", "halo3_mcc");
+    let options = RenderOptions { prt_samples: None, ..Default::default() };
+    let (tag, _) = render_model_from_jms(&jms, &definition(kit.game, "render_model"), &options)
+        .expect("a triangle is a valid render model");
+    kit.write_tag("objects\\smoke.render_model", &tag);
+    kit
+}
+
 /// Refresh Model loads a model again that is loaded as it was asked for.
 #[test]
 fn refresh_model_loads_the_model_again() {
     let Some(mut drawn) = Drawn::new() else { return };
-    let _kit = model_preview_pane(&mut drawn.h);
+    let kit = refresh_model_fixture();
+    kit.install(&mut drawn.h.app);
+    let key = kit.open(&mut drawn.h.app, "objects\\smoke.render_model");
+    show_object_page(&mut drawn.h, &key, ModelPreviewState::default());
     let page = drawn.only_page();
     drawn.settle(&page, "the model");
     let initial = page.load(&drawn.h);

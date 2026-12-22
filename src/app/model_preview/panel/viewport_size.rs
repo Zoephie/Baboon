@@ -56,7 +56,8 @@ use crate::app::ui_kit::autoscroll::reserve_middle_drag;
 use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button};
 use crate::app::ui_kit::pace::{Pace, interval, pace};
 use crate::app::ui_kit::style::{
-    foundation_group_bg, foundation_group_edge, foundation_input_edge, foundation_section_bar, subtle_dark, text_dark,
+    foundation_group_bg, foundation_group_edge, foundation_input_edge, foundation_section_bar,
+    model_helper_label_bg, subtle_dark, text_dark,
 };
 use crate::core::document::ContentStamp;
 
@@ -657,7 +658,7 @@ fn paint_texts(ui: &Ui, eye: &Eye<'_>, texts: &[HelperText]) {
         let galley = painter.layout_no_wrap(text.text.to_string(), egui::FontId::proportional(10.0), text.color);
         let at = at + Vec2::new(7.0, -7.0);
         let label = Rect::from_min_size(at, Vec2::new(galley.size().x + 8.0, galley.size().y.max(14.0) + 2.0));
-        painter.rect_filled(label, 2.0, egui::Color32::from_black_alpha(180));
+        painter.rect_filled(label, 2.0, model_helper_label_bg());
         painter.galley(at + Vec2::new(4.0, 1.0), galley, text.color);
     }
 }

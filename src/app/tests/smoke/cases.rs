@@ -1703,7 +1703,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         gpu_case(
             "level_view_snap_camera",
             &[],
-            &["model_preview/next/host/viewport.rs"],
+            &["model_preview/next/host/input/mod.rs"],
             scenario_panel_kit,
             |h| {
                 // Ctrl+G or the context menu's "Snap camera…" opens it so.
@@ -1754,10 +1754,9 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
     cases
 }
 
-/// `Baboon` fields shaped like window state (an `Option`, a flag, or a
-/// `…Dialog`/`…Prompt`/`…State` type) that are not a window of their own,
-/// and why. A field of that shape named neither here nor by a case fails
-/// [`every_window_has_a_smoke_case`].
+/// `Baboon` fields shaped like window state and hosted `Dialog` types that
+/// do not draw a window of their own, and why. An entry named neither here
+/// nor by a case fails [`every_window_has_a_smoke_case`].
 pub(in crate::app::tests) const NOT_WINDOWS: &[(&str, &str)] = &[
     ("window_state", "native window geometry tracker"),
     ("next_message", "a worker's answer that waits for the next frame"),
@@ -1798,6 +1797,7 @@ pub(in crate::app::tests) const NOT_WINDOWS: &[(&str, &str)] = &[
     ("kit_tools.kit_tool_drag", "drag-and-drop tracker"),
     ("export.pending_sound_extract", "a queued request"),
     ("export.pending_string_tool_reload", "background tool completion bookkeeping; reloads clean documents and has no window"),
+    ("dialog:OnceOpened", "waits for a tag document to load and runs a callback without drawing"),
     ("references.pending_open", "a queued request"),
     ("kit_tools.pending_tool_import", "a queued request"),
     ("editor.block_clipboard", "clipboard contents"),
