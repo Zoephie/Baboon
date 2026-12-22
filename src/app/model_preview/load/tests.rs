@@ -10,8 +10,9 @@ use blam_tags::game::GameId;
 use blam_tags::{ChangeCause, ChangedParts, StoreId, TagChange, TagFileName, TagKey, TagReadList, TagVersion};
 
 use super::changes::{DueChanges, TagChanges};
+use super::jobs::reject_adoption;
 use super::settings::{LoadNeed, ObjectChoices};
-use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::state::{ModelPreviewState, ObjectAdoption, PreviewTab};
 
 fn key(name: &str) -> TagKey {
     let store = StoreId::of(Path::new("preview change tests"), None, None);
@@ -112,6 +113,53 @@ fn an_unseen_content_free_save_invalidates_a_candidate_built_from_the_older_file
     waiting.landed(&own, &mut reads);
     assert!(waiting.take().is_none());
     assert!(reads.get(&own).is_some_and(|read| read.same(&version(3))));
+}
+
+#[test]
+fn cancelling_a_load_replays_its_claimed_changes_before_newer_changes() {
+    let own = key("body");
+    let shader = key("shader");
+    let mut reads = TagReadList::default();
+    reads.set(&own, version(1));
+    reads.set(&shader, version(1));
+    let mut waiting = TagChanges::default();
+    waiting.note(&[change(&shader, 1, 2, ChangedParts::Whole)], &own, &mut reads);
+    let Some(DueChanges::Tags(claimed)) = waiting.take() else { panic!("a changed shader") };
+    waiting.begins();
+    waiting.note(&[change(&shader, 2, 3, ChangedParts::Nothing)], &own, &mut reads);
+
+    waiting.give_back(claimed);
+    waiting.landed(&own, &mut reads);
+    let Some(DueChanges::Tags(changes)) = waiting.take() else { panic!("the cancelled load still owes a refresh") };
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].from.same(&version(1)));
+    assert!(changes[0].to.same(&version(3)));
+    assert_eq!(changes[0].parts, ChangedParts::Whole);
+}
+
+#[test]
+fn renderer_refusal_keeps_the_prior_world_and_its_play_head() {
+    let own = key("body");
+    let mut tab = PreviewTab::default();
+    tab.object = ModelPreviewState::loaded_empty_for_test("body");
+    tab.object.animation.time = 2.5;
+    let old = tab.object.shown().expect("the accepted preview").world.id;
+    tab.object.shown_mut().unwrap().reads.set(&own, version(1));
+    let mut replacement = ModelPreviewState::loaded_empty_for_test("body");
+    let loaded = replacement.data.take().unwrap().unwrap();
+    let claimed = [change(&own, 1, 2, ChangedParts::Whole)];
+    tab.changes.begins();
+    tab.object.adoption = Some(ObjectAdoption { loaded, claimed: claimed.to_vec() });
+    assert!(!tab.rows_ready());
+
+    reject_adoption(&mut tab, &own, Some("out of memory".to_owned()));
+
+    assert_eq!(tab.object.shown().expect("the retained preview").world.id, old);
+    assert_eq!(tab.object.animation.time, 2.5);
+    assert!(tab.object.adoption.is_none());
+    assert_eq!(tab.object.adoption_failure.as_deref(), Some("out of memory"));
+    assert_eq!(tab.object.load_changes.len(), 1);
+    assert!(tab.reads().and_then(|reads| reads.get(&own)).is_some_and(|read| read.same(&version(1))));
 }
 
 #[test]

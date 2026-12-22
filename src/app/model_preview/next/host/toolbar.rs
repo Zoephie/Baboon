@@ -435,7 +435,7 @@ fn generate_pvs_items(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
         response.response.on_disabled_hover_text(why);
     }
     if let (Some(zone_sets), Some(shown)) = (chosen, cx.tab.live.shown()) {
-        cx.tab.page.pvs_zone_sets = Some(Arc::clone(&shown.level.scenario.zone_sets));
+        cx.tab.page.pvs_zone_sets = Some((Arc::clone(&shown.level.scenario.zone_sets), cx.page.stamp));
         cx.tab.pvs = Some(pvs::generate_pvs(&cx.ctx, shown, cx.page.tags, zone_sets));
         cx.log(LogLevel::Info, "generating PVS data");
     }
@@ -451,9 +451,13 @@ fn take_generated_pvs(cx: &mut CardCx<'_, '_>) {
     let Some(finished) = cx.tab.pvs.as_mut().and_then(|job| job.poll()) else { return };
     cx.tab.pvs = None;
     let made_for = cx.tab.page.pvs_zone_sets.take();
-    let same_rows = cx.level().zip(made_for).is_some_and(|(level, made_for)| Arc::ptr_eq(&level.scenario.zone_sets, &made_for));
+    let same_rows = cx.level().zip(made_for).is_some_and(|(level, (made_for, stamp))| {
+        stamp == cx.page.stamp && Arc::ptr_eq(&level.scenario.zone_sets, &made_for)
+    });
     match finished {
-        Ok(_) if !same_rows => cx.log(LogLevel::Warning, "Generate PVS data: the zone sets changed meanwhile, ask again"),
+        Ok(generated) if !same_rows || cx.tab.shown.as_ref().is_some_and(|shown| {
+            generated.reads.iter().any(|(key, version)| shown.reads.get(key).is_some_and(|current| !current.same(version)))
+        }) => cx.log(LogLevel::Warning, "Generate PVS data: the scenario or a BSP changed meanwhile; ask again"),
         Ok(generated) => {
             for note in generated.notes {
                 cx.log(LogLevel::Info, note);

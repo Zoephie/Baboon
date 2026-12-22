@@ -47,7 +47,7 @@ use crate::app::model_preview::next::host::state::host;
 use crate::app::model_preview::next::host::view::{Eye, Pane, PanePicture, ViewContent, ViewHost, WorldView};
 use crate::app::model_preview::prefs::ViewportPrefs;
 use crate::app::model_preview::snapshot::SnapshotPhase;
-use crate::app::model_preview::state::{ModelPreviewState, backdrop};
+use crate::app::model_preview::state::{ModelPreviewState, OBJECT_PANE, backdrop};
 use crate::app::model_preview::viewport::helpers::{HelperText, ObjectHelpers};
 use crate::app::model_preview::viewport::inspect;
 use crate::app::model_preview::viewport::{deepest_chain, draw_pose_handles, pose_input};
@@ -137,6 +137,8 @@ pub(super) struct ObjectView<'a> {
     pub(super) prefs: &'a mut ViewportPrefs,
     pub(super) game: Option<GameId>,
     pub(super) rows_ready: bool,
+    /// A replacement that has yet to show in every visible pane.
+    pub(super) adopting: bool,
     /// `None`: nothing that is shown can be heard.
     pub(super) sound: Option<SoundOwner<'a>>,
 }
@@ -155,11 +157,13 @@ impl ObjectView<'_> {
         let ctx = ui.ctx().clone();
         let number = host(&ctx).map_or_else(|| ctx.cumulative_frame_nr(), |host| host.app_frame());
         let Some(shown) = shown else {
-            let pane = self.views.pane(ui, rect, "object");
+            let pane = self.views.pane(ui, rect, OBJECT_PANE);
             return Drawn { rect: pane.rect, picture: self.views.hold(ui, &pane), problem: None };
         };
         let world = shown.world.id;
-        self.run_clock_for(world);
+        if !self.adopting {
+            self.run_clock_for(world);
+        }
         let now = ui.input(|input| input.time);
         let base = interval(&ctx, Pace::Moving);
         let deadline = self.clip_deadline(&shown.world);
@@ -167,7 +171,7 @@ impl ObjectView<'_> {
         if !moments.early {
             self.state.page.ticked_at = Some(now);
         }
-        let first = self.state.page.fed.replace(number) != Some(number);
+        let first = !self.adopting && self.state.page.fed.replace(number) != Some(number);
         if first {
             let can_fire = moments.iter().any(|moment| moment.step.ticks() > 0);
             let trigger = self.state.ce.take_trigger(world, can_fire).map(|(key, rate)| {
@@ -187,15 +191,17 @@ impl ObjectView<'_> {
             }
         }
 
-        let pane = self.views.pane(ui, rect, "object");
+        let pane = self.views.pane(ui, rect, OBJECT_PANE);
         let response = ui.interact(pane.rect, ui.scope_id().with("object_view"), Sense::click_and_drag());
         reserve_middle_drag(ui, &response);
         self.take_input(ui, &response, &pane, shown);
         let view = self.state.camera.view(pane.size, GameRules::of(self.game), self.prefs);
         let eye = Eye { view: &view, pane };
         let last = self.views.frame(pane.id).map(Arc::as_ref);
-        self.state.inspect.observe(ui, &response, &eye, self.state.pose.on || !self.rows_ready);
-        self.state.inspect.update(shown, &eye, last);
+        if !self.adopting {
+            self.state.inspect.observe(ui, &response, &eye, self.state.pose.on || !self.rows_ready);
+            self.state.inspect.update(shown, &eye, last);
+        }
 
         let mut helpers = std::mem::take(&mut self.state.page.helpers);
         helpers.set_backdrop(backdrop(self.prefs.background, ui.visuals()));
@@ -270,7 +276,9 @@ impl ObjectView<'_> {
             self.state.page.published = Some(number);
             self.publish_sound(&ctx, &shown.world, &moments);
         }
-        self.count(&shown.world, pane.id);
+        if !self.adopting {
+            self.count(&shown.world, pane.id);
+        }
 
         ui.painter().rect_stroke(pane.rect, 0.0, Stroke::new(1.0_f32, foundation_input_edge()), egui::StrokeKind::Middle);
         if picture == PanePicture::Current {
@@ -290,7 +298,8 @@ impl ObjectView<'_> {
             self.state.page.labels.retain(|(id, _)| *id != pane.id && self.views.frame(*id).is_some());
             self.state.page.labels.push((pane.id, texts));
         }
-        Drawn { rect: pane.rect, picture, problem: self.note_problem(pane.id, world) }
+        let problem = if self.adopting { None } else { self.note_problem(pane.id, world) };
+        Drawn { rect: pane.rect, picture, problem }
     }
 
     /// A non-interpolated clip can wait for its next authored frame unless
@@ -664,6 +673,14 @@ pub(super) fn draw_view_state(ui: &mut Ui, state: &mut ModelPreviewState, drawn:
     if host(ui.ctx()).is_none() {
         return false;
     }
+    if state.adoption.is_some() {
+        pace(ui.ctx(), Pace::Waiting);
+        match drawn.picture {
+            PanePicture::None => draw_load_card(ui, state, drawn.rect),
+            PanePicture::Held | PanePicture::Current => draw_reload_ring(ui, drawn.rect),
+        }
+        return false;
+    }
     // A load on its way is the answer to a problem.
     let problem = drawn.problem.as_ref().filter(|_| state.job.is_none());
     let failed = match problem {
@@ -672,7 +689,7 @@ pub(super) fn draw_view_state(ui: &mut Ui, state: &mut ModelPreviewState, drawn:
         Some(ViewProblem::OutOfMemory(why)) if drawn.picture == PanePicture::None => Some(why),
         Some(ViewProblem::Partial(_) | ViewProblem::Fatal(_) | ViewProblem::OutOfMemory(_)) | None => None,
     };
-    if let Some(why) = failed {
+    if let Some(why) = failed.map(String::as_str).or(state.adoption_failure.as_deref()) {
         let mut at = drawn.rect;
         if drawn.picture != PanePicture::None {
             at.max.y = at.max.y.min(at.min.y + FAILURE_BAND);

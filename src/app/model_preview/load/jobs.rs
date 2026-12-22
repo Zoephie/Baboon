@@ -19,10 +19,11 @@ use crate::app::model_preview::animation::decode_picked_clip;
 use crate::app::model_preview::data::{clip_after_load, load_notes};
 use crate::app::model_preview::next::host::level_tab::LevelPageCx;
 use crate::app::model_preview::next::host::panel::{PanelTag, is_scenario};
-use crate::app::model_preview::next::host::state::{begin_app_frame, host};
+use crate::app::model_preview::next::host::state::{Host, begin_app_frame, host};
+use crate::app::model_preview::next::host::view::WorldAdoption;
 use crate::app::model_preview::panel::notes::{Note, NoteLevel, NoteSource};
 use crate::app::model_preview::snapshot;
-use crate::app::model_preview::state::{ModelTagPanelTab, PreviewTab};
+use crate::app::model_preview::state::{ModelTagPanelTab, OBJECT_PANE, ObjectAdoption, PreviewTab};
 use crate::app::ui_kit::pace::window_hidden;
 use crate::app::Baboon;
 use crate::core::source::store::tag_key;
@@ -84,33 +85,46 @@ impl Baboon {
         let frame = host.as_ref().map_or_else(|| ctx.cumulative_frame_nr(), |host| host.app_frame());
         let shown = !window_hidden(ctx);
         for kit in &self.model.kits {
-            let tabs = &mut self.views[kit.id].caches.model_previews;
+            let view = &mut self.views[kit.id];
+            let tabs = &mut view.caches.model_previews;
             for (key, tab) in tabs.iter_mut() {
+                tab.hud.poll(&mut tab.changes);
                 let visible = shown && drawn_recently(tab, frame);
                 if let Some(job) = &tab.object.job {
                     job.set_visible(visible);
                 }
-                if let Some(job) = tab.level.as_ref().and_then(|level| level.job.as_ref()) {
-                    job.set_visible(visible);
+                if let Some(level) = &mut tab.level {
+                    if let Some(job) = &level.job {
+                        job.set_visible(visible);
+                    }
+                    level.poll_load(ctx);
                 }
                 let state = &tab.object;
-                if (state.job.is_some() || state.refresh.is_some() || state.complete.is_some() || state.helpers.is_some())
+                if (state.adoption.is_some() || state.job.is_some() || state.refresh.is_some() || state.complete.is_some() || state.helpers.is_some())
                     && let Some((source, entry)) = kit.source.as_ref().zip(kit.entry_for_key(key))
                 {
-                    poll_object(tab, &tag_key(&source.tags, entry));
+                    let own = tag_key(&source.tags, entry);
+                    poll_adoption(tab, &own, host.as_deref());
+                    poll_object(tab, &own);
                 }
                 if tab.object.animation.decoding.is_some() && tab.object.job.is_none() {
                     decode_picked_clip(&mut tab.object, false, ctx);
                 }
             }
             if let Some(host) = &host
-                && tabs.values().any(|tab| !matches!(tab.snapshot, snapshot::SnapshotPhase::Idle | snapshot::SnapshotPhase::Confirming(_)))
+                && (view.chimp.has_snapshot_work() || tabs.values().any(|tab| {
+                    !matches!(tab.snapshot, snapshot::SnapshotPhase::Idle | snapshot::SnapshotPhase::Confirming(_))
+                }))
             {
-                host.with_viewport_mut(|viewport| {
+                let chimp = &mut view.chimp;
+                if let Some(status) = host.with_viewport_mut(|viewport| {
                     for tab in tabs.values_mut() {
                         snapshot::advance(ctx, tab, viewport);
                     }
-                });
+                    chimp.advance_snapshots(ctx, viewport)
+                }).flatten() {
+                    self.model.status = status;
+                }
             }
         }
         self.start_visible_refreshes(ctx);
@@ -165,6 +179,12 @@ pub(super) fn note_tab_changes(tab: &mut PreviewTab, own: &TagKey, changes: &[Ta
         return;
     }
     let state = &mut tab.object;
+    if state.adoption_failure.is_some()
+        && let Some(shown) = state.shown()
+        && changes.iter().any(|change| shown.reads.affected_by(change))
+    {
+        tab.changes.give_back(std::mem::take(&mut state.load_changes));
+    }
     for change in changes {
         if state.helpers.is_some() {
             put(&mut state.helper_changes, change.clone());
@@ -203,7 +223,15 @@ fn request_work(model: &crate::app::model::Model, index: usize, key: &str, tab: 
     let Some(host) = host(ctx) else { return false };
     let tag = tag_key(&source.tags, entry);
     let state = &mut tab.object;
+    if state.adoption.is_some() {
+        return false;
+    }
     let choices = ObjectChoices::of(state);
+    if state.adoption_failure.is_some() && state.asked_with.as_ref() != Some(&choices) {
+        tab.changes.give_back(std::mem::take(&mut state.load_changes));
+        state.asked_with = None;
+        state.adoption_failure = None;
+    }
     if state.job.is_some() && state.asked_with.as_ref() == Some(&choices) && !state.load_again {
         if let Some(job) = &state.job {
             job.set_visible(true);
@@ -211,6 +239,7 @@ fn request_work(model: &crate::app::model::Model, index: usize, key: &str, tab: 
         return false;
     }
     if state.job.take().is_some() {
+        tab.changes.give_back(std::mem::take(&mut state.load_changes));
         let mut empty = TagReadList::default();
         tab.changes.landed(&tag, state.shown_mut().map_or(&mut empty, |shown| &mut shown.reads));
         state.asked_with = None;
@@ -228,18 +257,24 @@ fn request_work(model: &crate::app::model::Model, index: usize, key: &str, tab: 
     if need != LoadNeed::Nothing {
         let Some(tags) = reader() else { return false };
         let request = choices.request(&tag, &source.source);
-        let base = if need == LoadNeed::Again && !tab.changes.is_waiting() {
+        let base = if need == LoadNeed::Again && !tab.changes.is_waiting() && state.refresh.is_none() {
             state.shown().map(|shown| (shown.refresh_base(), shown.reads.clone()))
         } else {
             None
         };
-        // A whole load reads the current versions itself; only events after this point need replay.
-        tab.changes.take();
+        if let Some(refresh) = state.refresh.take() {
+            tab.changes.give_back(refresh.changes);
+        }
+        // Keep what this load took until an answer replaces the old world.
+        state.load_changes = match tab.changes.take() {
+            Some(DueChanges::Tags(changes)) => changes,
+            Some(DueChanges::Everything) | None => Vec::new(),
+        };
         tab.changes.begins();
         state.complete = None;
-        state.refresh = None;
         state.helpers = None;
         state.helper_changes.clear();
+        state.adoption_failure = None;
         state.asked_with = Some(choices);
         state.load_again = false;
         state.job = Some(LoadJob::start(ctx, JobKind::Object, true, move |job| {
@@ -358,11 +393,13 @@ fn poll_object(tab: &mut PreviewTab, own: &TagKey) {
     let state = &mut tab.object;
     if let Some(result) = state.job.as_mut().and_then(LoadJob::poll) {
         state.job = None;
+        let claimed = std::mem::take(&mut state.load_changes);
         let current = state.asked_with.as_ref().is_some_and(|asked| *asked == ObjectChoices::of(state));
         if current {
             match result {
                 Ok(mut loaded) => {
                     if state.shown().is_some() && tab.changes.interrupts(&loaded.reads) {
+                        tab.changes.give_back(claimed);
                         if let Some(shown) = state.shown_mut() {
                             tab.changes.landed(own, &mut shown.reads);
                         }
@@ -370,11 +407,20 @@ fn poll_object(tab: &mut PreviewTab, own: &TagKey) {
                         drop_off_thread(loaded, 0);
                         return;
                     }
+                    if state.shown().is_some() {
+                        tab.views.restart(&loaded.world);
+                        state.adoption = Some(ObjectAdoption { loaded, claimed });
+                        return;
+                    }
                     tab.changes.landed(own, &mut loaded.reads);
+                    tab.views.restart(&loaded.world);
                     land_object(tab, loaded);
                     return;
                 }
-                Err(LoadError::Cancelled) => state.asked_with = None,
+                Err(LoadError::Cancelled) => {
+                    tab.changes.give_back(claimed);
+                    state.asked_with = None;
+                }
                 Err(LoadError::Failed(why)) => {
                     failure(&mut tab.notes, &why);
                     if state.shown().is_none() {
@@ -383,6 +429,7 @@ fn poll_object(tab: &mut PreviewTab, own: &TagKey) {
                 }
             }
         } else {
+            tab.changes.give_back(claimed);
             drop_off_thread(result, 0);
             state.asked_with = None;
         }
@@ -401,6 +448,47 @@ fn poll_object(tab: &mut PreviewTab, own: &TagKey) {
         apply_refresh(tab, own, result, true, None);
     }
     poll_helpers(tab);
+}
+
+fn poll_adoption(tab: &mut PreviewTab, own: &TagKey, host: Option<&Host>) {
+    let Some(trial) = &tab.object.adoption else { return };
+    if tab.object.load_again || tab.changes.interrupts(&trial.loaded.reads) {
+        reject_adoption(tab, own, None);
+        return;
+    }
+    let Some(host) = host else { return };
+    match tab.views.world_adoption(host.app_frame(), host.generation(), OBJECT_PANE, trial.loaded.world.id) {
+        WorldAdoption::Ready => {
+            let Some(ObjectAdoption { mut loaded, .. }) = tab.object.adoption.take() else { return };
+            tab.changes.landed(own, &mut loaded.reads);
+            land_object(tab, loaded);
+        }
+        WorldAdoption::Refused(why) => reject_adoption(tab, own, Some(why)),
+        WorldAdoption::Waiting => {}
+    }
+}
+
+pub(super) fn reject_adoption(tab: &mut PreviewTab, own: &TagKey, refused: Option<String>) {
+    let Some(trial) = tab.object.adoption.take() else { return };
+    match refused {
+        Some(why) => {
+            // Retry these edits only when the user retries or the inputs change.
+            tab.object.load_changes = trial.claimed;
+            failure(&mut tab.notes, &why);
+            tab.object.adoption_failure = Some(why);
+        }
+        None => {
+            if !tab.changes.wants_everything() {
+                tab.changes.give_back(trial.claimed);
+            }
+            tab.object.needs_load();
+        }
+    }
+    if let Some(previous) = tab.object.shown_mut() {
+        tab.changes.landed(own, &mut previous.reads);
+        tab.views.restart(&previous.world);
+    }
+    drop_off_thread(trial.loaded, 0);
 }
 
 fn land_object(tab: &mut PreviewTab, loaded: LoadedPreview) {
@@ -430,7 +518,6 @@ fn land_object(tab: &mut PreviewTab, loaded: LoadedPreview) {
     if let Some(read) = state.helpers_read.get() {
         loaded_helper_notes(&mut tab.notes, read);
     }
-    tab.views.restart(&loaded.world);
     if let Some(old) = state.data.replace(Ok(loaded)) {
         drop_off_thread(old, 0);
     }
@@ -471,6 +558,7 @@ fn apply_refresh(
             let Some(shown) = state.shown_mut() else { return };
             let edited = edits.into_iter().try_for_each(|edit| shown.world.edit(edit).map(|_| ()));
             if let Err(why) = edited {
+                tab.changes.give_back(changes);
                 tab.changes.landed(own, &mut shown.reads);
                 state.needs_load();
                 failure(&mut tab.notes, &why);
@@ -502,7 +590,7 @@ fn apply_refresh(
             tab.notes.set(NoteSource::Change, notes.into_iter().map(|text| Note { level: NoteLevel::Partial, text }));
         }
         Err(why) => {
-            if matches!(why, None) && !state.load_again {
+            if why.is_none() {
                 tab.changes.give_back(changes);
             }
             if let Some(shown) = state.shown_mut() {

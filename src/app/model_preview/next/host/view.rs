@@ -13,24 +13,21 @@
 //! frame was made is looked at once more.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use blam_render::interface::chud::chud_draw::HudScene;
 use blam_render::interface::chud::chud_rasterizer::{HudFrame, Pixels};
 use blam_render::main::load_pool::panic_detail;
 use blam_render::main::screenshot::{Snapshot, SnapshotRequest};
-use blam_render::rasterizer::rasterizer::Gpu;
 use blam_render::render::render_frame_graph::GraphCaps;
 use blam_render::render::render_rules::RenderRules;
-use blam_render::render::render_stages::HdrFormat;
 use blam_render::render::render_world::{RenderWorld, WorldId};
 use blam_render::render::views::render_view::ViewportResources;
 use blam_render::render::views::render_view_frame::{
     FramePacket, OwnerId, ViewFeedback, ViewFrame, ViewId, ViewInput, ViewProblem, ViewReport, ViewState, WarmFrame,
 };
 use blam_sim::render::render_view::{View, invert, mat_row, mat_vec};
-use blam_tags::game::GameId;
 use eframe::egui;
 use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::epaint::PaintCallbackInfo;
@@ -58,6 +55,7 @@ pub(in crate::app) struct ViewHost {
     /// Only worlds reading clock exports need a repaint at a second boundary.
     wall_second: Option<u64>,
     claim: Claim,
+    renderer: Weak<Host>,
     panes: Vec<PaneView>,
     /// The world the panes show, from the last [`Self::restart`] or the first
     /// [`Self::show`].
@@ -142,7 +140,7 @@ pub(in crate::app) enum PanePicture {
 
 /// Whether a replacement world can take over its page.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum WorldAdoption {
+pub(in crate::app::model_preview) enum WorldAdoption {
     Waiting,
     Ready,
     Refused(String),
@@ -382,6 +380,7 @@ impl ViewHost {
     /// [`ViewProblem::Fatal`] of this world.
     pub(in crate::app) fn show(&mut self, ui: &mut egui::Ui, pane: &Pane, content: ViewContent<'_>) -> PanePicture {
         let Some(host) = host(ui.ctx()) else { return PanePicture::None };
+        self.renderer = Arc::downgrade(&host);
         let Some(index) = self.index(pane.id) else { return PanePicture::None };
         if !ui.is_rect_visible(pane.rect) || pace::window_hidden(ui.ctx()) {
             return self.picture(&host, index).0;
@@ -503,7 +502,8 @@ impl ViewHost {
         let state = view.state.get_or_insert_with(|| ViewState::new(id, owner, world));
         if !made {
             input.app_frame = app_frame;
-            let caps = GraphCaps::of(host.gpu(), hdr_format(host.gpu(), world.assets.game), pane.size);
+            let hdr = ViewportResources::hdr_format(host.gpu(), RenderRules::of(world.assets.game).hdr);
+            let caps = GraphCaps::of(host.gpu(), hdr, pane.size);
             view.frame = Some(world.view_frame(state, &input, &caps));
             view.warm = world.warm_frame(state, &input, &caps);
             view.input = Some(input);
@@ -715,7 +715,7 @@ impl ViewHost {
 
     /// Called before any pane draws, when the preceding app frame's entire
     /// layout and its renderer reports are available.
-    pub(super) fn world_adoption(&self, app_frame: u64, device: u64, salt: &'static str, world: WorldId) -> WorldAdoption {
+    pub(in crate::app::model_preview) fn world_adoption(&self, app_frame: u64, device: u64, salt: &'static str, world: WorldId) -> WorldAdoption {
         WorldAdoption::of_panes(self.panes.iter().filter(|pane| pane.was_visible(app_frame, salt)).map(|pane| {
             if pane.device != device {
                 return WorldAdoption::Waiting;
@@ -750,11 +750,14 @@ impl ViewHost {
     /// `Baboon::update_previews` advances it once per app frame.
     pub(in crate::app) fn snapshot(&self, pane: ViewId, world: &RenderWorld, request: SnapshotRequest) -> Option<Snapshot> {
         let view = self.view(pane)?;
+        let host = self.renderer.upgrade()?;
         let told = view.told();
-        if view.problem.is_some() || told.world != Some(world.id) || !told.shown || told.fatal || told.no_memory {
+        if view.device != host.generation() || view.problem.is_some() || told.world != Some(world.id) || !told.shown || told.fatal || told.no_memory {
             return None;
         }
-        Some(Snapshot::start(world, view.state.as_ref()?, view.input.as_ref()?, request))
+        let hdr = view.frame.as_ref()?.stages.hdr;
+        let caps = host.with_viewport(|viewport| viewport.snapshot_caps(hdr))?;
+        Some(Snapshot::start(world, view.state.as_ref()?, view.input.as_ref()?, request, caps))
     }
 
     pub(in crate::app::model_preview) fn device_of(&self, pane: ViewId) -> Option<u64> {
@@ -831,15 +834,6 @@ fn on_pixels(rect: egui::Rect, pixels_per_point: f32) -> egui::Rect {
 
 fn in_pixels(rect: egui::Rect, pixels_per_point: f32) -> Pixels {
     [rect.min.x, rect.min.y, rect.width(), rect.height()].map(|side| (side * pixels_per_point).round())
-}
-
-/// The format of the HDR target of `game`'s frames on this device.
-fn hdr_format(gpu: &Gpu, game: Option<GameId>) -> wgpu::TextureFormat {
-    match RenderRules::of(game).hdr {
-        HdrFormat::Srgb8 => wgpu::TextureFormat::Rgba8UnormSrgb,
-        HdrFormat::Packed if gpu.packed_hdr_targets() => wgpu::TextureFormat::Rg11b10Ufloat,
-        HdrFormat::Packed | HdrFormat::Wide | HdrFormat::Unused => wgpu::TextureFormat::Rgba16Float,
-    }
 }
 
 /// A frame of a world: drawn into its view's own targets, then copied into

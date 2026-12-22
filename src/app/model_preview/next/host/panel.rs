@@ -277,12 +277,9 @@ impl<'e> LevelPage<'_, 'e> {
         self.ask_for_the_next_frame(&ctx);
     }
 
-    /// Let in a level that finished loading, let go of the one it replaced
-    /// once it is seen (or go back to that one if it never will be), and
-    /// start what has to be loaded.
+    /// Announce the level taken in at the frame boundary, let go of the
+    /// one it replaced once it is seen, and start what has to be loaded.
     fn take_load(&mut self, ctx: &egui::Context, now: f64, host: Option<&Host>) {
-        let cx = LevelPageCx { ctx, tag: &self.tag, prefs: &*self.prefs, owner: self.views.owner() };
-        self.level.poll_load(&cx);
         self.announce();
         if let (Some(host), Some(shown)) = (host, &self.level.shown) {
             let replacing_zone = self.level.switching();

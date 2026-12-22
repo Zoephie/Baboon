@@ -80,17 +80,21 @@ impl LevelTab {
         }
     }
 
-    /// Take in what the job on its way has, if it is done.
-    pub(super) fn poll_load(&mut self, cx: &LevelPageCx<'_>) {
+    /// Take in the load result at the app frame boundary, even without a pane.
+    pub(in crate::app) fn poll_load(&mut self, ctx: &egui::Context) {
         let Some(job) = &mut self.job else { return };
         let Some(finished) = job.poll() else { return };
         let since = job.since();
+        let now = ctx.input(|input| input.time);
         self.page.loading = Some((job.progress().clone(), since));
         self.job = None;
         match finished {
-            Ok(loaded) if loaded.level.is_some() => self.land(loaded, seconds(cx) - since, cx),
-            Ok(_) => self.give_up("the scenario gave no level".to_owned(), seconds(cx)),
-            Err(LoadError::Failed(why)) => self.give_up(why, seconds(cx)),
+            Ok(loaded) if loaded.level.is_some() => self.land(loaded, now, now - since),
+            Ok(loaded) => {
+                drop_off_thread(loaded, LEVEL_BYTES);
+                self.give_up("the scenario gave no level".to_owned(), now);
+            }
+            Err(LoadError::Failed(why)) => self.give_up(why, now),
             // Only a job that was dropped is cancelled, and that one is not polled.
             Err(LoadError::Cancelled) => self.put_back(),
         }
@@ -162,7 +166,7 @@ impl LevelTab {
     }
 
     /// Put a loaded level on show.
-    fn land(&mut self, loaded: LoadedPreview, seconds_taken: f64, cx: &LevelPageCx<'_>) {
+    fn land(&mut self, loaded: LoadedPreview, now: f64, seconds_taken: f64) {
         self.suspend_picking();
         let before = self.shown.replace(loaded);
         if let Some(before) = before {
@@ -175,9 +179,9 @@ impl LevelTab {
         self.page.retry = Retry::Load;
         self.page.outdated = false;
         self.adopt_shown();
-        self.log_loaded(seconds_taken, seconds(cx));
+        self.log_loaded(seconds_taken, now);
         if self.camera.is_none() {
-            self.camera = self.opening_camera(cx.tag.game);
+            self.camera = self.opening_camera();
         }
     }
 
@@ -225,11 +229,11 @@ impl LevelTab {
 
     /// The camera of a level that is shown for the first time: the first player start, else a place that looks at the level, with the field of view the
     /// Camera card has, else that of the game's Sapien.
-    fn opening_camera(&self, game: Option<GameId>) -> Option<ViewCamera> {
+    fn opening_camera(&self) -> Option<ViewCamera> {
         let shown = self.shown.as_ref()?;
-        let start = shown.level.as_ref().and_then(|level| level.start.as_ref());
-        let mut camera = starting_camera(start, &shown.world.assets.bounds);
-        camera.field_of_view = self.input.fov_degrees.unwrap_or(GameRules::of(game).camera.field_of_view);
+        let level = shown.level.as_ref()?;
+        let mut camera = starting_camera(level.start.as_ref(), &shown.world.assets.bounds);
+        camera.field_of_view = self.input.fov_degrees.unwrap_or(GameRules::of(Some(level.scenario.game)).camera.field_of_view);
         Some(ViewCamera::Fly(camera))
     }
 
@@ -290,6 +294,19 @@ mod tests {
         let mut first = LevelTab::default();
         first.give_up("no scenario".to_owned(), 1.0);
         assert_eq!(first.page.retry, Retry::Load);
+    }
+
+    #[test]
+    fn polling_a_hidden_level_load_records_the_worker_failure() {
+        let ctx = egui::Context::default();
+        let mut tab = LevelTab::default();
+        tab.job = Some(LoadJob::start(&ctx, JobKind::Level, false, |_| Err(LoadError::Failed("missing scenario".into()))));
+        while tab.job.is_some() {
+            tab.poll_load(&ctx);
+            std::thread::yield_now();
+        }
+        assert_eq!(tab.failed.as_deref(), Some("missing scenario"));
+        assert_eq!(tab.page.retry, Retry::Load);
     }
 
     #[test]

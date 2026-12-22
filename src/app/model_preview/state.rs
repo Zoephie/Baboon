@@ -40,6 +40,8 @@ pub(in crate::app) const DEFAULT_MODEL_SETUP_WIDTH: f32 = 360.0;
 pub(in crate::app) const MIN_MODEL_SETUP_WIDTH: f32 = 240.0;
 pub(in crate::app) const MAX_MODEL_SETUP_WIDTH: f32 = 1200.0;
 
+pub(in crate::app::model_preview) const OBJECT_PANE: &str = "object";
+
 /// About what a level holds in main memory, for the thread that frees it.
 const LEVEL_BYTES: usize = 256 << 20;
 
@@ -81,24 +83,20 @@ impl PreviewTab {
     pub(in crate::app) fn source_changed(&mut self) {
         self.changes.all();
         self.object.job = None;
+        self.object.load_changes.clear();
         self.object.complete = None;
         self.object.refresh = None;
         self.object.helpers = None;
         self.object.animation.decoding = None;
+        self.object.adoption_failure = None;
         self.object.needs_load();
         if let Some(level) = &mut self.level {
             level.job = None;
         }
     }
 
-    /// What the page's present content was read from. `None`: nothing loaded.
+    /// What the shown world was read from. HUD jobs keep their own read lists.
     pub(in crate::app) fn reads(&self) -> Option<&TagReadList> {
-        if self.active_tab == ModelTagPanelTab::HudPreview {
-            let reads = self.hud.reads();
-            if !reads.is_empty() {
-                return Some(reads);
-            }
-        }
         self.shown().map(|shown| &shown.reads)
     }
 
@@ -118,6 +116,7 @@ impl PreviewTab {
             None => self.object.shown().is_some()
                 && !self.object.load_again
                 && self.object.job.is_none()
+                && self.object.adoption.is_none()
                 && self.object.asked_with.is_none()
                 && self.object.refresh.is_none()
                 && !self.changes.is_waiting(),
@@ -135,6 +134,9 @@ impl Drop for PreviewTab {
         if let Some(data) = self.object.data.take() {
             drop_off_thread(data, 0);
         }
+        if let Some(adoption) = self.object.adoption.take() {
+            drop_off_thread(adoption, 0);
+        }
         if let Some(level) = &mut self.level {
             level.job = None;
             if let Some(shown) = level.shown.take() {
@@ -147,12 +149,24 @@ impl Drop for PreviewTab {
     }
 }
 
+/// A replacement being drawn by the host, while the accepted world and its
+/// editor and playback state still belong to the page.
+pub(in crate::app::model_preview) struct ObjectAdoption {
+    pub(in crate::app::model_preview) loaded: LoadedPreview,
+    pub(in crate::app::model_preview) claimed: Vec<blam_tags::TagChange>,
+}
+
 /// What is chosen on an object's page and loaded for it.
 pub(in crate::app) struct ModelPreviewState {
     /// The object on show, drawn until the next one lands, or why there is none.
     pub(in crate::app) data: Option<Result<LoadedPreview, String>>,
     /// The load on its way: the first one, or one with other choices.
     pub(in crate::app) job: Option<LoadJob<LoadedPreview>>,
+    /// Tag changes claimed by `job`, or held after a renderer refusal until the next relevant change.
+    pub(in crate::app::model_preview) load_changes: Vec<blam_tags::TagChange>,
+    pub(in crate::app::model_preview) adoption: Option<ObjectAdoption>,
+    /// Why a replacement could not be drawn. The accepted world is still live.
+    pub(in crate::app::model_preview) adoption_failure: Option<String>,
     /// The parts of the object on show that its load left out.
     pub(in crate::app) complete: Option<LoadJob<Refresh>>,
     pub(in crate::app::model_preview) completion_failed: bool,
@@ -446,6 +460,9 @@ impl Default for ModelPreviewState {
         Self {
             data: None,
             job: None,
+            load_changes: Vec::new(),
+            adoption: None,
+            adoption_failure: None,
             complete: None,
             completion_failed: false,
             refresh: None,

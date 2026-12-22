@@ -220,22 +220,33 @@ fn draw_card_body(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>, height: f32) {
     let view = Rect::from_min_max(body.min, egui::pos2(body.right(), edge));
     let footer = Rect::from_min_max(egui::pos2(body.left(), edge), body.max);
 
-    let sound = cx.tags.filter(|_| owns_sound(cx.game, cx.entry.group_tag)).map(|kit| SoundOwner {
+    let adopting = cx.tab.object.adoption.is_some();
+    let sound = cx.tags.filter(|_| !adopting && owns_sound(cx.game, cx.entry.group_tag)).map(|kit| SoundOwner {
         kit,
         key: PlaybackKey { kit: cx.kit, key: cx.key.to_owned() },
         title: &cx.entry.display_path,
         focused: cx.edit.sound.has_focus,
     });
-    note_mesh(&mut cx.tab.object);
+    if !adopting {
+        note_mesh(&mut cx.tab.object);
+    }
     let rows_ready = cx.tab.rows_ready();
     // Out of the state while the view moves it on and draws it: that takes
     // the choices whole.
-    let mut data = cx.tab.object.data.take();
-    let shown = data.as_mut().and_then(|data| data.as_mut().ok());
+    let mut trial = cx.tab.object.adoption.take();
+    let mut data = if adopting { None } else { cx.tab.object.data.take() };
+    let shown = match &mut trial {
+        Some(trial) => Some(&mut trial.loaded),
+        None => data.as_mut().and_then(|data| data.as_mut().ok()),
+    };
     let PreviewTab { views, clock, notes, snapshot, object: state, .. } = &mut *cx.tab;
-    let drawn = ObjectView { views, clock, notes, snapshot, state, prefs: &mut *cx.prefs, game: cx.game, rows_ready, sound }
+    let drawn = ObjectView { views, clock, notes, snapshot, state, prefs: &mut *cx.prefs, game: cx.game, rows_ready, adopting, sound }
         .draw(ui, view, shown);
-    cx.tab.object.data = data;
+    if adopting {
+        cx.tab.object.adoption = trial;
+    } else {
+        cx.tab.object.data = data;
+    }
 
     if draw_view_state(ui, &mut cx.tab.object, &drawn) {
         cx.tab.source_changed();

@@ -70,7 +70,7 @@ pub(in crate::app) fn draw_standalone_mesh_preview(
     let size = Vec2::new(ui.available_width().max(280.0), ui.available_height().max(300.0));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let mut view = ObjectView {
-        views: &mut *views, clock, notes, snapshot, state: &mut *state, prefs, game: None, rows_ready: true, sound: None,
+        views: &mut *views, clock, notes, snapshot, state: &mut *state, prefs, game: None, rows_ready: true, adopting: false, sound: None,
     };
     let drawn = view.draw(ui, rect, Some(&mut *mesh));
     if draw_view_state(ui, state, &drawn) {

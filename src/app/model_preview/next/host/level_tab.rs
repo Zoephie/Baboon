@@ -107,7 +107,7 @@ pub(super) struct PageState {
     /// The level on show was made from older tags than one that had landed after it: load it again.
     pub(super) outdated: bool,
     /// The zone sets [`LevelTab::pvs`] is made for.
-    pub(super) pvs_zone_sets: Option<Arc<Vec<ZoneSet>>>,
+    pub(super) pvs_zone_sets: Option<(Arc<Vec<ZoneSet>>, crate::core::document::ContentStamp)>,
     /// The app frame in which the queued edits and the document were last taken in (a second pane, or a second pass, must not do it again).
     pub(super) followed: Option<u64>,
     pub(super) retry: Retry,
