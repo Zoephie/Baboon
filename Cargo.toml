@@ -22,7 +22,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
-blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "e937ea9a350f1b1f78db9d61d18243e7ef75f85a", features = ["audio", "iostore", "halo5"] }
+blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "16a1e1a7196a1760af560be7843836b19dc89c30", features = ["audio", "iostore", "halo5"] }
 directories = "6"
 display-info = "0.5"
 # 0.37 made the clipboard a feature; without it copy and paste do nothing.
@@ -55,14 +55,14 @@ uuid = { version = "1", features = ["v4"] }
 # GLSL and WGSL front ends, and the engine's level readers. No GL anywhere:
 # DX12 (with DXC linked in), Metal and Vulkan. Hosted CI checks compilation;
 # adapter-specific rendering checks run on machines with a physical GPU.
-blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "e937ea9a350f1b1f78db9d61d18243e7ef75f85a", features = ["iostore"] }
-blam-shade = { git = "https://github.com/camden-smallwood/blam-tags", rev = "e937ea9a350f1b1f78db9d61d18243e7ef75f85a" }
-blam-render = { git = "https://github.com/camden-smallwood/blam-tags", rev = "e937ea9a350f1b1f78db9d61d18243e7ef75f85a" }
-blam-tags-definitions = { git = "https://github.com/camden-smallwood/blam-tags", rev = "e937ea9a350f1b1f78db9d61d18243e7ef75f85a" }
+blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "16a1e1a7196a1760af560be7843836b19dc89c30", features = ["iostore"] }
+blam-shade = { git = "https://github.com/camden-smallwood/blam-tags", rev = "16a1e1a7196a1760af560be7843836b19dc89c30" }
+blam-render = { git = "https://github.com/camden-smallwood/blam-tags", rev = "16a1e1a7196a1760af560be7843836b19dc89c30" }
+blam-tags-definitions = { git = "https://github.com/camden-smallwood/blam-tags", rev = "16a1e1a7196a1760af560be7843836b19dc89c30" }
 # The unified sound engine's playback runtime (docs/unified-sound-engine.md
 # section 10): the session, its render thread and the ring the scene's one
 # rodio source reads.
-blam-audio = { git = "https://github.com/camden-smallwood/blam-tags", rev = "e937ea9a350f1b1f78db9d61d18243e7ef75f85a" }
+blam-audio = { git = "https://github.com/camden-smallwood/blam-tags", rev = "16a1e1a7196a1760af560be7843836b19dc89c30" }
 wgpu = { version = "30.0.2", default-features = false, features = ["dx12", "glsl", "metal", "parking_lot", "static-dxc", "std", "vulkan", "wgsl"] }
 
 # The shader emitters' wgpu back end is validated in naga, as wgpu 30 would
@@ -71,11 +71,11 @@ wgpu = { version = "30.0.2", default-features = false, features = ["dx12", "glsl
 [dev-dependencies]
 # The engine's shared test fixtures (`test_kits`, the Halo 2 function and shader
 # fixtures in `tag_function::editing_halo2::test_support`).
-blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "e937ea9a350f1b1f78db9d61d18243e7ef75f85a", features = ["audio", "iostore", "halo5", "test-kits"] }
+blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "16a1e1a7196a1760af560be7843836b19dc89c30", features = ["audio", "iostore", "halo5", "test-kits"] }
 # The moved preview code's test helpers (`cfg(feature = "test-support")`).
-blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "e937ea9a350f1b1f78db9d61d18243e7ef75f85a", features = ["test-support"] }
-blam-shade = { git = "https://github.com/camden-smallwood/blam-tags", rev = "e937ea9a350f1b1f78db9d61d18243e7ef75f85a", features = ["test-support"] }
-blam-render = { git = "https://github.com/camden-smallwood/blam-tags", rev = "e937ea9a350f1b1f78db9d61d18243e7ef75f85a", features = ["test-support"] }
+blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "16a1e1a7196a1760af560be7843836b19dc89c30", features = ["test-support"] }
+blam-shade = { git = "https://github.com/camden-smallwood/blam-tags", rev = "16a1e1a7196a1760af560be7843836b19dc89c30", features = ["test-support"] }
+blam-render = { git = "https://github.com/camden-smallwood/blam-tags", rev = "16a1e1a7196a1760af560be7843836b19dc89c30", features = ["test-support"] }
 naga = { version = "=30.0.2", features = ["glsl-in", "wgsl-in", "msl-out", "spv-out", "hlsl-out", "wgsl-out"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
