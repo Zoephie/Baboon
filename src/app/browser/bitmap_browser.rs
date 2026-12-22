@@ -1,10 +1,16 @@
 //! The Bitmap Library: every bitmap in a kit as a searchable thumbnail grid.
 //! It owns what is particular to bitmaps — which tags are listed, the
-//! thumbnail decode, the extract menu item — and the bitmap hover previews
-//! that share its cache. The grid itself is `thumbnail_library`'s; bitmap
-//! decoding, tag reading, and the tab layout belong elsewhere.
+//! picture a thumbnail shows, the extract menu item — and the bitmap hover
+//! previews. The grid itself is `thumbnail_library`'s, the pictures and when
+//! they are made `thumbnails`'; bitmap decoding, tag reading, and the tab
+//! layout belong elsewhere.
 
 use super::*;
+use blam_sim::bitmaps::bitmap_header::decode_thumbnail;
+use blam_sim::tag_files::{TagKit, Tags};
+use blam_tags::bitmap::header::BitmapHeader;
+use blam_tags::{TagKey, TagLoadError};
+use crate::core::source::store::tag_key;
 
 /// The pane key the Bitmap Library occupies.
 ///
@@ -18,65 +24,51 @@ pub(in crate::app) const BITMAP_LIBRARY_KEY: &str = "tool:bitmap_library";
 
 pub(in crate::app) const BITMAP_LIBRARY_TITLE: &str = "Bitmap Library";
 
+/// Where the rows being drawn get their hover previews: the app's thumbnails
+/// and the reader of the kit the rows are of.
 #[derive(Clone)]
 struct BitmapHoverContext {
-    /// The kit's thumbnail cache. Hover previews read it directly rather than
-    /// a copy in egui memory: those copies were keyed by kit generation, never
-    /// removed, and kept every texture alive past the cache's cap.
-    thumbnails: Arc<Mutex<ThumbnailCache>>,
-    requests: Arc<Mutex<Vec<TagEntry>>>,
+    thumbnails: Thumbnails,
+    tags: TagKit,
 }
 
 fn bitmap_hover_context_id() -> egui::Id {
     egui::Id::unique("bitmap_hover_context")
 }
 
-/// Start collecting hover-preview requests for the kit about to be drawn.
-/// Browser rows and tag-reference fields use the same context and cache.
-pub(in crate::app) fn begin_bitmap_hovers(
-    ui: &Ui,
-    thumbnails: Arc<Mutex<ThumbnailCache>>,
-) -> Arc<Mutex<Vec<TagEntry>>> {
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    ui.data_mut(|data| {
-        data.insert_temp(
+/// The browser rows drawn from here on are of the kit `tags` reads; `None`
+/// for a browser without one. Ended by [`end_bitmap_hovers`].
+pub(in crate::app) fn begin_bitmap_hovers(ui: &Ui, thumbnails: &Thumbnails, tags: Option<&TagKit>) {
+    thumbnails.begin_pass(crate::app::ui_kit::frame_pass(ui.ctx()));
+    ui.data_mut(|data| match tags {
+        Some(tags) => data.insert_temp(
             bitmap_hover_context_id(),
-            BitmapHoverContext {
-                thumbnails,
-                requests: Arc::clone(&requests),
-            },
-        )
+            BitmapHoverContext { thumbnails: thumbnails.clone(), tags: tags.clone() },
+        ),
+        None => data.remove::<BitmapHoverContext>(bitmap_hover_context_id()),
     });
-    requests
 }
 
-/// Return a cached hover texture, or enqueue this entry for an asynchronous
-/// decode. `None` is "not decoded yet"; a cached miss is
-/// [`CachedThumbnail::Failed`].
+/// The browser's rows are drawn. Its kit's reader does not stay behind in
+/// egui's memory, where it would outlive the kit.
+pub(super) fn end_bitmap_hovers(ui: &Ui) {
+    ui.data_mut(|data| data.remove::<BitmapHoverContext>(bitmap_hover_context_id()));
+}
+
+/// The hover preview of the bitmap `entry`: `None` while it is decoded and
+/// when it failed.
 ///
-/// Call it for a hovered widget only: a request is a tag read and a decode.
+/// Call it for a hovered widget only: asking is what starts a tag read and a
+/// decode.
 pub(in crate::app) fn bitmap_hover_texture(
     ui: &Ui,
     entry: &TagEntry,
-) -> Option<CachedThumbnail> {
-    let context = ui.data(|data| data.get_temp::<BitmapHoverContext>(bitmap_hover_context_id()))?;
-    let (cached, covered) = context
-        .thumbnails
-        .lock()
-        .ok()
-        .map(|mut thumbnails| {
-            (thumbnails.get(&entry.key), thumbnails.covers(&entry.key, HOVER_THUMBNAIL_EDGE))
-        })
-        .unwrap_or((None, false));
+) -> Option<egui::TextureHandle> {
+    let BitmapHoverContext { thumbnails, tags } =
+        ui.data(|data| data.get_temp::<BitmapHoverContext>(bitmap_hover_context_id()))?;
     // One a grid decoded for a small cell is shown until the hover's own
     // size lands.
-    if !covered
-        && let Ok(mut requests) = context.requests.lock()
-        && !requests.iter().any(|request| request.key == entry.key)
-    {
-        requests.push(entry.clone());
-    }
-    cached
+    thumbnails.get(&tags, &tag_key(&tags, entry), ThumbnailKind::Bitmap, HOVER_THUMBNAIL_EDGE).texture()
 }
 
 /// Painter-only popup shared by browser drag sources and editable reference
@@ -148,7 +140,14 @@ fn hover_preview_rect(pointer: egui::Pos2, size: Vec2, screen: egui::Rect) -> eg
     ))
 }
 
-pub(in crate::app) use blam_tags::bitmap::level::decode_thumbnail;
+/// The first image of the bitmap `key`, at most `edge` pixels on its longer
+/// side: its header, then the one stored level that covers `edge`, read by
+/// range. Works for every source a kit can be and every game's layout,
+/// because `tags` is the kit's own reader.
+pub(super) fn bitmap_picture(tags: &Tags, key: &TagKey, edge: u32) -> Result<ThumbnailImage, TagLoadError> {
+    let header = tags.runtime::<BitmapHeader>(key, &())?;
+    decode_thumbnail(tags, &header, 0, edge)
+}
 
 /// The Bitmap Library's [`ThumbnailSource`].
 pub(in crate::app) struct Bitmaps;
@@ -160,11 +159,10 @@ impl ThumbnailSource for Bitmaps {
     const INDEXING: &'static str = "Indexing the kit — bitmaps will appear as they are found.";
     const NONE_IN_KIT: &'static str = "No bitmap tags in this workspace.";
     const SINGULAR: &'static str = "bitmap";
-    const TEXTURE_PREFIX: &'static str = "bitmap_thumb";
     const MENU_ITEM: &'static str = "Extract bitmap images...";
     const MENU_ICON: Option<ButtonIcon> = Some(ButtonIcon::Export);
     const LIBRARY: Library = Library::Bitmaps;
-    const CRASHED: &'static str = "bitmap decoder crashed";
+    const KIND: ThumbnailKind = ThumbnailKind::Bitmap;
 
     fn library(view: &KitView) -> &ThumbnailLibrary<Self> {
         &view.bitmap_browser
@@ -184,29 +182,6 @@ impl ThumbnailSource for Bitmaps {
 
     fn hover_hint(_entry: &TagEntry) -> &'static str {
         "Double-click to open, drag onto a bitmap reference, or right-click to extract"
-    }
-
-    fn render(
-        source: &TagSource,
-        entry: &TagEntry,
-        max_edge: u32,
-    ) -> Result<ThumbnailImage, String> {
-        // `read_entry`, not `read_tag_at_path`: the library covers every
-        // source a kit can be, and this is the one reader that knows how each
-        // stores its tags — including the JSON layout classic Halo CE and
-        // Halo 2 bitmaps need to parse at all.
-        crate::core::source::read_entry_shared(source, entry)
-            .and_then(|tag| decode_thumbnail(&tag, 0, max_edge))
-            .map_err(|error| error.to_string())
-    }
-
-    fn message(
-        stamp: KitStamp,
-        key: String,
-        result: Result<ThumbnailImage, String>,
-        modified: Option<std::time::SystemTime>,
-    ) -> WorkerMessage {
-        WorkerMessage::BitmapThumbnailDecoded { stamp, key, result, modified }
     }
 }
 
@@ -258,20 +233,6 @@ pub(in crate::app) fn tag_leaf_name(display_path: &str) -> String {
     tag_path::without_extension(tag_path::name(display_path)).to_owned()
 }
 
-/// Start the thumbnails the bitmap hovers drawn this frame asked for.
-pub(in crate::app) fn queue_bitmap_hover_thumbnails(
-    cx: &Ctx,
-    kit_index: usize,
-    library: &mut ThumbnailLibrary<Bitmaps>,
-    requests: &Arc<Mutex<Vec<TagEntry>>>,
-) {
-    let entries = requests
-        .lock()
-        .map(|mut requests| std::mem::take(&mut *requests))
-        .unwrap_or_default();
-    queue_thumbnails::<Bitmaps>(cx, kit_index, library, entries, HOVER_THUMBNAIL_EDGE);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,14 +250,9 @@ mod tests {
         assert_eq!(low.top(), 38.0, "room below: not moved");
     }
 
-    // The Bitmap Library's non-drawing halves: which tags it lists, which mip it
-    // decodes, and what its cache throws away.
-    //
-    // The grid itself needs a GPU context to say anything useful, so what is
-    // covered here is the logic that decides how much work the grid does — the
-    // part that turns a kit with twenty thousand bitmaps into something that
-    // scrolls, and the part that would quietly leak GPU memory if it stopped
-    // evicting.
+    // The Bitmap Library's non-drawing halves: which tags it lists, how it is
+    // searched, and how its pictures fit their cells. What decides how much
+    // work the grid does is covered with `thumbnail_library` and `thumbnails`.
 
     fn entry(display_path: &str, group: [u8; 4], group_name: Option<&str>) -> TagEntry {
         TagEntry {
@@ -467,84 +423,41 @@ mod tests {
         );
     }
 
-    /// Point this at an editing kit's `tags` folder to exercise the decode against
-    /// real bitmaps. Absent, the fixture test below self-skips like the rest.
-    const KIT_TAGS_ENV: &str = "BABOON_BITMAP_KIT";
-
-    /// Decode real bitmaps out of a real kit, at the size a grid cell asks for.
+    /// Decode real bitmaps of every editing kit there is, at the size a grid
+    /// cell asks for.
     ///
-    /// The unit tests above pin the arithmetic; this pins the thing the arithmetic
-    /// is for. A mip index that is right on paper and wrong against a shipped tag —
-    /// off the end of the chain, or naming a level whose bytes are not there — is
-    /// the failure this catches, and it can only be caught against real data.
+    /// Which level to read and where its bytes lie can only be got wrong
+    /// against shipped tags: off the end of a mip chain, or a level whose
+    /// bytes are not there. Needs kits in the `BLAM_TEST_*EK` variables.
     #[test]
     fn real_kit_bitmaps_decode_at_thumbnail_size() {
-        let Some(tags_root) = std::env::var_os(KIT_TAGS_ENV).map(PathBuf::from) else {
-            eprintln!("skipping: set {KIT_TAGS_ENV} to an editing kit's tags folder");
-            return;
-        };
-        if !tags_root.is_dir() {
-            eprintln!("skipping: {} is not a folder", tags_root.display());
-            return;
-        }
-
-        let bitmaps: Vec<PathBuf> = walkdir::WalkDir::new(&tags_root)
-            .into_iter()
-            .filter_map(Result::ok)
-            .filter(|found| {
-                found.file_type().is_file()
-                    && found
-                        .path()
-                        .extension()
-                        .is_some_and(|extension| extension.eq_ignore_ascii_case("bitmap"))
-            })
-            .map(|found| found.path().to_path_buf())
-            .take(40)
-            .collect();
-        if bitmaps.is_empty() {
-            eprintln!("skipping: no .bitmap tags under {}", tags_root.display());
-            return;
-        }
-
         const CELL: u32 = 192;
-        let mut decoded = 0;
-        for path in &bitmaps {
-            let group = u32::from_be_bytes(*b"bitm");
-            let Ok(tag) = crate::core::source::read_tag_at_path(path, None, None, group) else {
+        for game in GameId::ALL {
+            let Some((tags, bitmaps)) = crate::app::browser::thumbnails::kit_tags(game, *b"bitm", "bitmap", 40) else {
                 continue;
             };
-            // Some shipped bitmaps genuinely hold no images; that is a `None`
-            // thumbnail in the grid, not a failure here.
-            let Ok(image) = decode_thumbnail(&tag, 0, CELL) else {
-                continue;
-            };
-            assert!(
-                image.width > 0 && image.height > 0,
-                "{} decoded to an empty image",
-                path.display()
-            );
-            assert_eq!(
-                image.rgba.len(),
-                image.width * image.height * 4,
-                "{} produced a buffer that is not tightly packed RGBA8",
-                path.display()
-            );
-            assert!(
-                image.width <= CELL as usize && image.height <= CELL as usize,
-                "{} came back at {}x{}, larger than the {CELL}px cell asked for",
-                path.display(),
-                image.width,
-                image.height
-            );
-            decoded += 1;
+            let mut decoded = 0;
+            for key in &bitmaps {
+                // Some shipped bitmaps genuinely hold no images: "No preview"
+                // in the grid, not a failure here.
+                let Ok(image) = bitmap_picture(&tags, key, CELL) else {
+                    continue;
+                };
+                assert!(image.width > 0 && image.height > 0, "{key:?} decoded to an empty image");
+                assert_eq!(
+                    image.rgba.len(),
+                    image.width * image.height * 4,
+                    "{key:?} produced a buffer that is not tightly packed RGBA8"
+                );
+                assert!(
+                    image.width <= CELL as usize && image.height <= CELL as usize,
+                    "{key:?} came back at {}x{}, larger than the {CELL}px cell asked for",
+                    image.width,
+                    image.height
+                );
+                decoded += 1;
+            }
+            assert!(decoded > 0, "{}: {} bitmaps found and none decoded", game.as_str(), bitmaps.len());
         }
-        assert!(
-            decoded > 0,
-            "{} bitmaps found under {} and none decoded",
-            bitmaps.len(),
-            tags_root.display()
-        );
-        eprintln!("decoded {decoded} of {} real bitmaps", bitmaps.len());
     }
-
 }

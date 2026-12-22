@@ -1838,6 +1838,7 @@ fn level_export_losses(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::models::models::LoadedRenderModel;
 
     /// A mesh that only references a material instance still reaches the
     /// parent material's textures, and the parent is not offered as one.
@@ -2024,21 +2025,28 @@ mod tests {
         assert_eq!(prompt.format_label(), "ActorX PSKX");
     }
 
-    fn preview_normal_alignment(preview: &ModelPreviewData) -> (f32, f32) {
+    /// The mesh `document`'s preview is made from.
+    fn document_mesh(world: &World, document: &ChimpDocument) -> LoadedRenderModel {
+        chimp_mesh_model(world, &document.provider, document.decoded_bytes(), &document.header, &document.exports)
+            .expect("the package holds a mesh")
+            .unwrap()
+    }
+
+    fn mesh_normal_alignment(mesh: &LoadedRenderModel) -> (f32, f32) {
         // Unreal's source winding is left-handed, so the sign relative to this
         // right-handed cross product is expected to be negative. Magnitude is
         // the useful regression signal: broken packed normals are incoherent.
         let mut signed = 0.0;
         let mut absolute = 0.0;
         let mut count = 0usize;
-        for triangle in preview.model.indices.as_chunks::<3>().0.iter() {
-            let Some(a) = preview.model.vertices.get(triangle[0] as usize) else {
+        for triangle in mesh.indices.as_chunks::<3>().0.iter() {
+            let Some(a) = mesh.vertices.get(triangle[0] as usize) else {
                 continue;
             };
-            let Some(b) = preview.model.vertices.get(triangle[1] as usize) else {
+            let Some(b) = mesh.vertices.get(triangle[1] as usize) else {
                 continue;
             };
-            let Some(c) = preview.model.vertices.get(triangle[2] as usize) else {
+            let Some(c) = mesh.vertices.get(triangle[2] as usize) else {
                 continue;
             };
             let [a, b, c] = [a.position, b.position, c.position];
@@ -2055,9 +2063,9 @@ mod tests {
             }
             let face = [face[0] / length, face[1] / length, face[2] / length];
             for normal in [
-                preview.model.vertices[triangle[0] as usize].normal,
-                preview.model.vertices[triangle[1] as usize].normal,
-                preview.model.vertices[triangle[2] as usize].normal,
+                mesh.vertices[triangle[0] as usize].normal,
+                mesh.vertices[triangle[1] as usize].normal,
+                mesh.vertices[triangle[2] as usize].normal,
             ] {
                 let dot = face[0] * normal[0] + face[1] * normal[1] + face[2] * normal[2];
                 signed += dot;
@@ -2597,11 +2605,12 @@ mod tests {
             let (document, pane) = load_chimp_document_with_pane(&world, &package).unwrap();
             assert_eq!(pane.view, ChimpDocumentView::Mesh);
             assert_eq!(document.mesh_kind, Some(expected_kind));
-            let preview = pane.mesh_preview.as_ref().unwrap().as_ref().unwrap();
-            assert!(!preview.model.vertices.is_empty());
-            assert!(!preview.model.indices.is_empty());
-            assert!(!preview.model.batches.is_empty());
-            let (signed_alignment, absolute_alignment) = preview_normal_alignment(preview);
+            assert!(matches!(pane.mesh_preview, Some(Ok(_))));
+            let mesh = document_mesh(&world, &document);
+            assert!(!mesh.vertices.is_empty());
+            assert!(!mesh.indices.is_empty());
+            assert!(!mesh.batches.is_empty());
+            let (signed_alignment, absolute_alignment) = mesh_normal_alignment(&mesh);
             eprintln!(
                 "{package}: winding-signed normal alignment {signed_alignment:.3}, magnitude {absolute_alignment:.3}"
             );
@@ -2611,7 +2620,7 @@ mod tests {
             );
 
             let formats = if expected_kind == ChimpMeshKind::Skeletal
-                && preview.model.vertices.len() <= 65_536
+                && mesh.vertices.len() <= 65_536
             {
                 vec![
                     ChimpMeshFormat::Jms,
@@ -2688,13 +2697,10 @@ mod tests {
         let nanite =
             blam_tags::iostore::asset::nanite::decode_nanite(&document.original, &bulk, &resources);
         let converted = StaticMesh::from_nanite(&nanite);
-        let preview = pane
-            .mesh_preview
-            .as_ref()
-            .and_then(|preview| preview.as_ref().ok())
-            .expect("Nanite static mesh has a Chimp preview");
-        assert_eq!(preview.model.vertices.len(), converted.vertices.len());
-        assert_eq!(preview.model.indices.len(), converted.indices.len());
+        assert!(matches!(pane.mesh_preview, Some(Ok(_))), "Nanite static mesh has a Chimp preview");
+        let mesh = document_mesh(&world, &document);
+        assert_eq!(mesh.vertices.len(), converted.vertices.len());
+        assert_eq!(mesh.indices.len(), converted.indices.len());
 
         let expected_faces = converted
             .indices

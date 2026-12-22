@@ -67,7 +67,6 @@ impl Baboon {
                 let Some(index) = self.model.kit_index(kit) else { return };
                 let ops = DeferredOps { pending: edits, ..DeferredOps::default() };
                 if self.apply_doc_ops(index, &key, &said, ops, UndoStep::Own).is_some() {
-                    self.invalidate_tag_caches_in(index, &key);
                     self.model.info(said);
                 }
             }
@@ -82,9 +81,8 @@ fn details_scope(scope: &str) -> String {
 }
 
 /// Draw the HUD Preview's Details card for the page `pane` shows, in the room
-/// its sidebar left, while a widget or group is picked; and hand the preview
-/// the held HUD definitions with unsaved edits, to draw in place of their
-/// files. Called once the pane's own body has drawn.
+/// its sidebar left, while a widget or group is picked. Held documents reach
+/// the preview through the kit's live tag reader.
 pub(in crate::app) fn draw_hud_details_section(
     cx: &Ctx,
     ui: &mut Ui,
@@ -155,19 +153,6 @@ pub(in crate::app) fn draw_hud_details_section(
         }
     }
     hud.keep_placement_edits(waiting);
-    // The held HUD definitions with unsaved edits draw in place of their
-    // files, so the preview shows what the card edits.
-    let shown = hud.shown_huds();
-    let live = shown
-        .iter()
-        .filter_map(|path| {
-            let key = hud.details_documents.get(path)?.as_ref().ok()?;
-            let document = kit.parsed_tags.get(key).filter(|document| document.dirty.is_set())?;
-            let (tag, stamp) = document.share();
-            Some((path.clone(), stamp, tag))
-        })
-        .collect();
-    hud.set_live(live);
     let edit_screen = hud.edit_screen();
     let slot = hud.details_slot.take();
     let target = hud.details_target();

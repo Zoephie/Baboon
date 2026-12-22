@@ -1,132 +1,51 @@
-//! Saved-data localized string references: warning-only input and compact search.
+//! Localized string references: warning-only input and compact search.
 use super::*;
-use crate::app::editor::string_picker;
-use blam_tags::string_editor::{StringReferenceList, StringReferenceValidation};
-use crate::core::game_cache::RevisionCache;
+use blam_tags::string_editor::StringReferenceValidation;
 
-/// How many string-reference lists are kept: one per (tag, editor) drawn lately.
-const CACHED_REFERENCE_LISTS: usize = 64;
-
-thread_local! {
-    static REFERENCES: RefCell<RevisionCache<(String,String), ReferenceCache>> =
-        RefCell::new(RevisionCache::new(CACHED_REFERENCE_LISTS));
-}
-struct ReferenceCache {
-    editor: String,
-    document: u64,
-    source: SourceIdentity,
-    list: Arc<StringReferenceList>,
-}
-
-enum SourceIdentity {
-    Loose(PathBuf, Option<GameId>, PathBuf),
-    Single(PathBuf),
-    Monolithic(std::sync::Weak<blam_tags::monolithic::MonolithicCache>),
-    Containers(std::sync::Weak<crate::core::source::ContainerTagIndex>),
-}
-impl PartialEq for SourceIdentity {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Loose(a, ag, ad), Self::Loose(b, bg, bd)) => a == b && ag == bg && ad == bd,
-            (Self::Single(a), Self::Single(b)) => a == b,
-            (Self::Monolithic(a), Self::Monolithic(b)) => a.ptr_eq(b),
-            (Self::Containers(a), Self::Containers(b)) => a.ptr_eq(b),
-            _ => false,
-        }
+/// Whether the drawn list is one the HUD's messages come from; `None` until
+/// the list a HUD message field of this tag would show is made.
+pub(super) fn is_hud_message_list(ctx: &egui::Context, edit: &FieldEditContext<'_>) -> Option<bool> {
+    const EDITOR: &str = "hud_message";
+    let Some(tag) = edit.string_editor_tag else { return Some(false) };
+    if !edit.string_editors().is_some_and(|editors| editors.is_string_reference(EDITOR)) {
+        return Some(false);
     }
-}
-impl Eq for SourceIdentity {}
-impl SourceIdentity {
-    /// Whether `source` is the one this identity was taken of: what
-    /// `*self == Self::of(source)` says, without cloning its paths.
-    fn matches(&self, source: &crate::core::source::TagSource) -> bool {
-        use crate::core::source::TagSource;
-        match (self, source) {
-            (Self::Loose(a, ag, ad), TagSource::LooseFolder { root, game, definitions_root }) => {
-                a == root && ag == game && ad == definitions_root
-            }
-            (Self::Single(a), TagSource::SingleFile { path }) => a == path,
-            (Self::Monolithic(a), TagSource::MonolithicCache { cache, .. }) => {
-                std::ptr::eq(a.as_ptr(), Arc::as_ptr(cache))
-            }
-            (Self::Containers(a), TagSource::IoStoreContainerSet { index, .. }) => {
-                std::ptr::eq(a.as_ptr(), Arc::as_ptr(index))
-            }
-            _ => false,
-        }
-    }
-
-    fn of(source: &crate::core::source::TagSource) -> Self {
-        use crate::core::source::TagSource;
-        match source {
-            TagSource::LooseFolder {
-                root,
-                game,
-                definitions_root,
-            } => Self::Loose(root.clone(), *game, definitions_root.clone()),
-            TagSource::SingleFile { path } => Self::Single(path.clone()),
-            TagSource::MonolithicCache { cache, .. } => Self::Monolithic(Arc::downgrade(cache)),
-            TagSource::IoStoreContainerSet { index, .. } => Self::Containers(Arc::downgrade(index)),
-        }
-    }
-}
-pub(super) fn is_hud_message_list(edit: &FieldEditContext<'_>) -> bool {
-    let Some(tag) = edit.string_editor_tag else { return false; };
-    let Some(editors) = edit.string_editors() else { return false; };
-    let path = crate::app::browser::entry_rel_path(tag.entry);
-    let context = EditorContext { tag: tag.tag, tag_path: &path, field_path: "" };
-    let Some(list) = editors.string_references("hud_message", &context, &super::KitTags::new(tag.source)) else { return false; };
-    let normalize = |path: &str| crate::core::tag_path::comparable(path.trim_end_matches('\0'));
-    list.source.iter().chain(list.groups.iter().map(|group| &group.source))
-        .any(|source| source.group_tag == tag.entry.group_tag && normalize(&source.path) == normalize(&path))
+    let MenuState::Ready(list) = list_for(ctx, edit, EDITOR) else { return None };
+    let normalize = |path: &str| tag_path::comparable(path.trim_end_matches('\0'));
+    let own = normalize(&crate::app::browser::entry_rel_path(tag.entry));
+    Some(
+        list.source
+            .iter()
+            .chain(list.groups.iter().map(|group| &group.source))
+            .any(|source| source.group_tag == tag.entry.group_tag && normalize(&source.path) == own),
+    )
 }
 
-fn snapshot(
-    edit: &FieldEditContext<'_>,
-    editors: &StringEditors,
-    editor: &str,
-    path: &str,
-    refresh: bool,
-) -> Arc<StringReferenceList> {
+/// The list a field with the string editor `editor` takes its ID from.
+fn list_for(ctx: &egui::Context, edit: &FieldEditContext<'_>, editor: &str) -> MenuState<StringReferenceList> {
     let Some(tag) = edit.string_editor_tag else {
-        return Arc::new(StringReferenceList::unavailable(
-            "This view has no saved tag source.",
-        ));
+        return MenuState::Ready(Arc::new(StringReferenceList::unavailable("This view has no saved tag source.")));
     };
-    let key = (edit.tag_key.to_owned(), editor.to_owned());
-    REFERENCES.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let entry = cache.get_or_build(
-            &key,
-            |entry| !refresh && entry.document == tag.stamp.0 && entry.editor == editor && entry.source.matches(&tag.source.source),
-            || {
-                let tag_path = kit_relative_path(tag.source, tag.entry).unwrap_or_default();
-                let context = EditorContext {
-                    tag: tag.tag,
-                    tag_path: &tag_path,
-                    field_path: path,
-                };
-                let saved = super::KitTags::new(tag.source);
-                let mut list = editors
-                    .string_references(editor, &context, &saved)
-                    .unwrap_or_else(|| StringReferenceList::unavailable("No string-reference rule was found."));
-                let syntax = crate::app::strings_syntax::text_syntax(edit.definitions_root, edit.game);
-                for entry in &mut list.entries {
-                    entry.preview = entry
-                        .preview
-                        .as_deref()
-                        .map(|text| blam_tags::string_list::format_shown(text, &syntax));
-                }
-                ReferenceCache {
-                    editor: editor.to_owned(),
-                    document: tag.stamp.0,
-                    source: SourceIdentity::of(&tag.source.source),
-                    list: Arc::new(list),
-                }
-            },
-        );
-        entry.list.clone()
-    })
+    let key = MenuKey::References { tag: edit.tag_key.to_owned(), path: String::new(), editor: editor.to_owned() };
+    match tag.menus.ask(key, frame_pass(ctx)) {
+        Some(MenuMade::References(list)) => MenuState::Ready(list),
+        Some(MenuMade::Menu(_) | MenuMade::HudUsage(_)) | None => MenuState::Loading,
+    }
+}
+
+/// Makes that list, its texts as the Strings Editor shows them. Worker
+/// threads only.
+pub(super) fn make_list(tags: &Tags, edited: &EditedDocument, editor: &str, path: &str) -> StringReferenceList {
+    let context = EditorContext { tag: &edited.tag, tag_path: &edited.name.name, field_path: path };
+    let mut list = edited
+        .editors
+        .string_references(editor, &context, &EditorTags { tags, scenarios: &edited.scenarios })
+        .unwrap_or_else(|| StringReferenceList::unavailable("No string-reference rule was found."));
+    let syntax = crate::app::strings_syntax::text_syntax(Some(tags.kit().definitions_root()), tags.game());
+    for entry in &mut list.entries {
+        entry.preview = entry.preview.as_deref().map(|text| blam_tags::string_list::format_shown(text, &syntax));
+    }
+    list
 }
 
 /// A popup's search text, made once for all the entries it is tested
@@ -392,7 +311,11 @@ pub(super) fn draw_row(
     editor: &str,
 ) {
     let FieldRow { meta, depth: _, path } = row;
-    let list = snapshot(edit, editors, editor, path, false);
+    // While the list is made, nothing is marked and there is none to open.
+    let (list, loading) = match list_for(ui.ctx(), edit, editor) {
+        MenuState::Ready(list) => (list, false),
+        MenuState::Loading => (Arc::default(), true),
+    };
     let caption = editors.caption(editor);
     let enabled = edit.can_edit(meta);
     let buffer_key = edit.buffer_key(path);
@@ -411,15 +334,14 @@ pub(super) fn draw_row(
         .data_mut(|data| data.get_temp::<String>(filter_id))
         .unwrap_or_default();
     let mut picked = None;
-    let mut refresh = false;
     let mut popup_drawn = false;
     let mut open = false;
     let mut open_source = None;
     // Read the draft before the row borrows its other sinks.
     let draft = edit.buffers.draft_mut(&buffer_key, value);
-    let validation = list.validate(&draft.text);
+    let validation = (!loading).then(|| list.validate(&draft.text));
     let open_width = if list.groups.len() > 1 { 80.0 } else { ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x };
-    let trailing_width = open_width + if validation == StringReferenceValidation::Unavailable {
+    let trailing_width = open_width + if validation == Some(StringReferenceValidation::Unavailable) {
         foundation_caption_space(ui, "Could not validate")
     } else { 0.0 };
     let controls_width = foundation_picker_controls_width(ui, caption, suffix, trailing_width);
@@ -431,15 +353,16 @@ pub(super) fn draw_row(
             width,
             id,
             enabled,
-            validation == StringReferenceValidation::Missing,
+            validation == Some(StringReferenceValidation::Missing),
         );
         draft.note_response(&response);
         // The preview scans the whole list, so it is built only while it can show.
         if response.hovered() {
             let hover = match validation {
-                StringReferenceValidation::Missing => "This ID was not found in the HUD message list. Manual edits and saving are still allowed.".to_owned(),
-                StringReferenceValidation::Unavailable => format!("Could not validate: {}",list.unavailable.as_deref().unwrap_or("source unavailable")),
-                StringReferenceValidation::Valid => value_preview(&list, &draft.text),
+                None => "Loading...".to_owned(),
+                Some(StringReferenceValidation::Missing) => "This ID was not found in the HUD message list. Manual edits and saving are still allowed.".to_owned(),
+                Some(StringReferenceValidation::Unavailable) => format!("Could not validate: {}",list.unavailable.as_deref().unwrap_or("source unavailable")),
+                Some(StringReferenceValidation::Valid) => value_preview(&list, &draft.text),
             };
             response.clone().on_hover_text(hover);
         }
@@ -456,12 +379,17 @@ pub(super) fn draw_row(
                 ui.ctx(), tag_icon(Some(u32::from_be_bytes(*b"unic")), edit.game), 16.0,
             );
             crate::app::ui_kit::button_icons::text_dropdown_button(ui, caption, Some(image), |ui| {
+                // Not counted as drawn yet: the search takes the focus when
+                // the list is there.
+                if loading {
+                    ui.add_enabled(false, egui::Label::new("Loading..."));
+                    return;
+                }
                 popup_drawn = true;
                 let just_opened = !ui
                     .data(|data| data.get_temp::<bool>(was_open_id))
                     .unwrap_or(false);
                 if just_opened {
-                    refresh = true;
                     filter.clear();
                 }
                 // The width measures every row's label, so it is worked out
@@ -556,7 +484,7 @@ pub(super) fn draw_row(
         if !suffix.is_empty() {
             ui.label(RichText::new(suffix).color(subtle_dark()).small());
         }
-        if validation == StringReferenceValidation::Unavailable {
+        if validation == Some(StringReferenceValidation::Unavailable) {
             ui.label(
                 RichText::new("Could not validate")
                     .color(subtle_dark())
@@ -590,10 +518,6 @@ pub(super) fn draw_row(
             data.insert_temp(grouping_id, grouped);
         }
     });
-    if refresh {
-        snapshot(edit, editors, editor, path, true);
-        ui.ctx().request_repaint();
-    }
 }
 
 #[cfg(test)]
@@ -676,8 +600,9 @@ mod tests {
         field: &'static str,
         kit: LooseKit,
         source: LoadedSourceData,
-        tag: TagFile,
+        doc: TagDocument,
         entry: TagEntry,
+        menus: MenuCache,
         ctx: egui::Context,
         sinks: EditSinks,
         time: f64,
@@ -752,8 +677,9 @@ mod tests {
                 field: FIELD,
                 kit,
                 source,
-                tag,
+                doc: TagDocument::clean(tag),
                 entry,
+                menus: MenuCache::default(),
                 ctx: egui::Context::default(),
                 sinks: EditSinks::default(),
                 time: 0.0,
@@ -762,7 +688,12 @@ mod tests {
                 field_id: None,
             }
         }
+        /// One frame of the row, the list it needs made before it.
         fn frame(&mut self, events: Vec<egui::Event>) -> Frame {
+            self.resolve();
+            self.draw(events)
+        }
+        fn draw(&mut self, events: Vec<egui::Event>) -> Frame {
             self.time += 0.2;
             let defs = locate_definitions_root();
             let mut pending = Vec::new();
@@ -773,20 +704,15 @@ mod tests {
             let output = crate::app::run_ui_test(&self.ctx, input, |ui| {
                 let mut edit =
                     FieldEditContext::read_only(&mut self.sinks, "reference-test", &self.entry.key);
-                edit.root = Some(self.tag.root());
+                edit.root = Some(self.doc.tag().root());
                 edit.game = Some(self.game);
                 edit.definitions_root = Some(&defs);
                 edit.editable = self.enabled;
-                edit.string_editor_tag = Some(EditedTag {
-                    tag: &self.tag,
-                    entry: &self.entry,
-                    stamp: (1, 0),
-                    source: &self.source,
-                });
+                edit.string_editor_tag = Some(EditedTag { entry: &self.entry, menus: &self.menus });
                 field_string_editor(&edit, self.field).expect("annotated inherited field");
                 filter_id = Some(edit.widget_id(("string references", self.field)).with("filter"));
                 field_id = Some(edit.widget_id(("text", format!("{}|{}", self.entry.key, self.field))));
-                let field = self.tag.root().field_path(self.field).unwrap();
+                let field = self.doc.tag().root().field_path(self.field).unwrap();
                 draw_foundation_value_row(
                     ui,
                     FieldValue { field, type_name: "string id", value: &field.value().unwrap() },
@@ -871,22 +797,60 @@ mod tests {
                 },
             ])
         }
-        fn resolve(&mut self, check_now: bool) -> Arc<StringReferenceList> {
+        /// The list the field takes its ID from, made now if there is none, or
+        /// if a tag it was made from changed.
+        fn resolve(&mut self) -> Arc<StringReferenceList> {
             let defs = locate_definitions_root();
-            let mut edit =
-                FieldEditContext::read_only(&mut self.sinks, "reference-test", &self.entry.key);
-            edit.root = Some(self.tag.root());
-            edit.game = Some(self.game);
-            edit.definitions_root = Some(&defs);
-            edit.string_editor_tag = Some(EditedTag {
-                tag: &self.tag,
-                entry: &self.entry,
-                stamp: (1, 0),
-                source: &self.source,
-            });
-            let (editors, editor) = field_string_editor(&edit, self.field).unwrap();
-            snapshot(&edit, &editors, &editor, self.field, check_now)
+            for _ in 0..2 {
+                let mut edit =
+                    FieldEditContext::read_only(&mut self.sinks, "reference-test", &self.entry.key);
+                edit.root = Some(self.doc.tag().root());
+                edit.game = Some(self.game);
+                edit.definitions_root = Some(&defs);
+                edit.string_editor_tag = Some(EditedTag { entry: &self.entry, menus: &self.menus });
+                let (_, editor) = field_string_editor(&edit, self.field).unwrap();
+                let list = list_for(&self.ctx, &edit, &editor);
+                if let MenuState::Ready(list) = list
+                    && self.menus.0.borrow().wanted.is_empty()
+                {
+                    return list;
+                }
+                self.menus.make_now(&self.source, &self.entry, &self.doc);
+            }
+            panic!("the list was made");
         }
+        /// `tag` is written over the file at `rel`, and the rows hear of it.
+        fn save(&self, rel: &str, tag: &TagFile) {
+            let entry = self.source.entry_for_key(&self.kit.key(rel)).expect("a listed tag");
+            let key = tag_key(&self.source.tags, entry);
+            let version = || self.source.tags.tags().raw(&key).expect("reads").version;
+            let from = version();
+            write(&self.kit, rel, tag);
+            let file = self.kit.path(rel);
+            crate::core::source::store::note_batch(&self.source.tags, std::slice::from_ref(&key), &[file.as_path()]);
+            let to = version();
+            self.menus.note_changes(&[TagChange {
+                tag: key.clone(),
+                from,
+                to,
+                parts: ChangedParts::Whole,
+                cause: blam_tags::ChangeCause::Disk,
+                settled: true,
+            }]);
+        }
+    }
+    /// No row reads a tag: until the list is made, an ID is neither missing
+    /// nor "could not validate", and the picker is there already.
+    #[test]
+    fn string_references_say_nothing_of_an_id_until_the_list_is_made() {
+        let mut panel = Panel::new("missing", Some(&[("known", Some("Known text"))]));
+        let frame = panel.draw(Vec::new());
+        assert!(frame.has("HUD Messages"));
+        assert!(!frame.pink && !frame.has("Could not validate"));
+        let button = frame.at("HUD Messages");
+        let frame = panel.frame(Vec::new());
+        assert!(frame.pink);
+        assert_eq!(frame.at("HUD Messages"), button, "nothing moves when the list lands");
     }
     #[test]
     fn string_references_empty_id_is_a_dim_placeholder_and_typing_starts_empty() {
@@ -1048,6 +1012,10 @@ mod tests {
                 });
                 app.apply_commands(&ctx);
             });
+            // What the rows asked for is there for the next frame.
+            crate::app::loose_fixture::pump_until(&mut app, "the lists the rows asked for", |app| {
+                app.views[app.model.kits[0].id].caches.menus.0.borrow().running.is_empty()
+            });
             output
                 .shapes
                 .into_iter()
@@ -1140,17 +1108,12 @@ mod tests {
             .expect("bundled rules without loose-source definitions");
         let tag = TagFile::new(defs.join("haloce_evolved/weapon.json")).unwrap();
         assert_eq!(editors.editor_at(tag.root(), FIELD), Some("hud_message"));
-        let list = editors
-            .string_references(
-                "hud_message",
-                &EditorContext {
-                    tag: &tag,
-                    tag_path: "",
-                    field_path: FIELD,
-                },
-                &super::super::KitTags::new(&source),
-            )
-            .unwrap();
+        let weapon = u32::from_be_bytes(*b"weap");
+        let entry = source.full_entry_set().iter().find(|entry| entry.group_tag == weapon).expect("a weapon");
+        let edited = Arc::new(EditedDocument::new(&source, entry, &TagDocument::clean(tag)).unwrap());
+        let key = MenuKey::References { tag: entry.key.clone(), path: String::new(), editor: "hud_message".to_owned() };
+        let answer = MenuOrder::of_field(key, &source.tags, &edited).unwrap().answer();
+        let MenuMade::References(list) = answer.made else { panic!("a list was asked for") };
         assert!(list.unavailable.is_none(), "{:?}", list.unavailable);
         assert!(!list.entries.is_empty());
         assert!(list.source.is_some());
@@ -1340,7 +1303,7 @@ mod tests {
                 .iter()
                 .any(|edit| edit.path == FIELD && edit.input == "manual_id")
         );
-        let mut document = TagDocument::clean(panel.tag);
+        let mut document = TagDocument::clean(panel.doc.tag().clone());
         let applied = crate::core::document::apply::apply_deferred_ops(
             &mut document,
             crate::core::document::apply::DeferredOps {
@@ -1376,7 +1339,7 @@ mod tests {
             Some("manual_id")
         );
         assert!(
-            document.journal_undo().is_some(),
+            matches!(document.step(false, |_| Err("this step is no bytes".to_owned())), Some(Ok(_))),
             "manual input remains undoable"
         );
     }
@@ -1416,79 +1379,42 @@ mod tests {
     #[test]
     fn string_references_hud_list_default_uses_the_globals_destination() {
         let panel = Panel::new("",Some(&[("A_one",Some("One")),("A_two",Some("Two"))]));
-        let strings = string_tag(&[("A_one",Some("One")),("A_two",Some("Two"))]);
+        let strings = TagDocument::clean(string_tag(&[("A_one",Some("One")),("A_two",Some("Two"))]));
         let key = panel.kit.key("ui/messages.multilingual_unicode_string_list");
         let entry = panel.source.entry_for_key(&key).unwrap();
         let defs = locate_definitions_root();
         let mut sinks = EditSinks::default();
         let mut edit = FieldEditContext::read_only(&mut sinks,"default-grouping",&key);
         edit.game = Some(GameId::Halo2); edit.definitions_root = Some(&defs);
-        edit.string_editor_tag = Some(EditedTag { tag: &strings, entry, stamp: (1,0), source: &panel.source });
-        assert!(is_hud_message_list(&edit));
+        edit.string_editor_tag = Some(EditedTag { entry, menus: &panel.menus });
+        assert_eq!(is_hud_message_list(&panel.ctx, &edit), None, "not known until the tags were read");
+        panel.menus.make_now(&panel.source, entry, &strings);
+        assert_eq!(is_hud_message_list(&panel.ctx, &edit), Some(true));
         let mut unrelated = entry.clone();
         unrelated.display_path = "ui\\hud_messages.multilingual_unicode_string_list".to_owned();
-        edit.string_editor_tag = Some(EditedTag { tag: &strings, entry: &unrelated, stamp: (1,0), source: &panel.source });
-        assert!(!is_hud_message_list(&edit),"a familiar filename alone does not identify the HUD list");
+        edit.string_editor_tag = Some(EditedTag { entry: &unrelated, menus: &panel.menus });
+        assert_eq!(is_hud_message_list(&panel.ctx, &edit), Some(false), "a familiar filename alone does not identify the HUD list");
     }
 
+    /// The source list saved with other messages, and the tag that names it
+    /// changed to name another: the rows show the new list, an open picker
+    /// included.
     #[test]
-    fn string_references_mounted_source_identity_changes_on_remount() {
-        use crate::core::source::TagSource;
-        let panel = Panel::new("", None);
-        let mut source = panel.kit.source();
-        source.source = TagSource::IoStoreContainerSet {
-            root: panel.kit.root.clone(),
-            containers: Vec::new(),
-            index: Arc::new(Default::default()),
-            packages: Arc::new(Default::default()),
-            shipped: Arc::new(Default::default()),
-        };
-        let original = SourceIdentity::of(&source.source);
-        assert!(original == SourceIdentity::of(&source.source));
-        assert!(original.matches(&source.source));
-        if let TagSource::IoStoreContainerSet { index, .. } = &mut source.source {
-            *index = Arc::new(Default::default());
-        }
-        assert!(original != SourceIdentity::of(&source.source));
-        assert!(!original.matches(&source.source));
-    }
-    #[test]
-    fn string_references_reopening_picker_reloads_saved_messages() {
+    fn string_references_follow_the_tags_the_list_comes_from() {
         let mut panel = Panel::new("old", Some(&[("old", Some("Original"))]));
+        assert_eq!(panel.resolve().entries[0].id, "old");
         let frame = panel.frame(Vec::new());
+        assert!(!frame.pink);
         panel.click(frame.at("HUD Messages"));
-        panel.frame(Vec::new());
-        write(
-            &panel.kit,
+        assert!(panel.frame(Vec::new()).has("Search String IDs or Text"));
+        panel.save(
             "ui/messages.multilingual_unicode_string_list",
             &string_tag(&[("replacement", Some("Saved replacement"))]),
         );
-        let frame = panel.frame(Vec::new());
-        assert!(
-            frame.has("old"),
-            "saved files remain cached while the picker stays open"
-        );
-        assert!(!frame.has("replacement"));
-        panel.click(frame.at("HUD Messages"));
-        let frame = panel.frame(Vec::new());
-        assert!(!frame.has("Search String IDs or Text"));
-        panel.click(frame.at("HUD Messages"));
         panel.frame(Vec::new());
         let frame = panel.frame(Vec::new());
         assert!(frame.has("replacement"));
-        assert!(frame.pink, "the existing field value is now absent from the refreshed list");
-    }
-    #[test]
-    fn string_references_saved_snapshot_checks_on_open() {
-        let mut panel = Panel::new("old", Some(&[("old", Some("Old text"))]));
-        assert_eq!(panel.resolve(false).entries[0].id, "old");
-        write(
-            &panel.kit,
-            "ui/messages.multilingual_unicode_string_list",
-            &string_tag(&[("saved", Some("Saved change"))]),
-        );
-        assert_eq!(panel.resolve(false).entries[0].id, "old");
-        assert_eq!(panel.resolve(true).entries[0].id, "saved");
+        assert!(frame.pink, "the field's value is not in the list any more");
         write(
             &panel.kit,
             "ui/other.multilingual_unicode_string_list",
@@ -1496,12 +1422,8 @@ mod tests {
         );
         let mut hud = native("hud_globals");
         set_ref(&mut hud, "new globals/hud text", *b"unic", "ui\\other");
-        write(&panel.kit, "ui/custom.hud_globals", &hud);
-        assert_eq!(
-            panel.resolve(false).source.as_ref().unwrap().path,
-            "ui\\messages"
-        );
-        let list = panel.resolve(true);
+        panel.save("ui/custom.hud_globals", &hud);
+        let list = panel.resolve();
         assert_eq!(list.entries[0].id, "other");
         assert_eq!(list.source.as_ref().unwrap().path, "ui\\other");
     }
@@ -1602,8 +1524,9 @@ mod tests {
             Self {
                 kit,
                 source,
-                tag,
+                doc: TagDocument::clean(tag),
                 entry,
+                menus: MenuCache::default(),
                 game,
                 field: "flip message",
                 ctx: egui::Context::default(),
@@ -1645,7 +1568,7 @@ mod tests {
     #[test]
     fn string_references_searches_all_sources_and_retains_duplicate_previews() {
         let mut panel = Panel::collection(GameId::Halo2Amp);
-        let list = panel.resolve(true);
+        let list = panel.resolve();
         let preview = value_preview(&list, "shared");
         assert!(preview.contains("First shared prompt"));
         assert!(preview.contains("Second shared prompt"));
@@ -1703,7 +1626,7 @@ mod tests {
         ];
         for game in [GameId::Halo2Amp, GameId::Halo4] {
             let mut panel = Panel::collection(game);
-            let list = panel.resolve(true);
+            let list = panel.resolve();
             assert_eq!(
                 list.validate("vehicle_flip"),
                 StringReferenceValidation::Valid

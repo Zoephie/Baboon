@@ -192,7 +192,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
     ui.data_mut(|data|data.insert_temp(browser_selection_owner_id().with("drawing"),(kit_id,pane_key.to_owned())));
     set_browser_selected_tag(ui, pane.selected_tag.clone());
     begin_browser_navigation(ui, egui::Id::unique(("folder_navigation", kit_id, pane_key)));
-    let bitmap_hover_requests = begin_bitmap_hovers(ui, Arc::clone(&view.bitmap_browser.thumbnails));
+    begin_bitmap_hovers(ui, cx.thumbnails, cx.model.kits[kit_index].source.as_ref().map(|source| &source.tags));
 
     let is_loose = cx.model.kits[kit_index]
         .source
@@ -234,7 +234,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
         catalog: &cx.model.keyword_catalog,
     };
     let source = cx.model.kits[kit_index].source.as_ref();
-    let (bitmap_library, model_library) = (&mut view.bitmap_browser, &mut view.model_browser);
+    let (bitmap_library, model_library) = (&view.bitmap_browser, &view.model_browser);
 
     Frame::NONE
         .inner_margin(pane_content_margin())
@@ -475,8 +475,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
     finish_browser_navigation(ui);
     pane.selected_tag = browser_selected_tag(ui);
 
-
-    queue_bitmap_hover_thumbnails(cx, kit_index, &mut view.bitmap_browser, &bitmap_hover_requests);
+    end_bitmap_hovers(ui);
     edit_browser_prefs(cx, show_browser_prefixes, folders_before_tags);
     if pane.search_scope != previous_search_scope {
         // The last choice seeds new browsers, in this session and the next.
@@ -986,7 +985,7 @@ fn draw_kit_browser_inner(
     )
     .publish(ui);
     set_browser_is_folder_pane(ui, false);
-    let bitmap_hover_requests = begin_bitmap_hovers(ui, Arc::clone(&view.bitmap_browser.thumbnails));
+    begin_bitmap_hovers(ui, cx.thumbnails, cx.model.kits[kit_index].source.as_ref().map(|source| &source.tags));
     let mut shortcut = None;
     let mut custom_shortcut = None;
     let git_review_enabled = cx.model.git_review_enabled_for_kit(kit_index);
@@ -1425,7 +1424,7 @@ fn draw_kit_browser_inner(
     }
     finish_browser_navigation(ui);
     view.browser.view_mut(window).selected_tag = browser_selected_tag(ui);
-    queue_bitmap_hover_thumbnails(cx, kit_index, &mut view.bitmap_browser, &bitmap_hover_requests);
+    end_bitmap_hovers(ui);
 }
 
 /// Send the two browser toggles both browsers' toolbars bind to, when the

@@ -16,6 +16,8 @@ pub(in crate::app) struct QueryResultsWindow {
     /// thread and never kept as a document: it is not open, so there is no tab
     /// to keep it for.
     pub(in crate::app) loading: HashSet<usize>,
+    /// In-flight walks whose referrer changed before they answered.
+    pub(in crate::app) superseded_walks: HashSet<usize>,
     /// Rows whose tag could not be read, with why. Their occurrence list is
     /// empty, but "no direct field found" would claim the tag was read.
     pub(in crate::app) unreadable: HashMap<usize, String>,
@@ -53,6 +55,7 @@ impl QueryResultsWindow {
             expanded: HashSet::new(),
             occurrences: HashMap::new(),
             loading: HashSet::new(),
+            superseded_walks: HashSet::new(),
             unreadable: HashMap::new(),
             rows: None,
         }
@@ -364,6 +367,42 @@ pub(in crate::app) enum QueryResultAction {
 pub(in crate::app) struct FieldValueSearchWindow {
     pub(in crate::app) query: String,
     pub(in crate::app) group: String,
+    read: Option<ValuesRead>,
+}
+
+/// Whether all field values of a kit are known, as last looked up: that walks
+/// the whole kit's list, which is too long for every frame.
+#[derive(Clone, Copy)]
+struct ValuesRead {
+    kit: KitId,
+    generation: u64,
+    /// Whether a pass was reading them.
+    reading: bool,
+    /// The interface's time of the look-up. A file changed since makes its
+    /// tag unknown again.
+    at: f64,
+    all: bool,
+}
+
+impl ValuesRead {
+    /// Seconds until the kit is looked through again.
+    const LASTS: f64 = 1.0;
+
+    fn look_up(model: &Model, reading: bool, now: f64) -> Self {
+        let kit = &model.kits[model.active];
+        // A tag that did not read is looked for again by every search, and
+        // keeps no other from being answered at once.
+        let all = model
+            .listing_entries()
+            .is_ok_and(|entries| kit.values.unknown(entries).count() <= kit.values.unreadable());
+        Self { kit: kit.id, generation: kit.generation, reading, at: now, all }
+    }
+
+    fn still_holds(&self, model: &Model, reading: bool, now: f64) -> bool {
+        let kit = &model.kits[model.active];
+        (self.kit, self.generation, self.reading) == (kit.id, kit.generation, reading)
+            && now - self.at < Self::LASTS
+    }
 }
 
 impl Dialog for FieldValueSearchWindow {
@@ -413,17 +452,22 @@ impl Dialog for FieldValueSearchWindow {
                     .on_hover_text("Optional: limit the search to a tag group (four-CC or name).");
                 });
                 ui.add_space(4.0);
-                let indexed = cx.model.kits[cx.model.active]
-                    .field_index
-                    .is_ready_for(cx.model.kits[cx.model.active].generation);
+                let kit = cx.model.active_kit_id();
+                let reading = app.search.value_passes.iter().any(|pass| pass.fills_kit(kit));
+                let now = ui.input(|input| input.time);
+                let read = self
+                    .read
+                    .filter(|read| read.still_holds(cx.model, reading, now))
+                    .unwrap_or_else(|| ValuesRead::look_up(cx.model, reading, now));
+                self.read = Some(read);
                 ui.horizontal(|ui| {
-                    if indexed {
+                    if read.all {
                         ui.label(
                             RichText::new("• indexed — searches are instant")
                                 .color(accept_text())
                                 .small(),
                         );
-                    } else if cx.model.kits[cx.model.active].field_index.is_building() {
+                    } else if reading {
                         ui.spinner();
                         ui.label(
                             RichText::new("building index…")
@@ -449,7 +493,10 @@ impl Dialog for FieldValueSearchWindow {
             });
         }
         if do_build {
-            cx.send(SearchCommand::BuildFieldIndex);
+            cx.send(SearchCommand::ReadFieldValues);
+        }
+        if !open {
+            cx.send(SearchCommand::FieldValueSearchClose);
         }
         open
     }

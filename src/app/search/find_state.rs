@@ -255,6 +255,110 @@ impl std::ops::DerefMut for FindHits {
     }
 }
 
+/// An All Tags search's matches in the tags as saved, by tag: a tag that
+/// changes takes only its own matches with it, and is searched again alone.
+#[derive(Default)]
+pub(in crate::app) struct ClosedHits {
+    /// The kit searched. Keys mean nothing in another.
+    pub(in crate::app) kit: Option<crate::app::kits::KitId>,
+    /// The listing the search went through: the order of the results, and
+    /// which tags have been searched.
+    pub(in crate::app) listing: std::sync::Arc<Vec<crate::core::source::TagEntry>>,
+    by_key: std::collections::HashMap<String, Vec<FindOccurrence>>,
+    /// The tags searched again alone since the search of the whole kit
+    /// started, each with the latest request for it: an older answer, the
+    /// whole kit's included, read the tag before it changed.
+    asked: std::collections::HashMap<String, u64>,
+    /// Moves with every change of the matches, for the results merged from
+    /// them.
+    revision: u64,
+    /// Stops the searches of single tags once nobody asks for them.
+    stop: Option<StopOnDrop>,
+}
+
+/// Set in a request id of [`ClosedHits::ask_again`]: such an answer is of
+/// some tags, not of the whole kit.
+const SOME_TAGS: u64 = 1 << 63;
+
+impl ClosedHits {
+    /// Whether `request` is of a search of some tags rather than of the kit.
+    pub(in crate::app) fn is_of_some_tags(request: u64) -> bool {
+        request & SOME_TAGS != 0
+    }
+
+    /// No matches, of no kit; searches of single tags under way are stopped.
+    pub(in crate::app) fn clear(&mut self) {
+        let revision = self.revision;
+        *self = Self { revision: revision.wrapping_add(1), ..Self::default() };
+    }
+
+    /// Start over for a search of every tag in `listing`.
+    pub(in crate::app) fn start(
+        &mut self,
+        kit: crate::app::kits::KitId,
+        listing: std::sync::Arc<Vec<crate::core::source::TagEntry>>,
+    ) {
+        self.clear();
+        self.kit = Some(kit);
+        self.listing = listing;
+    }
+
+    pub(in crate::app) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(super) fn expects(&self, request: u64) -> bool {
+        self.asked.values().any(|&latest| latest == request)
+    }
+
+    /// Drops the matches of the tags at `keys`, and gives the request their
+    /// next search answers to and the flag that stops it.
+    pub(in crate::app) fn ask_again<'k>(
+        &mut self,
+        keys: impl IntoIterator<Item = &'k str>,
+    ) -> (u64, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let request = SOME_TAGS | NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for key in keys {
+            if self.by_key.remove(key).is_some() {
+                self.revision = self.revision.wrapping_add(1);
+            }
+            self.asked.insert(key.to_owned(), request);
+        }
+        let stop = self.stop.get_or_insert_with(|| StopOnDrop(Default::default())).0.clone();
+        (request, stop)
+    }
+
+    /// Takes the matches of a search of the whole kit (`request` is `None`),
+    /// or of the tags asked for with `request`, each in the order its page
+    /// shows them. What an older answer says of a tag asked for since is left
+    /// out.
+    pub(in crate::app) fn take(&mut self, request: Option<u64>, occurrences: Vec<FindOccurrence>) {
+        self.revision = self.revision.wrapping_add(1);
+        for hit in occurrences {
+            if self.asked.get(&hit.tag_key).copied() != request {
+                continue;
+            }
+            match self.by_key.get_mut(&hit.tag_key) {
+                Some(hits) => hits.push(hit),
+                None => {
+                    self.by_key.insert(hit.tag_key.clone(), vec![hit]);
+                }
+            }
+        }
+    }
+
+    /// The matches of the tag at `key`.
+    pub(in crate::app) fn of(&self, key: &str) -> &[FindOccurrence] {
+        self.by_key.get(key).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Every match, in no particular order.
+    pub(in crate::app) fn iter(&self) -> impl Iterator<Item = &FindOccurrence> {
+        self.by_key.values().flatten()
+    }
+}
+
 /// Persistent state for the modeless Ctrl+F window.
 #[derive(Default)]
 pub(in crate::app) struct FindDialogState {
@@ -279,11 +383,11 @@ pub(in crate::app) struct FindDialogState {
     pub(in crate::app) reveal_restored_active: bool,
     pub(in crate::app) all_request_id: u64,
     pub(in crate::app) all_signature: Option<u64>,
-    /// Every tag's matches as read from disk by the last All Tags worker
-    /// search. Open tags are answered from their documents instead, so a tab
-    /// opening or closing needs no new read of the kit.
-    pub(in crate::app) all_closed_occurrences: Vec<FindOccurrence>,
-    pub(in crate::app) all_order: Vec<String>,
+    /// Every tag's matches as saved, by the last All Tags worker search and
+    /// the searches of single tags since. Open tags are answered from their
+    /// documents instead, so a tab opening or closing needs no new read of
+    /// the kit.
+    pub(in crate::app) all_closed: ClosedHits,
     /// The search under way and how it stands: reset together by
     /// [`FindProgress::stop`].
     pub(in crate::app) progress: FindProgress,
@@ -314,6 +418,10 @@ pub(in crate::app) struct FindProgress {
     pub(in crate::app) searching: bool,
     /// The worker's tags read, of how many.
     pub(in crate::app) counts: Option<(usize, usize)>,
+    /// Stops the All Tags worker once its search is dropped or another takes
+    /// its place: a worker nobody waits for read the kit to its end beside
+    /// the next one.
+    pub(in crate::app) all_tags: Option<StopOnDrop>,
     /// A Current Tag or Open Tags search under way. After an edit to the
     /// searched tags, the matches shown stay the last results until it
     /// finishes; a change of query clears them first (`FindChanged`), so
@@ -347,6 +455,7 @@ impl FindProgress {
     pub(in crate::app) fn stop(&mut self) {
         self.searching = false;
         self.counts = None;
+        self.all_tags = None;
         self.run = None;
         self.jump_on_results = false;
         self.capped = false;
@@ -419,13 +528,14 @@ pub(in crate::app) struct FindRun {
 pub(in crate::app) struct FindRunWorker {
     pub(in crate::app) id: u64,
     pub(in crate::app) done: Option<(Vec<FindOccurrence>, bool)>,
-    pub(in crate::app) _cancel: FindRunCancel,
+    pub(in crate::app) _cancel: StopOnDrop,
 }
 
-/// Raised when dropped; see [`FindRunWorker`].
-pub(in crate::app) struct FindRunCancel(pub(in crate::app) std::sync::Arc<std::sync::atomic::AtomicBool>);
+/// A worker's stop flag, raised when whoever waits for the worker lets go of
+/// it.
+pub(in crate::app) struct StopOnDrop(pub(in crate::app) std::sync::Arc<std::sync::atomic::AtomicBool>);
 
-impl Drop for FindRunCancel {
+impl Drop for StopOnDrop {
     fn drop(&mut self) {
         self.0.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -653,6 +763,8 @@ impl FindDialogState {
         self.matching_cells = Default::default();
         self.filter_results = false;
         self.filter_run = None;
+        self.all_signature = None;
+        self.all_closed.clear();
         self.progress.stop();
         self.progress.recent.clear();
     }
@@ -689,9 +801,11 @@ mod tests {
     /// searches of them are slow.
     #[test]
     fn stopping_a_search_resets_all_of_its_progress_but_what_still_holds() {
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut progress = FindProgress {
             searching: true,
             counts: Some((1, 2)),
+            all_tags: Some(StopOnDrop(stopped.clone())),
             run: Some(FindRun {
                 key: FindResultsKey { base: 1, query: "q".to_owned() },
                 limit: None,
@@ -720,6 +834,44 @@ mod tests {
         assert!(!progress.jump_on_results && !progress.capped && !progress.full_results);
         assert!(progress.step_when_complete.is_none());
         assert!(progress.slow_search && progress.recent.len() == 1, "kept: they hold for the tags");
+        assert!(progress.all_tags.is_none() && stopped.load(std::sync::atomic::Ordering::Relaxed), "the worker is told");
+    }
+
+    /// A tag that changed is asked for alone: its old matches go, and an
+    /// answer that read it before it changed, the whole kit's or an earlier
+    /// one of its own, brings them back no more. The other tags keep theirs.
+    #[test]
+    fn only_the_latest_search_of_a_changed_tag_says_what_it_holds() {
+        let hit = |key: &str, text: &str| FindOccurrence {
+            tag_key: key.into(),
+            field_path: "field".into(),
+            kind: FindTargetKind::Value,
+            text: text.into(),
+            range: 0..1,
+        };
+        let texts = |hits: &ClosedHits, key: &str| hits.of(key).iter().map(|hit| hit.text.to_string()).collect::<Vec<_>>();
+        let mut hits = ClosedHits::default();
+        hits.start(crate::app::kits::KitId(1), Default::default());
+        hits.take(None, vec![hit("a", "old"), hit("b", "kept")]);
+
+        let before = hits.revision();
+        let (first, _) = hits.ask_again(["a"]);
+        assert!(ClosedHits::is_of_some_tags(first) && !ClosedHits::is_of_some_tags(1));
+        assert!(texts(&hits, "a").is_empty(), "its matches were of the tag before the change");
+        assert_ne!(hits.revision(), before);
+        let (second, stop) = hits.ask_again(["a"]);
+        hits.take(Some(first), vec![hit("a", "between")]);
+        assert!(texts(&hits, "a").is_empty(), "read before the second change");
+        hits.take(None, vec![hit("a", "old"), hit("c", "late")]);
+        assert_eq!((texts(&hits, "a").len(), texts(&hits, "c").len()), (0, 1), "the whole kit's search read it before both");
+        hits.take(Some(second), vec![hit("a", "new"), hit("a", "new too")]);
+        assert_eq!(texts(&hits, "a"), ["new", "new too"]);
+        assert_eq!(texts(&hits, "b"), ["kept"]);
+
+        assert!(!stop.load(std::sync::atomic::Ordering::Relaxed));
+        hits.clear();
+        assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "nobody waits for them any more");
+        assert!(hits.iter().next().is_none() && hits.kit.is_none());
     }
 
     /// What the scroll-bar marks are cached on: every way of changing the

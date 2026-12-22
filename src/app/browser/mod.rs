@@ -4,7 +4,7 @@
 //! thumbnails.
 
 use super::*;
-use crate::app::shell::{WindowId, WorkerMessage};
+use crate::app::shell::WindowId;
 use crate::app::kits::{KitId, KitStamp, KitView};
 use crate::app::compare::CompareCommand;
 use crate::app::editor::{
@@ -430,6 +430,8 @@ pub(in crate::app) mod model_browser;
 pub(in crate::app) use model_browser::*;
 pub(in crate::app) mod thumbnail_library;
 pub(in crate::app) use thumbnail_library::*;
+pub(in crate::app) mod thumbnails;
+pub(in crate::app) use thumbnails::*;
 pub(in crate::app) mod state;
 pub(in crate::app) use state::*;
 pub(in crate::app) mod keyword_manager;

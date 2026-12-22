@@ -1,10 +1,16 @@
 //! The Model Library: every render model in a kit as a searchable thumbnail grid.
 //! It owns what is particular to models — which tags are listed, the CPU
 //! thumbnail rasterizer, and opening the `.model` that owns a render model. The
-//! grid itself is `thumbnail_library`'s; geometry decoding, tag reading, and
-//! the tab layout belong elsewhere.
+//! grid itself is `thumbnail_library`'s, the pictures and when they are made
+//! `thumbnails`'; geometry decoding, tag reading, and the tab layout belong
+//! elsewhere.
 
 use super::*;
+use blam_sim::models::models::LoadedRenderModel;
+use blam_sim::tag_files::Tags;
+use blam_sim::tag_files::object_load::load_geometry_tag;
+use blam_tags::{TagKey, TagLoadError};
+use blam_tags_definitions::runtime::TagReference;
 
 /// The pane key the Model Library occupies.
 ///
@@ -51,13 +57,37 @@ fn normalized_tag_stem(display_path: &str) -> String {
     tag_path::without_extension(&display_path.to_ascii_lowercase()).to_owned()
 }
 
+/// The render geometry `key` as a picture `edge` pixels square. An error for
+/// a tag that has no mesh of its own, or an empty one.
+pub(super) fn model_picture(tags: &Tags, key: &TagKey, edge: u32) -> Result<ThumbnailImage, TagLoadError> {
+    let not_usable = |why: &str| TagLoadError::NotUsable { file: key.name.to_string(), why: why.into() };
+    let reference = TagReference { group: Some(key.group), path: key.name.to_string() };
+    let model = load_geometry_tag(&reference, None, tags).ok_or_else(|| not_usable("it holds no render geometry"))??;
+    rasterize_model_thumbnail(&model, edge).map_err(|why| not_usable(&why))
+}
+
+/// The flat color of material `index`, red, green and blue: a thumbnail draws
+/// no textures, and this tells one material from the next.
+fn material_color(index: u16) -> [u8; 3] {
+    const COLORS: [[u8; 3]; 7] = [
+        [132, 168, 188],
+        [176, 166, 128],
+        [142, 182, 150],
+        [180, 136, 134],
+        [150, 145, 190],
+        [186, 154, 104],
+        [126, 174, 176],
+    ];
+    COLORS[usize::from(index) % COLORS.len()]
+}
+
 /// Rasterize preview geometry into a `max_edge`-square RGBA thumbnail.
 ///
-/// A CPU rasterizer rather than the GL preview renderer: that renderer keeps a
-/// single geometry resident per context, so a grid of cells would re-upload
-/// every model every frame. Flat shading from the face normal with the flat
-/// per-material palette, in the same default pose as the editor's preview.
-pub(in crate::app) fn rasterize_model_thumbnail(
+/// A CPU rasterizer rather than the preview renderer, whose shaders, textures
+/// and targets a cell this small shows nothing of. Flat shading from the face
+/// normal with the flat per-material palette, in the same default pose as the
+/// editor's preview.
+fn rasterize_model_thumbnail(
     preview: &LoadedRenderModel,
     max_edge: u32,
 ) -> Result<ThumbnailImage, String> {
@@ -68,7 +98,7 @@ pub(in crate::app) fn rasterize_model_thumbnail(
     if !min.iter().chain(max.iter()).all(|bound| bound.is_finite()) {
         return Err("render model bounds are not finite".to_owned());
     }
-    // The camera fit the GL preview uses: bounding-sphere radius, orthographic,
+    // The camera fit the preview uses: bounding-sphere radius, orthographic,
     // with the same 2.2 fit ratio and the same depth convention (rotated Y,
     // smaller is nearer).
     let center = [
@@ -242,12 +272,11 @@ impl ThumbnailSource for Models {
     const INDEXING: &'static str = "Indexing the kit — models will appear as they are found.";
     const NONE_IN_KIT: &'static str = "No render model tags in this workspace.";
     const SINGULAR: &'static str = "model";
-    const TEXTURE_PREFIX: &'static str = "model_thumb";
     /// The render model tag itself, with no owner resolution.
     const MENU_ITEM: &'static str = "Open render model tag";
     const MENU_ICON: Option<ButtonIcon> = None;
     const LIBRARY: Library = Library::Models;
-    const CRASHED: &'static str = "render model crashed while parsing";
+    const KIND: ThumbnailKind = ThumbnailKind::Model;
 
     fn library(view: &KitView) -> &ThumbnailLibrary<Self> {
         &view.model_browser
@@ -280,26 +309,6 @@ impl ThumbnailSource for Models {
              or right-click to open the render model tag itself"
         }
     }
-
-    fn render(
-        source: &TagSource,
-        entry: &TagEntry,
-        max_edge: u32,
-    ) -> Result<ThumbnailImage, String> {
-        crate::core::source::read_entry(source, entry)
-            .map_err(|error| error.to_string())
-            .and_then(|tag| build_render_preview(&tag, source.game()))
-            .and_then(|preview| rasterize_model_thumbnail(&preview, max_edge))
-    }
-
-    fn message(
-        stamp: KitStamp,
-        key: String,
-        result: Result<ThumbnailImage, String>,
-        modified: Option<std::time::SystemTime>,
-    ) -> WorkerMessage {
-        WorkerMessage::ModelThumbnailRendered { stamp, key, result, modified }
-    }
 }
 
 fn is_gbxmodel(entry: &TagEntry) -> bool {
@@ -324,14 +333,15 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::models::models::{RenderModelBatch, RenderModelVertex};
     use crate::app::import::BLAM_KEY;
     use crate::app::kits::{KitMut, tag_tree_id};
 
     // The Model Library's non-drawing halves: which tags it lists, which tag a
     // double-click resolves to, and what its rasterizer draws.
     //
-    // The grid, its arithmetic and its cache are `thumbnail_library`'s, shared
-    // with the Bitmap Library and covered with it. What is
+    // The grid and its arithmetic are `thumbnail_library`'s, the store of the
+    // pictures is `thumbnails`', both shared with the Bitmap Library. What is
     // covered here is what this library adds: the render-model predicate, the
     // render_model → `.model` owner resolution, and the CPU rasterizer that must
     // never panic on the geometry a shipped tag can hold.
@@ -487,13 +497,14 @@ mod tests {
     }
 
     fn triangle_preview() -> LoadedRenderModel {
+        preview_of([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    }
+
+    /// One batch of one triangle.
+    fn preview_of(corners: [[f32; 3]; 3]) -> LoadedRenderModel {
         LoadedRenderModel {
-            vertices: vec![
-                vertex([0.0, 0.0, 0.0]),
-                vertex([1.0, 0.0, 0.0]),
-                vertex([0.0, 0.0, 1.0]),
-            ],
-            indices: vec![0, 1, 2],
+            vertices: corners.map(vertex).to_vec().into(),
+            indices: vec![0_u32, 1, 2].into(),
             batches: vec![RenderModelBatch {
                 material_index: 0,
                 index_start: 0,
@@ -537,10 +548,7 @@ mod tests {
     /// and the answer is an error — never a panic or a divide by zero.
     #[test]
     fn a_degenerate_model_errors_instead_of_panicking() {
-        let mut preview = triangle_preview();
-        for vertex in &mut preview.vertices {
-            vertex.position = [2.0, 2.0, 2.0];
-        }
+        let mut preview = preview_of([[2.0, 2.0, 2.0]; 3]);
         preview.bounds_min = [2.0, 2.0, 2.0];
         preview.bounds_max = [2.0, 2.0, 2.0];
 
@@ -551,15 +559,14 @@ mod tests {
     /// buffer, and out-of-range indices are skipped rather than read.
     #[test]
     fn broken_geometry_is_skipped_triangle_by_triangle() {
-        let mut preview = triangle_preview();
-        preview.vertices[0].position = [f32::NAN, 0.0, 0.0];
+        let preview = preview_of([[f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]);
         assert!(
             rasterize_model_thumbnail(&preview, 64).is_err(),
             "its only triangle was skipped, so the image is empty"
         );
 
         let mut preview = triangle_preview();
-        preview.indices = vec![0, 1, 9]; // off the end of the vertex list
+        preview.indices = vec![0_u32, 1, 9].into(); // off the end of the vertex list
         assert!(rasterize_model_thumbnail(&preview, 64).is_err());
 
         let mut preview = triangle_preview();
@@ -570,81 +577,45 @@ mod tests {
         );
     }
 
-    /// Point this at an editing kit's `tags` folder to exercise the pipeline
-    /// against real render models. Absent, this self-skips like the rest.
-    const KIT_TAGS_ENV: &str = "BABOON_MODEL_KIT";
-
-    /// Parse and rasterize real render models out of a real kit at thumbnail size.
-    /// The unit tests above pin the arithmetic; this pins it against shipped
-    /// geometry, which is where degenerate normals and odd batches actually live.
+    /// Load and rasterize real render models of every editing kit there is, at
+    /// thumbnail size: shipped geometry is where degenerate normals and odd
+    /// batches live. Needs kits in the `BLAM_TEST_*EK` variables.
     #[test]
     fn real_kit_render_models_rasterize_at_thumbnail_size() {
-        let Some(tags_root) = std::env::var_os(KIT_TAGS_ENV).map(PathBuf::from) else {
-            eprintln!("skipping: set {KIT_TAGS_ENV} to an editing kit's tags folder");
-            return;
-        };
-        if !tags_root.is_dir() {
-            eprintln!("skipping: {} is not a folder", tags_root.display());
-            return;
-        }
-
-        let models: Vec<PathBuf> = walkdir::WalkDir::new(&tags_root)
-            .into_iter()
-            .filter_map(Result::ok)
-            .filter(|found| {
-                found.file_type().is_file()
-                    && found
-                        .path()
-                        .extension()
-                        .is_some_and(|extension| extension.eq_ignore_ascii_case("render_model"))
-            })
-            .map(|found| found.path().to_path_buf())
-            .take(25)
-            .collect();
-        if models.is_empty() {
-            eprintln!(
-                "skipping: no .render_model tags under {}",
-                tags_root.display()
-            );
-            return;
-        }
-
         const CELL: u32 = 192;
-        let mut rendered = 0;
-        for path in &models {
-            let group = u32::from_be_bytes(*b"mode");
-            let Ok(tag) = crate::core::source::read_tag_at_path(path, None, None, group) else {
+        for game in GameId::ALL {
+            let (group, extension) = match game {
+                GameId::HaloCe => (*b"mod2", "gbxmodel"),
+                GameId::Halo2
+                | GameId::Halo2Amp
+                | GameId::Halo3
+                | GameId::Halo3Odst
+                | GameId::HaloReach
+                | GameId::Halo4
+                | GameId::CampaignEvolved
+                | GameId::Halo5 => (*b"mode", "render_model"),
+            };
+            let Some((tags, models)) = crate::app::browser::thumbnails::kit_tags(game, group, extension, 25) else {
                 continue;
             };
-            let Ok(preview) = build_render_preview(&tag, None) else {
-                continue;
-            };
-            let Ok(image) = rasterize_model_thumbnail(&preview, CELL) else {
-                continue;
-            };
-            assert_eq!(
-                image.rgba.len(),
-                image.width * image.height * 4,
-                "{} produced a buffer that is not tightly packed RGBA8",
-                path.display()
-            );
-            assert!(
-                image.rgba.as_chunks::<4>().0.iter().any(|px| px[3] == 255),
-                "{} rasterized to a fully transparent image",
-                path.display()
-            );
-            rendered += 1;
+            let mut rendered = 0;
+            for key in &models {
+                let Ok(image) = model_picture(&tags, key, CELL) else {
+                    continue;
+                };
+                assert_eq!(
+                    image.rgba.len(),
+                    image.width * image.height * 4,
+                    "{key:?} produced a buffer that is not tightly packed RGBA8"
+                );
+                assert!(
+                    image.rgba.as_chunks::<4>().0.iter().any(|px| px[3] == 255),
+                    "{key:?} rasterized to a fully transparent image"
+                );
+                rendered += 1;
+            }
+            assert!(rendered > 0, "{}: {} render models found and none rasterized", game.as_str(), models.len());
         }
-        assert!(
-            rendered > 0,
-            "{} render models found under {} and none rasterized",
-            models.len(),
-            tags_root.display()
-        );
-        eprintln!(
-            "rasterized {rendered} of {} real render models",
-            models.len()
-        );
     }
 
     /// A library asks for its own kit's scan, not the focused kit's.

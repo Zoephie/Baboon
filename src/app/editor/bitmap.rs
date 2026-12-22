@@ -1,18 +1,28 @@
-//! Bitmap panel, reimport paths, and preview image processing.
+//! The bitmap page: its panel and canvas, what it reads of its tag, and the
+//! reimport paths.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::*;
+use super::bitmap_paint::paint_page_image;
+use super::bitmap_state::{BitmapPageAnswer, BitmapPageJob, LevelPrint, PageImage, PageImageHandle};
 use crate::app::ui_kit::wheel::{combo_box_with_wheel_step, combo_popup_just_opened, combo_scroll_next_index, viewport_wheel_zoom};
 use super::bitmap_sprites::{
     SpriteCanvas, apply_selection, draw_sequence_sidebar, draw_sprite_view_options, frame_rect,
     paint_image_registration, paint_sprite_overlay, pan_to, playback_selection, selected_sprite,
     selection_rect, selection_summary, split_bitmap_page, tag_sequences,
 };
-use blam_tags::bitmap::BitmapDefinition;
+use crate::app::documents::changes::ChangeBatch;
+use crate::app::model_preview::next::host::state::host;
+use crate::core::source::store::tag_key;
+use blam_sim::tag_files::{TagKit, Tags};
+use blam_tags::bitmap::{BitmapError, BitmapFault, BitmapFormat, BitmapHeader, BitmapImageDef, PixelEncoding, StoredLevel, decode_level};
+use blam_tags::{TagKey, TagLoadError, TagReadList};
 use std::fmt::Write as _;
 
 /// The bitmap tag a page draws: the document, its browser entry, the kit's
-/// names, and its (document id, edit revision) stamp, which keys the
-/// preview's decoded images.
+/// names, and its (document id, edit revision) stamp, which tells the preview
+/// when to read the tag again.
 #[derive(Clone, Copy)]
 pub(in crate::app) struct BitmapPage<'a> {
     pub(in crate::app) tag: &'a TagFile,
@@ -53,7 +63,7 @@ pub(in crate::app) fn draw_bitmap_tag(
                     draw_struct_fields(ui, tag.root(), 0, "", edit);
                 });
         }
-        BitmapPanelTab::Texture => draw_bitmap_preview(ui, ctx, tag, entry, preview, stamp),
+        BitmapPanelTab::Texture => draw_bitmap_preview(ui, ctx, edit.tags, entry, preview, stamp),
     }
 }
 
@@ -156,86 +166,38 @@ pub(in crate::app) fn bitmap_reimport_plan(game: GameId, data: &Path, data_path:
     Ok(BitmapReimport { command, recover_to })
 }
 
-/// `stamp` is the document's id and revision: the tag's sequences are read
-/// again when it moves.
+/// The preview of the bitmap tag at `entry`, read through `tags`. `stamp` is
+/// the document's id and edit revision: the page reads again when it moves.
+///
+/// A worker reads the tag's header and then the one level on show. Until the
+/// image asked for lands, the one before stays on screen, so stepping images,
+/// playing a sequence across pages, an edit or an undo does not flash a
+/// spinner; and a level whose bytes an edit left alone keeps its texture.
 pub(in crate::app) fn draw_bitmap_preview(
     ui: &mut Ui,
     ctx: &egui::Context,
-    tag: &TagFile,
+    tags: Option<&TagKit>,
     entry: &TagEntry,
     preview: &mut BitmapPreviewState,
     stamp: (u64, u64),
 ) {
-    // Decoded on a worker: a full-size block-compressed image can take a
-    // noticeable time to expand to RGBA, and it used to hold the frame. The
-    // level's compressed bytes are read out here, since the tag cannot leave
-    // this thread; turning them into pixels happens off it. Until the image
-    // asked for lands, the one decoded before stays on screen, so stepping
-    // images or playing a sequence across pages does not flash a spinner.
-    // A decode started before the tag was edited reads bytes that are no
-    // longer the tag's: drop it, and start again from the current bytes.
-    if preview.decoding.is_some() && preview.decoding_stamp != Some(stamp) {
-        preview.decoding = None;
-        preview.decoding_for = None;
-        preview.decoding_stamp = None;
-    }
-    if let Some(receiver) = &preview.decoding {
-        match receiver.try_recv() {
-            Ok(result) => {
-                preview.decoded = Some(result);
-                preview.decoded_for = preview.decoding_for.take();
-                preview.decoded_stamp = preview.decoding_stamp.take();
-                preview.decoding = None;
-                preview.texture_dirty = true;
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                preview.decoded = Some(Err("The bitmap decode stopped unexpectedly".to_owned()));
-                preview.decoded_for = preview.decoding_for.take();
-                preview.decoded_stamp = preview.decoding_stamp.take();
-                preview.decoding = None;
-            }
-        }
-    }
-    let mut wanted = (preview.image_index, preview.mip_index);
-    if preview.decoding.is_none()
-        && (preview.decoded.is_none()
-            || preview.decoded_for != Some(wanted)
-            || preview.decoded_stamp != Some(stamp))
+    take_bitmap_page(preview, stamp);
+    let support = StoredSupport::of(ctx);
+    if let Some(kit) = tags
+        && preview.page.job.is_none()
+        && wants_bitmap_page(preview, stamp, support)
     {
-        // The decode clamps an image past the end to the last one; ask for
-        // that image by its own index, so what is recorded as decoded is
-        // what was, and the selection doesn't stay on a page the tag lost
-        // (after an undo, or a reimport with fewer images).
-        if let Ok(bitmap) = Bitmap::new(tag) {
-            wanted.0 = clamp_image_index(wanted.0, bitmap.len());
-            preview.image_index = wanted.0;
-        }
-        match extract_bitmap_level(tag, wanted.0, wanted.1) {
-            Ok(level) => {
-                let (sender, receiver) = std::sync::mpsc::channel();
-                spawn_worker(
-                    &sender,
-                    ctx,
-                    move || decode_bitmap_level(level).map_err(|error| error.to_string()),
-                    |_| Err("decoding the bitmap panicked".to_owned()),
-                );
-                preview.decoding = Some(receiver);
-                preview.decoding_for = Some(wanted);
-                preview.decoding_stamp = Some(stamp);
-            }
-            Err(error) => {
-                preview.decoded = Some(Err(error.to_string()));
-                preview.decoded_for = Some(wanted);
-                preview.decoded_stamp = Some(stamp);
-            }
-        }
+        ask_for_bitmap_page(ctx, kit, entry, preview, stamp, support);
     }
     if preview.decoded.is_none() {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(RichText::new("Decoding…").color(subtle_dark()));
-        });
+        if preview.page.job.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Decoding…").color(subtle_dark()));
+            });
+        } else {
+            ui.colored_label(bitmap_error_text(), "The bitmap cannot be read: its kit is not open.");
+        }
         return;
     }
 
@@ -244,10 +206,347 @@ pub(in crate::app) fn draw_bitmap_preview(
     // images and mips from the tag itself, or one bad image would trap the
     // tab on it.
     if matches!(preview.decoded, Some(Err(_))) {
-        draw_bitmap_error_selection(ui, tag, preview);
+        draw_bitmap_error_selection(ui, preview);
     }
-    let sprites = tag_sequences(preview, tag, stamp);
-    draw_bitmap_preview_data(ui, ctx, &entry.key, preview, true, "Bitmap", sprites.as_deref());
+    let sprites = tag_sequences(preview);
+    draw_bitmap_preview_data(ui, ctx, preview, true, "Bitmap", sprites.as_deref());
+}
+
+impl Baboon {
+    /// The tags of `batch` changed: a page that read one of them reads it again
+    /// when it is next drawn. Its view, and its picture until then, stay.
+    pub(in crate::app) fn bitmap_pages_changed(&mut self, batch: &ChangeBatch) {
+        // A kit that was closed since has no pages.
+        if self.model.kit_index(batch.kit).is_none() {
+            return;
+        }
+        for preview in self.views[batch.kit].caches.bitmap_previews.values_mut() {
+            preview.page.changed(&batch.changes);
+        }
+    }
+}
+
+/// What the GPU that draws the page takes as a tag stores it.
+#[derive(Clone, Copy, Debug)]
+struct StoredSupport {
+    /// It samples block compressed formats.
+    blocks: bool,
+    /// The longest side of a texture.
+    side: u32,
+}
+
+impl StoredSupport {
+    /// `None` without a graphics device.
+    fn of(ctx: &egui::Context) -> Option<Self> {
+        let host = host(ctx)?;
+        let gpu = host.gpu();
+        Some(Self {
+            blocks: gpu.features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            side: gpu.limits.max_texture_dimension_2d,
+        })
+    }
+
+    fn takes(self, format: wgpu::TextureFormat, size: [u32; 2]) -> bool {
+        (self.blocks || !format.is_compressed()) && size.iter().all(|side| *side <= self.side)
+    }
+}
+
+/// The texture format that samples as the engine decodes `level`, texel for
+/// texel. Every other format is decoded first: one the GPU has no name for, one
+/// it reads into other channels (a normal without its Z, a single channel), or
+/// one with bits it would show as alpha (`x8r8g8b8`).
+fn stored_format(level: &StoredLevel) -> Option<wgpu::TextureFormat> {
+    match (&level.encoding, level.format) {
+        (PixelEncoding::Plain, BitmapFormat::Dxt1) => Some(wgpu::TextureFormat::Bc1RgbaUnorm),
+        (PixelEncoding::Plain, BitmapFormat::Dxt3) => Some(wgpu::TextureFormat::Bc2RgbaUnorm),
+        (PixelEncoding::Plain, BitmapFormat::Dxt5) => Some(wgpu::TextureFormat::Bc3RgbaUnorm),
+        (PixelEncoding::Plain, BitmapFormat::Bc7) => Some(wgpu::TextureFormat::Bc7RgbaUnorm),
+        (PixelEncoding::Plain, BitmapFormat::A8r8g8b8) => Some(wgpu::TextureFormat::Bgra8Unorm),
+        _ => None,
+    }
+}
+
+/// Takes in what the page's job has read, if it has landed.
+fn take_bitmap_page(preview: &mut BitmapPreviewState, current_stamp: (u64, u64)) {
+    let Some(job) = &preview.page.job else { return };
+    let (wanted, stamp) = (job.wanted, job.stamp);
+    let answer = match job.answer.try_recv() {
+        Ok(answer) => answer,
+        Err(mpsc::TryRecvError::Empty) => return,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            BitmapPageAnswer::failed(wanted, "The bitmap decode stopped unexpectedly")
+        }
+    };
+    preview.page.job = None;
+    if stamp != current_stamp {
+        preview.page.waiting.clear();
+        return;
+    }
+    preview.page.landed(answer.reads);
+    let Some(level) = answer.level else {
+        preview.page.stale = true;
+        return;
+    };
+    if preview.page.stale {
+        return;
+    }
+    preview.page.stamp = Some(stamp);
+
+    // An image or mip past the end was read as the last one: select that, so
+    // the selection doesn't stay on a page the tag lost (after an undo, or a
+    // reimport with fewer images). Unless another was picked meanwhile, which
+    // is asked for next.
+    if (preview.image_index, preview.mip_index) == wanted {
+        (preview.image_index, preview.mip_index) = answer.read;
+    }
+    preview.decoded_for = Some(answer.read);
+    preview.page.header = answer.header;
+    preview.page.counts = answer.counts;
+    match level {
+        Ok((level, print)) => {
+            preview.page.print = Some(print);
+            preview.decoded = Some(Ok(level));
+        }
+        Err(error) => {
+            preview.page.print = None;
+            preview.decoded = Some(Err(error));
+        }
+    }
+}
+
+/// Whether the tag has to be read again for what the page shows.
+fn wants_bitmap_page(preview: &BitmapPreviewState, stamp: (u64, u64), support: Option<StoredSupport>) -> bool {
+    let Some(decoded) = &preview.decoded else { return true };
+    // A device that replaced a lost one may take less than that one did.
+    let refused = || match decoded.as_ref().map(|level| level.image.image()) {
+        Ok(PageImage::Stored { format, size, .. }) => support.is_some_and(|gpu| !gpu.takes(*format, *size)),
+        Ok(PageImage::Rgba { .. }) | Err(_) => false,
+    };
+    preview.page.stale
+        || preview.page.stamp != Some(stamp)
+        || preview.decoded_for != Some((preview.image_index, preview.mip_index))
+        || refused()
+}
+
+/// Has a worker read the selected image and mip.
+fn ask_for_bitmap_page(
+    ctx: &egui::Context,
+    kit: &TagKit,
+    entry: &TagEntry,
+    preview: &mut BitmapPreviewState,
+    stamp: (u64, u64),
+    support: Option<StoredSupport>,
+) {
+    let wanted = (preview.image_index, preview.mip_index);
+    let shown = match (&preview.decoded, preview.page.print) {
+        (Some(Ok(level)), Some(print)) => Some((level.clone(), print)),
+        _ => None,
+    };
+    let request = BitmapPageRequest {
+        kit: kit.clone(),
+        key: tag_key(kit, entry),
+        wanted,
+        support,
+        shown,
+    };
+    let (sender, answer) = mpsc::channel();
+    spawn_worker(
+        &sender,
+        ctx,
+        move || read_bitmap_page(&request),
+        move |_| BitmapPageAnswer::failed(wanted, "decoding the bitmap panicked"),
+    );
+    preview.page.job = Some(BitmapPageJob { answer, wanted, stamp });
+}
+
+/// What a worker reads for a page, and what the page has.
+struct BitmapPageRequest {
+    kit: TagKit,
+    key: TagKey,
+    /// The image and mip.
+    wanted: (usize, usize),
+    support: Option<StoredSupport>,
+    /// The level on show: its picture is handed back where the one read is the
+    /// same.
+    shown: Option<(BitmapPageLevel, LevelPrint)>,
+}
+
+/// Why a level cannot be shown.
+enum LevelFault {
+    Tag(TagLoadError),
+    Image(String),
+}
+
+impl From<TagLoadError> for LevelFault {
+    fn from(error: TagLoadError) -> Self {
+        Self::Tag(error)
+    }
+}
+
+impl From<BitmapError> for LevelFault {
+    fn from(error: BitmapError) -> Self {
+        Self::Image(error.to_string())
+    }
+}
+
+/// The worker's part of a page: the tag's header, then the wanted level.
+fn read_bitmap_page(request: &BitmapPageRequest) -> BitmapPageAnswer {
+    let tags = request.kit.tags();
+    let mut answer = BitmapPageAnswer {
+        header: None,
+        read: request.wanted,
+        counts: (0, 0),
+        level: None,
+        reads: TagReadList::default(),
+    };
+    answer.level = match read_page_level(&tags, request, &mut answer) {
+        Ok(level) => Some(Ok(level)),
+        Err(LevelFault::Tag(TagLoadError::Changed { .. } | TagLoadError::Cancelled)) => None,
+        Err(LevelFault::Tag(error)) => Some(Err(error.to_string())),
+        Err(LevelFault::Image(error)) => Some(Err(error)),
+    };
+    answer.reads = tags.finish();
+    answer
+}
+
+/// The wanted level; what the header says goes into `answer`. Only the level's
+/// own bytes are read, and none where the tag has the pixels it had when the
+/// level on show was read.
+fn read_page_level(
+    tags: &Tags,
+    request: &BitmapPageRequest,
+    answer: &mut BitmapPageAnswer,
+) -> Result<(BitmapPageLevel, LevelPrint), LevelFault> {
+    let header = tags.runtime::<BitmapHeader>(&request.key, &())?;
+    answer.header = Some(Arc::clone(&header));
+    let image_index = clamp_image_index(request.wanted.0, header.images.len());
+    let levels = header.levels(image_index as u32);
+    let mip_count = levels.len().max(1);
+    let mip = request.wanted.1.min(mip_count - 1);
+    answer.read = (image_index, mip);
+    answer.counts = (header.images.len(), mip_count);
+
+    let Some(image) = header.images.get(image_index) else {
+        return Err(LevelFault::Image("bitmap tag has no images".to_owned()));
+    };
+    let (format_name, type_name) = image_names(tags, &request.key, image_index, image);
+    let Some(level) = levels.into_iter().nth(mip).map(first_picture) else {
+        return Err(LevelFault::Image(image_fault(image, format_name)));
+    };
+    let size = [level.width, level.height];
+    let as_stored = stored_format(&level).filter(|format| request.support.is_some_and(|gpu| gpu.takes(*format, size)));
+    let made = |picture: PageImageHandle, stored: Option<StoredLevel>| BitmapPageLevel {
+        width: level.width,
+        height: level.height,
+        image_count: answer.counts.0,
+        mip_count,
+        format_name: format_name.unwrap_or_else(|| format!("{:?}", level.format)),
+        type_name: type_name.unwrap_or_else(|| "2D texture".to_owned()),
+        image: picture,
+        stored,
+    };
+
+    let read_as = level_shape(&level, as_stored.is_some());
+    let pixels = header.pixel_id;
+    let place = hash_of(&(&read_as, image_index, image.pixels_offset, image_shape(image)));
+    if let Some((shown, print)) = &request.shown
+        && (print.pixels, print.place) == (pixels, place)
+    {
+        return Ok((made(shown.image.clone(), shown.stored.as_ref().map(|_| level.clone())), *print));
+    }
+
+    let bytes = tags.read_data(&level.at)?;
+    let print = LevelPrint { pixels, place, content: hash_of(&(&read_as, &bytes[..])) };
+    if let Some((shown, old)) = &request.shown
+        && old.content == print.content
+    {
+        return Ok((made(shown.image.clone(), shown.stored.as_ref().map(|_| level.clone())), print));
+    }
+    let Some(format) = as_stored else {
+        let decoded = decode_level(&level, &bytes)?;
+        let picture = PageImageHandle::new(PageImage::Rgba { size, bytes: decoded.rgba.into() });
+        return Ok((made(picture, None), print));
+    };
+    let needed = level.format.level_bytes(level.width, level.height);
+    if (bytes.len() as u64) < needed {
+        return Err(LevelFault::Image(format!(
+            "bitmap image mip {mip} needs {needed} bytes but only {} were available",
+            bytes.len()
+        )));
+    }
+    let picture = PageImageHandle::new(PageImage::Stored { format, size, bytes });
+    Ok((made(picture, Some(level.clone())), print))
+}
+
+/// The first face, layer or slice of `level`, which is what the canvas shows.
+fn first_picture(level: StoredLevel) -> StoredLevel {
+    match &level.encoding {
+        PixelEncoding::Plain => {
+            let one = level.format.level_bytes(level.width, level.height) as usize;
+            let at = level.at.part(0..one.min(level.at.len()));
+            StoredLevel { at, depth: 1, layers: 1, ..level }
+        }
+        // Found in the whole buffer.
+        PixelEncoding::Tiled(_) => StoredLevel { depth: 1, layers: 1, ..level },
+        PixelEncoding::Plate { .. } => level,
+    }
+}
+
+/// All that a level's bytes are read as, in words, and whether they go to the
+/// GPU as they are.
+fn level_shape(level: &StoredLevel, as_stored: bool) -> String {
+    let encoding = match &level.encoding {
+        PixelEncoding::Plain => "plain".to_owned(),
+        PixelEncoding::Tiled(tiling) => format!("{:?} {:?}", tiling.surface, tiling.pair),
+        PixelEncoding::Plate { sheet, rect } => format!("{sheet:?} {rect:?}"),
+    };
+    format!(
+        "{:?} {:?} {}x{} mip {} {encoding} {as_stored}",
+        level.format, level.palette, level.width, level.height, level.level
+    )
+}
+
+/// What of an image decides where in its pixels a level lies.
+fn image_shape(image: &BitmapImageDef) -> String {
+    format!(
+        "{}x{}x{} {:?} {} mips",
+        image.width,
+        image.height,
+        image.depth,
+        image.bitmap_type.get(),
+        image.mipmap_count_excluding_highest
+    )
+}
+
+fn hash_of(value: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// An image's format and type as the tag's own options name them.
+fn image_names(tags: &Tags, key: &TagKey, index: usize, image: &BitmapImageDef) -> (Option<String>, Option<String>) {
+    let Ok(skim) = tags.skim(key) else { return (None, None) };
+    let root = skim.root();
+    let tiled = image.pixels.as_ref().is_ok_and(|pixels| matches!(pixels.encoding, PixelEncoding::Tiled(_)));
+    let blocks = if tiled { ["xenon bitmaps", "bitmaps"] } else { ["bitmaps", "xenon bitmaps"] };
+    let element = blocks.into_iter().find_map(|block| root.field(block)?.as_block()?.element(index));
+    let Some(element) = element else { return (None, None) };
+    (element.read_enum_name("format"), element.read_enum_name("type"))
+}
+
+/// Why `image` has no level to show.
+fn image_fault(image: &BitmapImageDef, format_name: Option<String>) -> String {
+    if image.width == 0 || image.height == 0 {
+        return "bitmap image has empty dimensions".to_owned();
+    }
+    match (&image.pixels, image.format, format_name) {
+        (Err(BitmapFault::UnknownFormat), None, Some(name)) => BitmapError::FormatNotSupported(name).to_string(),
+        (Err(BitmapFault::UnknownFormat), _, _) => "bitmap image is stored in a way this reader does not know".to_owned(),
+        (Err(BitmapFault::TooShort), _, _) => "bitmap image has fewer bytes than its size and format need".to_owned(),
+        (Err(BitmapFault::NoPixels), _, _) => "bitmap tag holds no pixels for this image".to_owned(),
+        (Ok(_), _, _) => "bitmap image has no level that can be read".to_owned(),
+    }
 }
 
 /// `image` within a bitmap of `count` images: the last one when past the end.
@@ -256,13 +555,9 @@ fn clamp_image_index(image: usize, count: usize) -> usize {
 }
 
 /// Image and mip steppers for a bitmap whose selected image failed to
-/// decode, counted from the tag rather than from a decode.
-fn draw_bitmap_error_selection(ui: &mut Ui, tag: &TagFile, preview: &mut BitmapPreviewState) {
-    let image_count = Bitmap::new(tag).map_or(0, |bitmap| bitmap.len());
-    let mip_count = Bitmap::new(tag)
-        .ok()
-        .and_then(|bitmap| bitmap.image(preview.image_index.min(image_count.saturating_sub(1))).map(|image| (image.mipmap_levels() as usize).max(1)))
-        .unwrap_or(1);
+/// decode, counted from the tag's header rather than from a decode.
+fn draw_bitmap_error_selection(ui: &mut Ui, preview: &mut BitmapPreviewState) {
+    let (image_count, mip_count) = preview.page.counts;
     if image_count <= 1 && mip_count <= 1 {
         return;
     }
@@ -308,7 +603,7 @@ fn step_bitmap_selection(
     }
 }
 
-/// Render an already-decoded RGBA preview with the same controls and canvas as
+/// Render the level a preview holds with the same controls and canvas as
 /// Baboon's bitmap editor. Other asset systems (such as Chimp's Texture2D
 /// packages) use this entry point so channel toggles, zooming, backgrounds and
 /// pixel inspection stay identical rather than drifting into parallel viewers.
@@ -319,15 +614,13 @@ fn step_bitmap_selection(
 pub(in crate::app) fn draw_bitmap_preview_data(
     ui: &mut Ui,
     ctx: &egui::Context,
-    texture_key: &str,
     preview: &mut BitmapPreviewState,
     supports_image_selection: bool,
     image_label: &str,
-    sprites: Option<&BitmapDefinition>,
+    sprites: Option<&BitmapHeader>,
 ) {
-    // Move the decoded payload out while the panel is drawn. This lets the
-    // shared header/body callbacks mutate the rest of the preview state
-    // without cloning a potentially very large RGBA buffer.
+    // Move the level out while the panel is drawn. This lets the shared
+    // header/body callbacks mutate the rest of the preview state.
     let Some(decoded) = preview.decoded.take() else {
         return;
     };
@@ -349,29 +642,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
             upload_size[0], upload_size[1],
         ));
     }
-    // A replacement device can have a different limit in either direction.
-    // Rebuild only the display copy. Keep the selected mip, pan, zoom,
-    // sprites and pixel readout in the original image's coordinates.
-    if preview.texture_dirty || preview.texture.as_ref().is_none_or(|handle| handle.resolution() != upload_size) {
-        let image = filtered_bitmap_image(&data, preview, upload_size);
-        if let Some(texture) = preview.texture.as_mut() {
-            texture.set(image, egui::TextureOptions::NEAREST);
-        } else {
-            preview.texture = Some(ctx.load_texture(
-                format!("bitmap_preview_{texture_key}"),
-                image,
-                egui::TextureOptions::NEAREST,
-            ));
-        }
-        preview.texture_dirty = false;
-    }
 
-    let texture = preview
-        .texture
-        .as_ref()
-        .expect("a valid bitmap preview always uploads a texture")
-        .clone();
-    let image_size = egui::vec2(data.width as f32, data.height as f32);
     // A pick in the sidebar or on the canvas, which stops playback; and the
     // frame playback is on, which does not.
     let mut picked = SpritePick::Keep;
@@ -411,12 +682,6 @@ pub(in crate::app) fn draw_bitmap_preview_data(
                         draw_bitmap_header_separator(ui);
                         let previous_spacing = ui.spacing().item_spacing.x;
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        let before = (
-                            preview.show_red,
-                            preview.show_green,
-                            preview.show_blue,
-                            preview.show_alpha,
-                        );
                         // Every toggle is drawn before any click is applied.
                         let actions = BitmapChannel::TOOLBAR.map(|channel| {
                             draw_bitmap_channel_toggle(ui, *channel.flag(preview), channel.icon(), channel.tooltip())
@@ -426,19 +691,11 @@ pub(in crate::app) fn draw_bitmap_preview_data(
                         for (channel, action) in BitmapChannel::TOOLBAR.into_iter().zip(actions) {
                             apply_bitmap_channel_action(preview, channel, action);
                         }
-                        preview.texture_dirty |= before
-                            != (
-                                preview.show_red,
-                                preview.show_green,
-                                preview.show_blue,
-                                preview.show_alpha,
-                            );
                     });
                 }
                 ModelPreviewSectionPart::Body => {
                     draw_bitmap_canvas_and_footer(
                         ui,
-                        CanvasImage { texture: &texture, image_size },
                         &data,
                         preview,
                         canvas.as_ref(),
@@ -456,7 +713,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
     }
 
     // The steppers only move `image_index` and `mip_index`: the caller sees
-    // the payload no longer matches them and decodes the new one.
+    // the level no longer matches them and reads the new one.
     let image_count = data.image_count;
     preview.decoded = Some(Ok(data));
     if let Some(definition) = sprites {
@@ -499,7 +756,7 @@ fn draw_bitmap_refresh_button(ui: &mut Ui, preview: &mut BitmapPreviewState) {
 
 fn bitmap_header_wrap_width(
     ui: &Ui,
-    data: &BitmapPreviewData,
+    data: &BitmapPageLevel,
     preview: &BitmapPreviewState,
     supports_image_selection: bool,
     image_label: &str,
@@ -570,7 +827,7 @@ fn bitmap_header_wrap_width(
 
 fn draw_bitmap_selection_controls(
     ui: &mut Ui,
-    data: &BitmapPreviewData,
+    data: &BitmapPageLevel,
     preview: &mut BitmapPreviewState,
     supports_image_selection: bool,
     image_label: &str,
@@ -893,24 +1150,15 @@ fn draw_bitmap_camera_menu(ui: &mut Ui, preview: &mut BitmapPreviewState, has_se
     );
 }
 
-/// The image a bitmap canvas shows: its texture, the checkerboard drawn
-/// under it, and its size in pixels.
-#[derive(Clone, Copy)]
-struct CanvasImage<'a> {
-    texture: &'a egui::TextureHandle,
-    image_size: Vec2,
-}
-
 fn draw_bitmap_canvas_and_footer(
     ui: &mut Ui,
-    image: CanvasImage<'_>,
-    data: &BitmapPreviewData,
+    data: &BitmapPageLevel,
     preview: &mut BitmapPreviewState,
     sprites: Option<&SpriteCanvas<'_>>,
     picked: &mut SpritePick,
 ) {
     const FOOTER_HEIGHT: f32 = 32.0;
-    let CanvasImage { texture, image_size } = image;
+    let image_size = Vec2::new(data.width as f32, data.height as f32);
 
     // Allocate the whole remaining area as a fixed canvas and handle pan/zoom
     // manually. Using a ScrollArea here causes the scroll wheel to both zoom
@@ -1004,45 +1252,10 @@ fn draw_bitmap_canvas_and_footer(
         preview.pan.y = preview.pan.y.clamp(-half_extra_y, half_extra_y);
     }
 
-    // Draw the canvas, then the screen-space alpha checker, the image, and an
-    // optional outline. The checker UVs are based on screen coordinates so
-    // its 4 px tiles never zoom with the bitmap.
-    let painter = ui.painter();
-    painter.rect_filled(canvas_rect, 0.0, preview.bg.color());
-    painter.rect_stroke(
-        canvas_rect,
-        0.0,
-        Stroke::new(1.0_f32, grid_line()),
-        egui::StrokeKind::Middle,
-    );
-
     let img_tl = canvas_rect.center() + preview.pan - draw_size * 0.5;
     let img_rect = egui::Rect::from_min_size(img_tl, draw_size);
-    let clipped_img_rect = img_rect.intersect(canvas_rect);
-    if preview.show_checkerboard && clipped_img_rect.is_positive() {
-        paint_alpha_checker_tiles(painter, clipped_img_rect, egui::Pos2::ZERO);
-    }
-    painter.with_clip_rect(canvas_rect).image(
-        texture.id(),
-        img_rect,
-        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        Color32::WHITE,
-    );
-    if preview.show_border {
-        let color = if preview.bg == BitmapPreviewBg::White {
-            // fixed: an image border, against the backdrop the user picked
-            Color32::from_black_alpha(153)
-        } else {
-            // fixed: an image border, against the backdrop the user picked
-            Color32::from_white_alpha(153)
-        };
-        painter.with_clip_rect(canvas_rect).rect_stroke(
-            img_rect.expand(1.0),
-            0.0,
-            Stroke::new(2.0_f32, color),
-            egui::StrokeKind::Middle,
-        );
-    }
+    paint_page_image(ui, img_rect, &data.image, preview.view_settings(), preview.channels(), canvas_rect);
+    let painter = ui.painter();
 
     // The sequences over the image, and the sprite under the pointer, which a
     // click selects.
@@ -1064,49 +1277,46 @@ fn draw_bitmap_canvas_and_footer(
         });
     }
 
-    // Under-cursor pixel coordinate + RGBA readout (samples the original
-    // decoded pixels, independent of the channel-view toggles).
+    // Under-cursor pixel coordinate + RGBA readout (the image's own pixels,
+    // independent of the channel-view toggles).
     if let Some(ptr) = canvas_resp.hover_pos() {
         let img_px = (ptr - img_tl) / preview.zoom;
-        let (px, py) = (img_px.x.floor() as i64, img_px.y.floor() as i64);
-
-        if px >= 0 && py >= 0 && (px as u32) < data.width && (py as u32) < data.height {
-            let idx = (py as usize * data.width as usize + px as usize) * 4;
-            if let Some(rgba) = data.rgba.get(idx..idx + 4) {
-                let (r, g, b, a) = (rgba[0], rgba[1], rgba[2], rgba[3]);
-                let mut text = format!("({px}, {py})  R{r} G{g} B{b} A{a}");
-                if let Some((sequence, sprite)) = hovered {
-                    let _ = write!(text, "  ·  sequence {sequence}, sprite {sprite}");
-                }
-                let font = egui::FontId::monospace(12.0);
-                let galley = painter.layout_no_wrap(text.clone(), font.clone(), text_dark());
-                let pad = 5.0;
-                let swatch = 12.0;
-                let box_w = pad + swatch + 6.0 + galley.size().x + pad;
-                let box_h = galley.size().y.max(swatch) + pad * 2.0;
-                let box_min =
-                    egui::pos2(canvas_rect.left() + 6.0, canvas_rect.bottom() - box_h - 6.0);
-                let box_rect = egui::Rect::from_min_size(box_min, egui::vec2(box_w, box_h));
-                painter.rect_filled(box_rect, 3.0, Color32::from_black_alpha(190)); // fixed: a label box over the image
-                let swatch_rect = egui::Rect::from_min_size(
-                    box_min + egui::vec2(pad, (box_h - swatch) * 0.5),
-                    egui::vec2(swatch, swatch),
-                );
-                painter.rect_filled(swatch_rect, 2.0, Color32::from_rgb(r, g, b));
-                painter.rect_stroke(
-                    swatch_rect,
-                    2.0,
-                    Stroke::new(1.0_f32, grid_line()),
-                    egui::StrokeKind::Middle,
-                );
-                painter.text(
-                    swatch_rect.right_center() + egui::vec2(6.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    text,
-                    font,
-                    text_dark(),
-                );
+        let texel = |at: f32| u32::try_from(at.floor() as i64);
+        if let (Ok(px), Ok(py)) = (texel(img_px.x), texel(img_px.y))
+            && let Some([r, g, b, a]) = data.pixel(px, py)
+        {
+            let mut text = format!("({px}, {py})  R{r} G{g} B{b} A{a}");
+            if let Some((sequence, sprite)) = hovered {
+                let _ = write!(text, "  ·  sequence {sequence}, sprite {sprite}");
             }
+            let font = egui::FontId::monospace(12.0);
+            let galley = painter.layout_no_wrap(text.clone(), font.clone(), text_dark());
+            let pad = 5.0;
+            let swatch = 12.0;
+            let box_w = pad + swatch + 6.0 + galley.size().x + pad;
+            let box_h = galley.size().y.max(swatch) + pad * 2.0;
+            let box_min =
+                egui::pos2(canvas_rect.left() + 6.0, canvas_rect.bottom() - box_h - 6.0);
+            let box_rect = egui::Rect::from_min_size(box_min, egui::vec2(box_w, box_h));
+            painter.rect_filled(box_rect, 3.0, Color32::from_black_alpha(190)); // fixed: a label box over the image
+            let swatch_rect = egui::Rect::from_min_size(
+                box_min + egui::vec2(pad, (box_h - swatch) * 0.5),
+                egui::vec2(swatch, swatch),
+            );
+            painter.rect_filled(swatch_rect, 2.0, Color32::from_rgb(r, g, b));
+            painter.rect_stroke(
+                swatch_rect,
+                2.0,
+                Stroke::new(1.0_f32, grid_line()),
+                egui::StrokeKind::Middle,
+            );
+            painter.text(
+                swatch_rect.right_center() + egui::vec2(6.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                text,
+                font,
+                text_dark(),
+            );
         }
     }
 
@@ -1122,7 +1332,7 @@ fn draw_bitmap_canvas_and_footer(
     draw_bitmap_stats_footer(ui, data, summary.as_deref());
 }
 
-fn draw_bitmap_stats_footer(ui: &mut Ui, data: &BitmapPreviewData, selection: Option<&str>) {
+fn draw_bitmap_stats_footer(ui: &mut Ui, data: &BitmapPageLevel, selection: Option<&str>) {
     const FOOTER_HEIGHT: f32 = 32.0;
     let (footer_rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width().max(1.0), FOOTER_HEIGHT),
@@ -1153,157 +1363,214 @@ fn draw_bitmap_stats_footer(ui: &mut Ui, data: &BitmapPreviewData, selection: Op
     );
 }
 
-/// The bitmap view's decode of one level: the engine's
-/// ([`blam_tags::bitmap::level`]).
-pub(in crate::app) use blam_tags::bitmap::level::{
-    decode_bitmap_level, decoded_bitmap_level as build_bitmap_preview, downscale_rgba, extract_bitmap_level,
-};
-
-#[cfg(test)]
-pub(in crate::app) fn filtered_bitmap_rgba(
-    data: &BitmapPreviewData,
-    preview: &BitmapPreviewState,
-) -> Vec<u8> {
-    let filter = ChannelFilter::new(preview);
-    let mut out = data.rgba.clone();
-    for pixel in out.as_chunks_mut::<4>().0.iter_mut() {
-        *pixel = filter.apply(*pixel);
-    }
-    out
-}
-
-/// The preview image with its channel toggles applied, built in one pass
-/// straight into egui's pixels: no filtered copy of the RGBA first.
-fn filtered_bitmap_image(data: &BitmapPreviewData, preview: &BitmapPreviewState, size: [usize; 2]) -> egui::ColorImage {
-    let filter = ChannelFilter::new(preview);
-    let color = |pixel| {
-        let [r, g, b, a] = filter.apply(pixel);
-        egui::Color32::from_rgba_unmultiplied(r, g, b, a)
-    };
-    let source = data.rgba.as_chunks::<4>().0;
-    let (width, height) = (data.width as usize, data.height as usize);
-    if size == [width, height] {
-        return egui::ColorImage::new(size, source.iter().copied().map(color).collect());
-    }
-    // Nearest-neighbor at the upload texel centers, matching the viewer's
-    // sampler. Preserve the full resolution of either axis that fits.
-    let texel = |at: usize, from: usize, to: usize| ((2 * at + 1) * from) / (2 * to);
-    let columns: Vec<_> = (0..size[0]).map(|x| texel(x, width, size[0])).collect();
-    let mut pixels = Vec::with_capacity(size[0] * size[1]);
-    for y in 0..size[1] {
-        let offset = texel(y, height, size[1]) * width;
-        pixels.extend(columns.iter().map(|&x| color(source[offset + x])));
-    }
-    egui::ColorImage::new(size, pixels)
-}
-
-/// Which channels the preview shows, as [`filtered_bitmap_rgba`] applies them
-/// to one pixel.
-#[derive(Clone, Copy)]
-struct ChannelFilter {
-    red: bool,
-    green: bool,
-    blue: bool,
-    alpha: bool,
-    alpha_only: bool,
-}
-
-impl ChannelFilter {
-    fn new(preview: &BitmapPreviewState) -> Self {
-        Self {
-            red: preview.show_red,
-            green: preview.show_green,
-            blue: preview.show_blue,
-            alpha: preview.show_alpha,
-            alpha_only: !preview.show_red && !preview.show_green && !preview.show_blue && preview.show_alpha,
-        }
-    }
-
-    fn apply(self, [r, g, b, a]: [u8; 4]) -> [u8; 4] {
-        if self.alpha_only {
-            [a, a, a, 255]
-        } else {
-            [
-                if self.red { r } else { 0 },
-                if self.green { g } else { 0 },
-                if self.blue { b } else { 0 },
-                if self.alpha { a } else { 255 },
-            ]
-        }
-    }
-}
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::tag_files::test_kits;
     use blam_tags::TagFile;
-    use crate::app::editor::bitmap::build_bitmap_preview;
     use eframe::egui;
     use std::path::PathBuf;
 
-    #[test]
-    fn an_oversized_bitmap_keeps_its_pixels_and_reuploads_when_the_limit_changes() {
-        let rgba: Vec<_> = (0..8192).flat_map(|i| [i as u8, (i / 4096) as u8, 0, 255]).collect();
-        let mut preview = BitmapPreviewState {
-            decoded: Some(Ok(BitmapPreviewData {
-                width: 4096, height: 2, image_count: 1, mip_count: 1,
-                format_name: "a8r8g8b8".to_owned(), type_name: "2D texture".to_owned(),
-                rgba: rgba.clone(),
-            })),
-            decoded_for: Some((0, 0)),
-            ..Default::default()
-        };
-        let ctx = egui::Context::default();
-        ctx.tex_manager().write().set_retain_images(true);
-        let mut first = None;
-        for limit in [4096, 2048, 4096] {
-            let input = egui::RawInput { max_texture_side: Some(limit), ..Default::default() };
-            let _ = crate::app::run_ui_test(&ctx, input, |ui| {
-                draw_bitmap_preview_data(ui, &ctx, "device-limit", &mut preview, true, "Bitmap", None);
-            });
-            let texture = preview.texture.as_ref().unwrap();
-            assert_eq!(*first.get_or_insert(texture.id()), texture.id());
-            assert_eq!(texture.resolution(), [limit, 2]);
-            let manager = ctx.tex_manager();
-            let manager = manager.read();
-            let egui::ImageData::Color(image) = manager.retained_image(texture.id()).unwrap();
-            for x in 0..limit {
-                let source = if limit == 4096 { x } else { 2 * x + 1 };
-                assert_eq!(image[(x, 0)], egui::Color32::from_rgb(source as u8, 0, 0));
-                assert_eq!(image[(x, 1)], egui::Color32::from_rgb(source as u8, 1, 0));
-            }
-            assert_eq!(preview.decoded.as_ref().unwrap().as_ref().unwrap().rgba, rgba);
-            assert_eq!(preview.decoded_for, Some((0, 0)));
+    // Halo 3's `bitmap_formats` options.
+    const X8R8G8B8: i16 = 10;
+    const A8R8G8B8: i16 = 11;
+    const DXT1: i16 = 14;
+
+    /// Everything a page can hand over as stored.
+    const ANY_GPU: Option<StoredSupport> = Some(StoredSupport { blocks: true, side: 16384 });
+
+    /// A Halo 3 bitmap tag with one 2D image, without smaller mips, for each
+    /// (format option, width, height, pixels).
+    fn bitmap_tag(images: &[(i16, i16, i16, &[u8])]) -> TagFile {
+        let mut tag = TagFile::new(crate::app::loose_fixture::definition("halo3_mcc", "bitmap")).unwrap();
+        let mut root = tag.root_mut();
+        let mut pixels = Vec::new();
+        let mut field = root.field_mut("bitmaps").unwrap();
+        let mut block = field.as_block_mut().unwrap();
+        for &(format, width, height, bytes) in images {
+            let index = block.add_element();
+            let mut image = block.element_mut(index).unwrap();
+            let mut set = |name: &str, value| image.field_mut(name).unwrap().set(value).unwrap();
+            set("type", TagFieldData::ShortEnum { value: 0, name: None });
+            set("format", TagFieldData::ShortEnum { value: format, name: None });
+            set("width", TagFieldData::ShortInteger(width));
+            set("height", TagFieldData::ShortInteger(height));
+            set("depth", TagFieldData::CharInteger(1));
+            set("pixels offset", TagFieldData::LongInteger(pixels.len() as i32));
+            pixels.extend_from_slice(bytes);
+        }
+        root.field_mut("processed pixel data").unwrap().set(TagFieldData::Data(pixels)).unwrap();
+        tag
+    }
+
+    /// The browser entry of the bitmap tag `name`, wherever it is.
+    fn entry(name: &str) -> TagEntry {
+        TagEntry {
+            key: format!("tag:{name}"),
+            display_path: name.to_owned(),
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            group_name: Some("bitmap".into()),
+            location: TagEntryLocation::Monolithic { name: name.to_owned(), group_tag: u32::from_be_bytes(*b"bitm") },
         }
     }
 
-    /// An edit moves the document revision, and the selected image is read
-    /// again rather than the decode from before the edit staying on screen.
-    #[test]
-    fn an_edited_bitmap_is_decoded_again() {
-        let tag = TagFile::new(crate::app::loose_fixture::definition("halo3_mcc", "bitmap")).unwrap();
-        let entry = TagEntry {
-            key: "bitmap_redecode_test".to_owned(), display_path: "ui/test.bitmap".to_owned(),
-            group_tag: u32::from_be_bytes(*b"bitm"), group_name: Some("bitmap".into()),
-            location: crate::core::source::TagEntryLocation::LooseFile(PathBuf::from("test.bitmap")),
-        };
-        let mut preview = BitmapPreviewState {
-            decoded: Some(Ok(BitmapPreviewData {
-                width: 1, height: 1, image_count: 1, mip_count: 1,
-                format_name: "a8r8g8b8".to_owned(), type_name: "2D texture".to_owned(),
-                rgba: vec![255; 4],
-            })),
-            decoded_for: Some((0, 0)),
-            decoded_stamp: Some((1, 0)),
-            ..Default::default()
-        };
-        let ctx = egui::Context::default();
-        crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-            draw_bitmap_preview(ui, &ctx, &tag, &entry, &mut preview, (1, 1));
+    const NAME: &str = "ui\\test";
+
+    fn kit_of(tag: &TagFile) -> TagKit {
+        test_kits::documents(GameId::Halo3, vec![(b"bitm", NAME, tag.clone())])
+    }
+
+    /// What a worker reads of `entry` for a page with nothing on show.
+    fn read(kit: &TagKit, entry: &TagEntry, wanted: (usize, usize), support: Option<StoredSupport>) -> BitmapPageAnswer {
+        read_bitmap_page(&BitmapPageRequest {
+            kit: kit.clone(),
+            key: tag_key(kit, entry),
+            wanted,
+            support,
+            shown: None,
+        })
+    }
+
+    fn level(answer: BitmapPageAnswer) -> BitmapPageLevel {
+        match answer.level {
+            Some(Ok((level, _))) => level,
+            Some(Err(error)) => panic!("{error}"),
+            None => panic!("the tag changed under the job"),
+        }
+    }
+
+    /// One frame of the page over `kit` at the document's `revision`.
+    fn page_frame(ctx: &egui::Context, kit: &TagKit, revision: u64, preview: &mut BitmapPreviewState) {
+        let _ = crate::app::run_ui_test(ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                draw_bitmap_preview(ui, ctx, Some(kit), &entry(NAME), preview, (1, revision));
+            });
         });
-        assert_eq!(preview.decoded_stamp, Some((1, 1)));
-        assert!(matches!(preview.decoded, Some(Err(_))), "the edited tag (now empty) was read again");
+    }
+
+    /// Frames of the page until it asks for nothing more.
+    fn settle(ctx: &egui::Context, kit: &TagKit, revision: u64, preview: &mut BitmapPreviewState) {
+        page_frame(ctx, kit, revision, preview);
+        while preview.wait_for_page() {
+            page_frame(ctx, kit, revision, preview);
+        }
+    }
+
+    fn shown(preview: &BitmapPreviewState) -> &BitmapPageLevel {
+        match &preview.decoded {
+            Some(Ok(level)) => level,
+            Some(Err(error)) => panic!("{error}"),
+            None => panic!("nothing on show"),
+        }
+    }
+
+    /// The page keeps the very picture, and with it its texture, through an edit
+    /// beside the pixels and through undoing it. New pixels replace it, and it
+    /// stays on screen until they are read.
+    #[test]
+    fn only_new_pixels_take_the_picture_off_the_page() {
+        let mut tag = bitmap_tag(&[(A8R8G8B8, 2, 2, &[7; 16])]);
+        let ctx = egui::Context::default();
+        let mut preview = BitmapPreviewState::default();
+        let stored = kit_of(&tag);
+        page_frame(&ctx, &stored, 0, &mut preview);
+        assert!(preview.decoded.is_none() && preview.page.job.is_some(), "decoding, not blocking");
+        settle(&ctx, &stored, 0, &mut preview);
+        let first = shown(&preview).image.number();
+        assert_eq!(shown(&preview).rgba(), [7; 16]);
+        assert_eq!((shown(&preview).format_name.as_str(), shown(&preview).type_name.as_str()), ("a8r8g8b8", "2D texture"));
+
+        tag.root_mut().field_mut("bump map height").unwrap().set(TagFieldData::Real(3.0)).unwrap();
+        settle(&ctx, &kit_of(&tag), 1, &mut preview);
+        assert_eq!(preview.page.header.as_ref().map(|header| header.bump_height), Some(3.0), "the edit was read");
+        assert_eq!(shown(&preview).image.number(), first, "an edit beside the pixels decoded them again");
+        page_frame(&ctx, &stored, 0, &mut preview);
+        assert_eq!(shown(&preview).image.number(), first, "undo blanked the page");
+        settle(&ctx, &stored, 0, &mut preview);
+        assert_eq!(shown(&preview).image.number(), first, "undo decoded the same pixels again");
+
+        let painted = kit_of(&bitmap_tag(&[(A8R8G8B8, 2, 2, &[9; 16])]));
+        page_frame(&ctx, &painted, 2, &mut preview);
+        assert_eq!(shown(&preview).image.number(), first, "the picture goes when the next one is read");
+        settle(&ctx, &painted, 2, &mut preview);
+        assert_ne!(shown(&preview).image.number(), first);
+        assert_eq!(shown(&preview).rgba(), [9; 16]);
+
+        settle(&ctx, &kit_of(&bitmap_tag(&[])), 3, &mut preview);
+        assert!(matches!(&preview.decoded, Some(Err(error)) if error == "bitmap tag has no images"));
+    }
+
+    #[test]
+    fn an_answer_from_an_undone_revision_does_not_replace_the_displayed_image() {
+        let old = kit_of(&bitmap_tag(&[(A8R8G8B8, 1, 1, &[7; 4])]));
+        let edited = kit_of(&bitmap_tag(&[(A8R8G8B8, 1, 1, &[9; 4])]));
+        let ctx = egui::Context::default();
+        let mut preview = BitmapPreviewState::default();
+        settle(&ctx, &old, 0, &mut preview);
+        let image = shown(&preview).image.number();
+        page_frame(&ctx, &edited, 1, &mut preview);
+        assert!(preview.wait_for_page());
+
+        page_frame(&ctx, &old, 2, &mut preview);
+        assert_eq!(shown(&preview).image.number(), image);
+        settle(&ctx, &old, 2, &mut preview);
+        assert_eq!(shown(&preview).image.number(), image);
+        assert_eq!(shown(&preview).pixel(0, 0), Some([7; 4]));
+    }
+
+    /// Where the GPU samples a format as the engine decodes it, the page keeps
+    /// the stored bytes; its pixel readout is still the engine's decode. Sides
+    /// that end inside a block are read out like any other.
+    #[test]
+    fn a_stored_image_reads_out_as_the_engine_decodes_it() {
+        let bytes: Vec<u8> = (0..32u8).map(|index| index.wrapping_mul(37)).collect();
+        let tag = bitmap_tag(&[(DXT1, 6, 5, &bytes), (A8R8G8B8, 4, 2, &bytes), (X8R8G8B8, 4, 2, &bytes)]);
+        let kit = kit_of(&tag);
+        for (image, format) in [
+            (0, Some(wgpu::TextureFormat::Bc1RgbaUnorm)),
+            (1, Some(wgpu::TextureFormat::Bgra8Unorm)),
+            // Its fourth byte is no alpha.
+            (2, None),
+        ] {
+            let stored = level(read(&kit, &entry(NAME), (image, 0), ANY_GPU));
+            let decoded = level(read(&kit, &entry(NAME), (image, 0), None));
+            let kept = match stored.image.image() {
+                PageImage::Stored { format, .. } => Some(*format),
+                PageImage::Rgba { .. } => None,
+            };
+            assert_eq!(kept, format, "image {image}");
+            assert!(matches!(decoded.image.image(), PageImage::Rgba { .. }), "nothing goes up as stored without a GPU");
+            assert_eq!(stored.rgba(), decoded.rgba(), "image {image}");
+            let texels = decoded.rgba();
+            for (index, texel) in texels.as_chunks::<4>().0.iter().enumerate() {
+                let (x, y) = (index as u32 % decoded.width, index as u32 / decoded.width);
+                assert_eq!(stored.pixel(x, y), Some(*texel), "image {image} at {x}, {y}");
+                assert_eq!(decoded.pixel(x, y), Some(*texel), "image {image} at {x}, {y}");
+            }
+            assert_eq!(stored.pixel(stored.width, 0), None);
+            assert_eq!(stored.pixel(0, stored.height), None);
+        }
+    }
+
+    /// A page asks for whatever is selected; the answer says what was read, so
+    /// a selection past the end does not ask for ever.
+    #[test]
+    fn a_selection_past_the_end_reads_the_last_image() {
+        let kit = kit_of(&bitmap_tag(&[(A8R8G8B8, 1, 1, &[1; 4]), (A8R8G8B8, 1, 1, &[2; 4])]));
+        let answer = read(&kit, &entry(NAME), (5, 3), None);
+        assert_eq!((answer.read, answer.counts), ((1, 0), (2, 1)));
+        assert_eq!(level(answer).rgba(), [2; 4]);
+    }
+
+    /// An image that cannot be read says why, and leaves the count of the
+    /// others for the steppers.
+    #[test]
+    fn an_image_without_its_pixels_fails_alone() {
+        let kit = kit_of(&bitmap_tag(&[(A8R8G8B8, 1, 1, &[1; 4]), (A8R8G8B8, 4, 4, &[2; 4])]));
+        let answer = read(&kit, &entry(NAME), (1, 0), ANY_GPU);
+        assert_eq!((answer.read, answer.counts), ((1, 0), (2, 1)));
+        assert!(matches!(answer.level, Some(Err(_))));
+        assert_eq!(level(read(&kit, &entry(NAME), (0, 0), ANY_GPU)).rgba(), [1; 4]);
     }
 
     #[test]
@@ -1453,37 +1720,26 @@ mod tests {
     // plane and *Extract Bitmap* wrote the same thing to TIFF.
     //
     // The decode itself is the engine's, and `blam-tags` covers it directly.
-    // What this asserts is Baboon's half: that `build_bitmap_preview` resolves
-    // the format through `BitmapImage::format` (which is what distinguishes the
-    // two `dxn` encodings) rather than re-deriving it from the schema name, and
-    // that the mip-chain walk hands the decoder the bytes it expects.
+    // What this asserts is the page's half: that it reads the level through the
+    // tag's header (which is what distinguishes the two `dxn` encodings) and
+    // hands the decoder the bytes it expects.
     //
     // Skips silently when no H3 editing kit is present.
 
     /// A tag whose whole point is that it is a bump map, in a folder every
     /// H3EK install ships.
-    const BUMP_TAG: &str = "levels/dlc/bunkerworld/bitmaps/nature/grassdirt_bump.bitmap";
-
-    /// An H3EK install, via `BLAM_TEST_H3EK` or the conventional Steam roots.
-    fn h3ek_tags() -> Option<PathBuf> {
-        let tags = crate::core::test_kits::h3ek_tags();
-        tags.is_dir().then_some(tags)
-    }
+    const BUMP_TAG: &str = "levels\\dlc\\bunkerworld\\bitmaps\\nature\\grassdirt_bump";
 
     #[test]
     fn h3_bump_bitmap_previews_as_a_normal_map() {
-        let Some(tags) = h3ek_tags() else {
-            eprintln!("skipping: no H3 editing kit (set BLAM_TEST_H3EK to its `tags` directory)");
-            return;
-        };
-        let path = tags.join(BUMP_TAG);
-        if !path.is_file() {
+        let Some(kit) = test_kits::kit(GameId::Halo3) else { return };
+        let entry = entry(BUMP_TAG);
+        if !kit.tags().exists(&tag_key(&kit, &entry)) {
             eprintln!("skipping: {BUMP_TAG} not in this kit");
             return;
         }
-
-        let tag = TagFile::read(&path).expect("read bump bitmap tag");
-        let preview = build_bitmap_preview(&tag, 0, 0).expect("build preview");
+        let preview = level(read(&kit, &entry, (0, 0), ANY_GPU));
+        let rgba = preview.rgba();
 
         // The panel's format label keeps showing what the tag says, even
         // though the decoder was handed the signed reading of it.
@@ -1493,7 +1749,7 @@ mod tests {
         // the third component to mean anything. A wrongly-signed decode puts
         // most texels well outside it.
         let mut inside = 0usize;
-        for px in preview.rgba.as_chunks::<4>().0.iter() {
+        for px in rgba.as_chunks::<4>().0.iter() {
             let x = px[0] as f32 / 127.5 - 1.0;
             let y = px[1] as f32 / 127.5 - 1.0;
             // Slack absorbs the byte round-trip on an exactly-flat texel.
@@ -1501,7 +1757,7 @@ mod tests {
                 inside += 1;
             }
         }
-        let texels = preview.rgba.len() / 4;
+        let texels = rgba.len() / 4;
         let ratio = inside as f32 / texels as f32;
         assert!(
             ratio > 0.95,
@@ -1512,7 +1768,7 @@ mod tests {
 
         // Z is derived per texel, so a constant blue plane means it was never
         // derived — the symptom that made extracted normal maps unusable.
-        let blues: Vec<u8> = preview.rgba.as_chunks::<4>().0.iter().map(|px| px[2]).collect();
+        let blues: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|px| px[2]).collect();
         assert!(
             blues.iter().any(|&b| b != blues[0]),
             "blue channel is a constant {} — Z was not reconstructed",
@@ -1520,85 +1776,19 @@ mod tests {
         );
     }
 
-    /// The bitmap editor decodes on a worker: the first frame shows the
-    /// decode running rather than blocking on it, and what lands is exactly the
-    /// preview built directly.
+    /// The channel buttons, by the mask the canvas is drawn with.
     #[test]
-    fn the_bitmap_editor_decodes_off_the_ui_thread() {
-        let Some(tags) = h3ek_tags() else {
-            eprintln!("skipping: no H3 editing kit (set BLAM_TEST_H3EK to its `tags` directory)");
-            return;
-        };
-        let path = tags.join(BUMP_TAG);
-        if !path.is_file() {
-            eprintln!("skipping: {BUMP_TAG} not in this kit");
-            return;
-        }
-        let tag = TagFile::read(&path).expect("read bump bitmap tag");
-        let entry = crate::core::source::TagEntry {
-            key: "file:bump".to_owned(),
-            display_path: BUMP_TAG.to_owned(),
-            group_tag: u32::from_be_bytes(*b"bitm"),
-            group_name: None,
-            location: crate::core::source::TagEntryLocation::LooseFile(path),
-        };
-        let mut preview = crate::app::BitmapPreviewState::default();
-        let ctx = egui::Context::default();
-        let frame = |preview: &mut crate::app::BitmapPreviewState| {
-            let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    crate::app::editor::bitmap::draw_bitmap_preview(ui, &ctx, &tag, &entry, preview, (0, 0));
-                });
-            });
-        };
-        frame(&mut preview);
-        assert!(
-            preview.decoded.is_none() && preview.decoding.is_some(),
-            "decoding, not blocking"
-        );
-        let started = std::time::Instant::now();
-        while preview.decoded.is_none() {
-            assert!(started.elapsed().as_secs() < 30, "the decode never landed");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            frame(&mut preview);
-        }
-        let direct = build_bitmap_preview(&tag, 0, 0).expect("build preview");
-        let decoded = preview.decoded.as_ref().unwrap().as_ref().expect("decoded");
-        assert_eq!(
-            (decoded.width, decoded.height),
-            (direct.width, direct.height)
-        );
-        assert!(
-            decoded.rgba == direct.rgba,
-            "the worker decoded different pixels"
-        );
-    }
-
-    #[test]
-    fn bitmap_channel_filter_supports_rgb_and_alpha_views() {
-        let data = BitmapPreviewData {
-            width: 1,
-            height: 1,
-            image_count: 1,
-            mip_count: 1,
-            format_name: "RGBA8".to_owned(),
-            type_name: "Texture2D".to_owned(),
-            rgba: vec![10, 20, 30, 40],
-        };
+    fn a_page_starts_opaque_and_shows_the_channels_picked() {
         let mut preview = BitmapPreviewState::default();
         assert!(preview.show_checkerboard);
         assert!(preview.show_border);
-        assert_eq!(filtered_bitmap_rgba(&data, &preview), [10, 20, 30, 255]);
+        let rgb = preview.channels();
+        assert!(rgb.red && rgb.green && rgb.blue && !rgb.alpha, "{rgb:?}");
         apply_bitmap_channel_action(&mut preview, BitmapChannel::Alpha, BitmapChannelAction::Toggle);
-        assert_eq!(filtered_bitmap_rgba(&data, &preview), [10, 20, 30, 40]);
-        preview.show_green = false;
-        preview.show_alpha = false;
-        assert_eq!(filtered_bitmap_rgba(&data, &preview), [10, 0, 30, 255]);
-
-        preview.show_red = false;
-        preview.show_blue = false;
-        preview.show_alpha = true;
-        assert_eq!(filtered_bitmap_rgba(&data, &preview), [40, 40, 40, 255]);
+        assert!(preview.channels().alpha);
+        apply_bitmap_channel_action(&mut preview, BitmapChannel::Green, BitmapChannelAction::Exclude);
+        let mask = preview.channels();
+        assert!(mask.red && !mask.green && mask.blue && mask.alpha, "{mask:?}");
     }
 
     /// A data folder holding `files` (relative, `/`-separated).

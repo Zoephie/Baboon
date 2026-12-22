@@ -1,6 +1,7 @@
 //! Staged block editing: entry identity, transactions, and document commit.
 
 use super::*;
+use crate::core::document::Committed;
 
 fn entry_name_field(element: TagStruct<'_>, prefix: &str) -> Option<(String, String)> {
     for field in element.fields() {
@@ -575,12 +576,13 @@ impl Baboon {
                 .parsed_tags
                 .get_mut(&table.tag_key)
                 .ok_or("Tag is no longer open")?;
-            if !commit_table_document(&table, doc)? {
+            let Some(committed) = commit_table_document(&table, doc)? else {
                 return Ok(());
-            }
-            self.record_scenario_commit(kit_index, |key| key == table.tag_key);
-            // Indexed drafts cannot survive moving entries to different paths.
+            };
+            // An unfinished edit from before the table opened would write an
+            // entry's old name back over the one given here.
             self.views[table.kit].edit_buffers.forget_tag(&table.tag_key);
+            self.commit_documents(kit_index, vec![(table.tag_key.clone(), committed)]);
             let selected = table
                 .rows
                 .iter()
@@ -596,9 +598,7 @@ impl Baboon {
                     selected,
                 )
             });
-            self.invalidate_tag_caches_in(kit_index, &table.tag_key);
             self.model.info(format!("Reorganized {} (unsaved)", table.request.label));
-            ctx.request_repaint();
             Ok(())
         })();
         if let Err(error) = result {
@@ -608,9 +608,13 @@ impl Baboon {
     }
 }
 
-fn commit_table_document(table: &BlockTableState, doc: &mut TagDocument) -> Result<bool, String> {
+/// Take the table's staged entries into `doc` as one undo step. `None`: they
+/// are what the document holds already.
+fn commit_table_document(table: &BlockTableState, doc: &mut TagDocument) -> Result<Option<Committed>, String> {
+    const MOVED: &str = "This tag changed while the table was open. Cancel and reopen the table to use its latest contents.";
+    // Before the table's own check of its rows, whose reason would mislead.
     if doc.content_stamp() != table.stamp {
-        return Err("This tag changed while the table was open. Cancel and reopen the table to use its latest contents.".to_owned());
+        return Err(MOVED.to_owned());
     }
     let candidate = table.candidate()?;
     // Returning to the original order/name makes Save a harmless no-op.
@@ -619,15 +623,11 @@ fn commit_table_document(table: &BlockTableState, doc: &mut TagDocument) -> Resu
         .map_err(|error| error.to_string())?
         == table.baseline_bytes
     {
-        return Ok(false);
+        return Ok(None);
     }
-    doc.journal.end_edit_window();
-    doc.journal_begin_edit("Reorganize Block Entries");
-    doc.replace(candidate);
-    doc.dirty.touch();
-    doc.note_layout_change();
-    doc.journal.end_edit_window();
-    Ok(true)
+    doc.replace_with(table.stamp, Arc::new(candidate), "Reorganize Block Entries")
+        .map(Some)
+        .map_err(|_| MOVED.to_owned())
 }
 
 #[cfg(test)]
@@ -912,7 +912,7 @@ mod tests {
         let before = doc.tag().write_to_bytes().unwrap();
         let mut table = staged(doc.tag());
         table.stamp = doc.content_stamp();
-        assert!(!commit_table_document(&table, &mut doc).unwrap());
+        assert!(commit_table_document(&table, &mut doc).unwrap().is_none());
         assert!(!doc.dirty.is_set());
         assert!(!doc.journal.can_undo());
         table.rows[1].name = "renamed".to_owned();
@@ -924,22 +924,27 @@ mod tests {
                 &TagNameIndex::default(),
             )
             .unwrap();
-        assert!(commit_table_document(&table, &mut doc).unwrap());
+        let from = doc.version();
+        let committed = commit_table_document(&table, &mut doc).unwrap().expect("the entries moved");
+        assert!(committed.from.same(&from) && committed.to.same(&doc.version()), "one change covers it all");
+        assert!(committed.layout_changed);
         let after = doc.tag().write_to_bytes().unwrap();
         assert!(doc.dirty.is_set());
-        let (undo, label) = doc.journal_undo().unwrap();
+        let step = |doc: &mut TagDocument, redo| {
+            let stepped = doc.step(redo, |_| Err("a step of this session is no bytes".to_owned()));
+            stepped.expect("a step").expect("the tag it holds").1
+        };
+        assert_eq!(step(&mut doc, false), "Reorganize Block Entries");
         assert!(
-            undo.test_bytes() == before,
+            doc.tag().write_to_bytes().unwrap() == before,
             "undo restores the exact original bytes"
         );
-        assert_eq!(label, "Reorganize Block Entries");
         assert!(
             !doc.journal.can_undo(),
             "the entire staged session is one step"
         );
-        doc.replace(undo.test_tag());
-        let (redo, _) = doc.journal_redo().unwrap();
-        assert!(redo.test_bytes() == after, "redo restores the staged commit");
+        step(&mut doc, true);
+        assert!(doc.tag().write_to_bytes().unwrap() == after, "redo restores the staged commit");
 
         let mut doc = TagDocument::clean(fixture());
         let before_failed_name = doc.tag().write_to_bytes().unwrap();
@@ -958,8 +963,9 @@ mod tests {
         let mut table = staged(doc.tag());
         table.stamp = doc.content_stamp();
         table.rows[0].name = "staged_name".to_owned();
-        apply_field_edit(doc.tag_mut(), "variants[2]/name", "concurrent_name").unwrap();
-        doc.dirty.touch();
+        let _ = doc.test_edit(|tag| {
+            apply_field_edit(tag, "variants[2]/name", "concurrent_name").unwrap();
+        });
         let concurrent = doc.tag().write_to_bytes().unwrap();
         assert!(
             commit_table_document(&table, &mut doc)
@@ -967,6 +973,7 @@ mod tests {
                 .contains("changed while")
         );
         assert_eq!(doc.tag().write_to_bytes().unwrap(), concurrent);
+        assert_eq!(step(&mut doc, false), "Edit", "the concurrent edit is the only step");
         assert!(!doc.journal.can_undo());
     }
 

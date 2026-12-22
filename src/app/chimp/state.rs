@@ -2,7 +2,9 @@
 //! It owns the types every Chimp view reads and writes; decoding, saving and drawing belong elsewhere.
 
 use super::*;
+use crate::app::model_preview::state::PreviewTab;
 use crate::core::document::journal::EditJournal;
+use blam_render::main::preview_load::LoadedPreview;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) enum KitSurface {
@@ -253,8 +255,8 @@ impl ChimpDocument {
 /// references it, and its texture and mesh previews.
 pub(in crate::app) struct ChimpDocumentUi {
     pub(super) texture_previews: Vec<ChimpTexturePreview>,
-    pub(super) mesh_preview: Option<Result<ModelPreviewData, String>>,
-    pub(super) mesh_preview_state: ModelPreviewState,
+    pub(super) mesh_preview: Option<Result<LoadedPreview, String>>,
+    pub(super) mesh_preview_state: PreviewTab,
     pub(super) selected_export: usize,
     /// The export the Texture view shows, once one is picked there. Kept apart
     /// from `selected_export` so opening the Texture view never moves the

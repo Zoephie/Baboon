@@ -1,6 +1,10 @@
 //! Source listings: every map id, sounds by class, uncompressed sounds.
 
 use super::*;
+use std::ops::ControlFlow;
+
+use crate::app::shell::spawn_pass;
+use crate::core::source::rows::{TagFacts, scan_rows};
 
 impl Baboon {
     /// List every scenario's map id (and name, where it has one).
@@ -21,53 +25,81 @@ impl Baboon {
         self.show_source_listing(SourceListing::UncompressedSounds, ctx);
     }
 
-    /// Run a whole-source listing on a worker and show it when it lands.
-    ///
-    /// These read every scenario or sound tag in the source, which for sounds
-    /// is thousands of full tag parses, and they used to do it on the UI
-    /// thread. The results window says what it is reading meanwhile.
+    /// Show a whole-source listing. It is a look-up in what is known of the
+    /// kit's tags ([`Kit::values`]); the tags nobody has read yet are read
+    /// first, on a worker, and stay known. The results window says how many
+    /// it is reading meanwhile.
     pub(in crate::app) fn show_source_listing(&mut self, listing: SourceListing, ctx: &egui::Context) {
+        let kit_index = self.model.active;
         let kit = self.model.active_kit_id();
-        // Only the listing's own group goes to the worker: the rest of a
-        // whole kit's entries were copied on the UI thread to be skipped.
-        let wanted = listing.group();
-        let entries: Vec<TagEntry> = match self.model.listing_entries() {
-            Ok(entries) => entries
-                .iter()
-                .filter(|entry| entry.group_tag.to_be_bytes() == *wanted)
-                .cloned()
-                .collect(),
+        let entries = match self.model.shared_listing_entries() {
+            Ok(entries) => entries,
             Err(note) => {
                 self.dialogs.open(QueryResultsWindow::new(TagQueryResults::note_only(kit, listing.title(), note)));
                 return;
             }
         };
-        let Some(source) = self.model.source().map(|source| source.source.clone()) else {
+        let (Some(tags), Some(source)) =
+            (self.saved_tags(kit_index), self.model.source().map(|source| source.source.clone()))
+        else {
             return;
         };
-        let count = entries.len();
+        let stamp = self.model.kit_stamp();
+        // Only the listing's own group: the rest of a whole kit's tags have
+        // no part in it.
+        let group = u32::from_be_bytes(*listing.group());
+        let values = &self.model.kits[kit_index].values;
+        let mut found = Vec::new();
+        let mut unread = Vec::new();
+        for (place, entry) in entries.iter().enumerate().filter(|(_, entry)| entry.group_tag == group) {
+            match values.facts(&entry.key) {
+                Some(facts) => found.push((place, facts.clone())),
+                None => unread.push(place),
+            }
+        }
+        let note = if unread.is_empty() {
+            format!("{LISTING_READING}indexed values…")
+        } else {
+            format!("{LISTING_READING}{} tag(s)…", unread.len())
+        };
         let waiting = QueryResultsWindow::new(TagQueryResults::note_only(
             kit,
             listing.title(),
-            format!("{LISTING_READING}{count} tag(s)…"),
+            note,
         ));
         let request = waiting.request;
         self.dialogs.open(waiting);
-        let stamp = self.model.kit_stamp();
-        spawn_worker(
-            &self.tx,
-            ctx,
-            move || WorkerMessage::SourceListingReady {
-                stamp,
-                request,
-                results: build_source_listing(listing, &source, &entries, stamp.kit),
-            },
-            move |error| WorkerMessage::SourceListingReady {
-                stamp,
-                request,
-                results: TagQueryResults::note_only(stamp.kit, listing.title(), error),
-            },
-        );
+        let unread = Arc::new(unread);
+        let reads = PassTags {
+            index: kit_index,
+            entries: entries.clone(),
+            reads: unread.clone(),
+            fills: false,
+            listing: Some(request),
+        };
+        let end = self.register_value_pass(reads, None, ctx);
+        let stop = end.stop_flag();
+        let answer = ListingAnswer { end, stamp, request, title: listing.title(), results: None };
+        spawn_pass("reading tags for a listing", stop, move |stop| {
+            let mut answer = answer;
+            let (mut found, mut unreadable) = (found, 0);
+            let read: Vec<TagEntry> = unread.iter().map(|&place| entries[place].clone()).collect();
+            scan_rows(&tags, &source, &read, VALUES_ONLY, stop, &|_, _| {}, &mut |at, row| {
+                let row = row.map(|row| row.values);
+                match &row {
+                    Ok(values) => found.push((unread[at], values.facts.clone())),
+                    Err(_) => unreadable += 1,
+                }
+                answer.end.take(&read[at].key, row);
+                ControlFlow::Continue(())
+            });
+            // Stopped, it read a part of them: that is not the listing.
+            if !stop.load(Ordering::Relaxed) {
+                // What was known and what was read, in the list's order again.
+                found.sort_by_key(|(place, _)| *place);
+                answer.results = Some(listing_results(listing, &entries, found, unreadable, stamp.kit));
+            }
+        });
     }
 
     /// Applies `WorkerMessage::SourceListingReady` if its kit still has the
@@ -79,6 +111,7 @@ impl Baboon {
         request: u64,
         results: TagQueryResults,
     ) {
+        self.drop_passes_of_closed_sources();
         // There is one results window. A listing that took longer than the
         // query run after it would otherwise replace the newer results.
         if self
@@ -88,7 +121,7 @@ impl Baboon {
         {
             return;
         }
-        if self.model.resolve_stamp(stamp).is_none() {
+        if self.model.resolve_stamp(stamp).is_none() || !self.listing_pass_is_current(stamp.kit, request) {
             // The window opened on "Reading N tag(s)…" would wait for this
             // answer forever; say why it is not coming.
             if let Some(window) = self.dialogs.get_mut::<QueryResultsWindow>()
@@ -133,22 +166,40 @@ impl SourceListing {
     }
 }
 
-/// Read every tag a listing is about and build its results. Runs on a worker.
-pub(in crate::app) fn build_source_listing(
+/// A listing's answer, on the worker that reads its tags. Dropped, it is
+/// sent, and without results it says so: the window would stay on "Reading N
+/// tag(s)…" for good.
+struct ListingAnswer {
+    end: PassEnd,
+    stamp: KitStamp,
+    request: u64,
+    title: &'static str,
+    results: Option<TagQueryResults>,
+}
+
+impl Drop for ListingAnswer {
+    fn drop(&mut self) {
+        let results = self.results.take().unwrap_or_else(|| {
+            TagQueryResults::note_only(self.stamp.kit, self.title, "Reading the tags did not finish.".to_owned())
+        });
+        self.end.send(WorkerMessage::SourceListingReady { stamp: self.stamp, request: self.request, results });
+    }
+}
+
+/// The results of a listing over the tags in `entries` whose facts `found`
+/// holds, by place. `unreadable` more could not be read.
+fn listing_results(
     listing: SourceListing,
-    source: &TagSource,
     entries: &[TagEntry],
+    found: Vec<(usize, TagFacts)>,
+    unreadable: usize,
     kit: KitId,
 ) -> TagQueryResults {
-    let mut unreadable = 0;
+    let rows = found.into_iter().map(|(place, facts)| (&entries[place], facts));
     let (entries, annotations, mut note) = match listing {
-        SourceListing::MapIds => listing_map_ids(source, entries, &mut unreadable),
-        SourceListing::SoundsByClass => {
-            listing_sounds_by_class(scan_sound_tags(source, entries, &mut unreadable))
-        }
-        SourceListing::UncompressedSounds => {
-            listing_uncompressed_sounds(scan_sound_tags(source, entries, &mut unreadable))
-        }
+        SourceListing::MapIds => listing_map_ids(rows),
+        SourceListing::SoundsByClass => listing_sounds_by_class(sound_rows(rows)),
+        SourceListing::UncompressedSounds => listing_uncompressed_sounds(sound_rows(rows)),
     };
     // "None found" is only true of the tags that could be read.
     if unreadable > 0 {
@@ -173,34 +224,20 @@ pub(in crate::app) fn build_source_listing(
 
 type ListingRows = (Vec<TagEntry>, Vec<String>, Option<String>);
 
-/// Scan every scenario (`scnr`) tag and list its map id (+ map name where
-/// present). Reads `map id` at the scenario root, which covers the modern
-/// engines (H2A/H3/ODST/Reach/H4); classic Halo 2 stores it elsewhere.
-pub(in crate::app) fn listing_map_ids(source: &TagSource, listed: &[TagEntry], unreadable: &mut usize) -> ListingRows {
+/// Every scenario that has a map id, with it and the map's name where there is
+/// one. Classic Halo 2 keeps the id elsewhere than at the scenario's root,
+/// where it is read.
+fn listing_map_ids<'a>(rows: impl Iterator<Item = (&'a TagEntry, TagFacts)>) -> ListingRows {
     let mut entries = Vec::new();
     let mut annotations = Vec::new();
-    for entry in listed {
-        if &entry.group_tag.to_be_bytes() != b"scnr" {
-            continue;
-        }
-        let Ok(tag) = crate::core::source::read_entry_shared(source, entry) else {
-            *unreadable += 1;
-            continue;
-        };
-        let root = tag.root();
-        if let Some(id) = root.read_int_any("map id") {
-            // `map name` carries a `#tooltip` suffix in Reach/H4, so resolve
-            // it via the cleaned-name lookup rather than an exact match.
-            let name = find_full_field_name(&root, "map name")
-                .and_then(|full| root.read_string_id(full))
-                .unwrap_or_default();
-            annotations.push(if name.is_empty() {
-                format!("map id {id}")
-            } else {
-                format!("map id {id}  ({name})")
-            });
-            entries.push(entry.clone());
-        }
+    for (entry, facts) in rows {
+        let TagFacts::Scenario { map_id, map_name } = facts else { continue };
+        annotations.push(if map_name.is_empty() {
+            format!("map id {map_id}")
+        } else {
+            format!("map id {map_id}  ({map_name})")
+        });
+        entries.push(entry.clone());
     }
     let note = entries.is_empty().then(|| {
         "No scenario map IDs found (scnr tags only; classic Halo 2 stores them elsewhere)."
@@ -209,31 +246,18 @@ pub(in crate::app) fn listing_map_ids(source: &TagSource, listed: &[TagEntry], u
     (entries, annotations, note)
 }
 
-/// Every `snd!` tag's `class` and `compression` enum names, as
-/// `(class, compression, entry)`. Shared by both sound listings. Tags that
-/// cannot be read are counted in `unreadable`.
-fn scan_sound_tags(source: &TagSource, listed: &[TagEntry], unreadable: &mut usize) -> Vec<(String, String, TagEntry)> {
-    let mut rows = Vec::new();
-    for entry in listed {
-        if &entry.group_tag.to_be_bytes() != b"snd!" {
-            continue;
-        }
-        let Ok(tag) = crate::core::source::read_entry_shared(source, entry) else {
-            *unreadable += 1;
-            continue;
+/// Each sound's class and compression, by the names the editor shows, as
+/// `(class, compression, entry)`. Shared by both sound listings.
+fn sound_rows<'a>(rows: impl Iterator<Item = (&'a TagEntry, TagFacts)>) -> Vec<(String, String, TagEntry)> {
+    rows.map(|(entry, facts)| {
+        let (class, compression) = match facts {
+            TagFacts::Sound { class, compression } => (class, compression),
+            TagFacts::None | TagFacts::Scenario { .. } => Default::default(),
         };
-        let root = tag.root();
-        // Options by the names the editor shows, without their markup.
-        let class = find_full_field_name(&root, "class")
-            .and_then(|full| root.read_enum_option(full))
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "(none)".to_owned());
-        let compression = find_full_field_name(&root, "compression")
-            .and_then(|full| root.read_enum_option(full))
-            .unwrap_or_default();
-        rows.push((class, compression, entry.clone()));
-    }
-    rows
+        let class = if class.is_empty() { "(none)".to_owned() } else { class };
+        (class, compression, entry.clone())
+    })
+    .collect()
 }
 
 pub(in crate::app) fn listing_sounds_by_class(mut rows: Vec<(String, String, TagEntry)>) -> ListingRows {

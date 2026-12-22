@@ -64,7 +64,7 @@ fn an_override_from_an_unreadable_color_is_refused_rather_than_written_black() {
 }
 
 /// A row's bitmap thumbnail is not decoded in the draw: the first frame
-/// gets none, and a later one the texture the worker made. Needs a Halo 3
+/// gets none, and a later one the texture a worker made. Needs a Halo 3
 /// kit's `tags` folder in `BLAM_TEST_H3EK`.
 #[test]
 fn a_shader_rows_thumbnail_is_decoded_off_the_draw() {
@@ -73,9 +73,20 @@ fn a_shader_rows_thumbnail_is_decoded_off_the_draw() {
         eprintln!("skipping: set BLAM_TEST_H3EK to a Halo 3 kit's tags folder");
         return;
     }
+    // Leaked, as `tags` is: the edit context borrows what it is given for as
+    // long as itself.
+    let source = crate::core::source::TagSource::LooseFolder {
+        root: tags.to_path_buf(),
+        game: Some(GameId::Halo3),
+        definitions_root: locate_definitions_root(),
+    };
+    let kit: &'static _ = Box::leak(Box::new(crate::core::source::store::tag_kit(&source, &locate_definitions_root())));
+    let ctx = egui::Context::default();
+    let thumbnails: &'static _ = Box::leak(Box::new(crate::app::browser::Thumbnails::new(&ctx)));
     with_test_edit_context(|edit| {
         edit.tags_root = Some(tags);
-        let ctx = egui::Context::default();
+        edit.tags = Some(kit);
+        edit.thumbnails = thumbnails;
         let group = u32::from_be_bytes(*b"bitm");
         let reference = r"shaders\default_bitmaps\bitmaps\alpha_grey50";
         let mut found = Vec::new();

@@ -1,8 +1,25 @@
 //! Exact field matching and Find-dialog navigation.
 
 use super::*;
-use crate::app::help::{TagGroupTable, bundled_group_hierarchy};
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
+use std::sync::OnceLock;
+
+use blam_sim::tag_files::TagKit;
+use blam_tags::TagVersion;
+
+use super::find_grids::collect_grid_occurrences;
+use crate::app::editor::shader::grid_forms::load_grid_forms;
+use crate::app::editor::{
+    ShaderEditorModel, build_h2_shader_editor_model, build_material_editor_model, build_shader_editor_model,
+    shader_grid_find_root, uses_shader_grid,
+};
+use crate::app::help::{TagGroupTable, bundled_group_hierarchy};
+use crate::app::ui_kit::pace;
+use crate::core::game_cache::bundled_definitions_root;
+use crate::core::source::read_entry_scan;
+use crate::core::source::rows::{scan_entries, text_is_searched};
+use crate::core::source::values::KitValuesSnapshot;
 
 /// Temporary egui-memory key for the Find data shared with field widgets.
 pub(in crate::app) fn find_render_snapshot_id() -> egui::Id {
@@ -185,19 +202,28 @@ pub(in crate::app) struct FindFlagOption {
     pub(in crate::app) label: Box<str>,
 }
 
+/// The characters of the values that are not words (see
+/// [`value_text_alphabet`]).
+mod alphabet {
+    pub(super) const INTEGER: &[u8] = b"-0123456789";
+    pub(super) const HEX: &[u8] = b"x0123456789ABCDEF";
+    pub(super) const INDEX: &[u8] = b"-0123456789NOE";
+    pub(super) const REAL: &[u8] = b"-.0123456789infNa";
+    pub(super) const ANGLE: &[u8] = b"-.0123456789infNae";
+    pub(super) const POINT: &[u8] = b"-.0123456789infNaxyz=, ";
+    pub(super) const VECTOR: &[u8] = b"-.0123456789infNaijkwd=, ";
+    pub(super) const EULER: &[u8] = b"-.0123456789infNayawpitchrol=, ";
+    pub(super) const COLOR: &[u8] = b"-.0123456789infNargbhsv ";
+    /// Each of them.
+    pub(super) const ALL: [&[u8]; 9] = [INTEGER, HEX, INDEX, REAL, ANGLE, POINT, VECTOR, EULER, COLOR];
+}
+
 /// Every character a value of `field_type` can show as Find text (see
 /// `format_foundation_scalar_value`), or `None` when any can. `f32`s
 /// print without exponents, and as `inf` or `NaN` when not finite, except
 /// a lone angle under 1e-4 degrees, which `fmt_angle` writes as `1.5e-6`.
 fn value_text_alphabet(field_type: TagFieldType) -> Option<&'static [u8]> {
-    const INTEGER: &[u8] = b"-0123456789";
-    const HEX: &[u8] = b"x0123456789ABCDEF";
-    const REAL: &[u8] = b"-.0123456789infNa";
-    const ANGLE: &[u8] = b"-.0123456789infNae";
-    const POINT: &[u8] = b"-.0123456789infNaxyz=, ";
-    const VECTOR: &[u8] = b"-.0123456789infNaijkwd=, ";
-    const EULER: &[u8] = b"-.0123456789infNayawpitchrol=, ";
-    const COLOR: &[u8] = b"-.0123456789infNargbhsv ";
+    use alphabet::*;
     use TagFieldType as T;
     Some(match field_type {
         T::CharInteger | T::ShortInteger | T::LongInteger | T::Int64Integer
@@ -207,9 +233,7 @@ fn value_text_alphabet(field_type: TagFieldType) -> Option<&'static [u8]> {
         T::RgbColor | T::ArgbColor
         | T::ByteBlockFlags | T::WordBlockFlags | T::LongBlockFlags => HEX,
         T::CharBlockIndex | T::CustomCharBlockIndex | T::ShortBlockIndex
-        | T::CustomShortBlockIndex | T::LongBlockIndex | T::CustomLongBlockIndex => {
-            b"-0123456789NOE"
-        }
+        | T::CustomShortBlockIndex | T::LongBlockIndex | T::CustomLongBlockIndex => INDEX,
         T::Angle => ANGLE,
         T::Real | T::RealSlider | T::RealFraction
         | T::AngleBounds | T::RealBounds | T::FractionBounds => REAL,
@@ -1004,9 +1028,10 @@ const FIND_TYPING_PAUSE: f64 = 0.2;
 impl Baboon {
     /// Whether a reply from the all-tag Find scan answers the search Find is
     /// showing: for the active kit, with Find open on All Tags and this
-    /// request the latest one asked for.
+    /// request the latest one asked for. The kit's list may have changed
+    /// since: what is new in it is searched by itself.
     fn find_all_reply_is_current(&self, stamp: KitStamp, request_id: u64) -> bool {
-        self.model.resolve_stamp(stamp) == Some(self.model.active)
+        stamp.kit == self.model.active_kit_id()
             && self.search.find.open && self.search.find.all_requested
             && self.search.find.query.within == FindWithin::AllTags && request_id == self.search.find.all_request_id
     }
@@ -1032,13 +1057,27 @@ impl Baboon {
         unreadable: usize,
         error: Option<String>,
     ) {
+        if ClosedHits::is_of_some_tags(request_id) {
+            // Tags that changed since the kit was searched. They join its
+            // results, and the status line keeps what it says.
+            let closed = &mut self.search.find.all_closed;
+            if closed.kit != Some(stamp.kit) || !closed.expects(request_id) {
+                return;
+            }
+            closed.take(Some(request_id), occurrences);
+            if let Some(error) = error {
+                self.model.error(format!("Find stopped: {error}"));
+            }
+            return;
+        }
         if self.find_all_reply_is_current(stamp, request_id) {
+            self.search.find.all_closed.take(None, occurrences);
             // The worker read open tags too; theirs are counted
             // from their documents, as they are shown.
             let parsed_tags = &self.model.kits[self.model.active].parsed_tags;
             let open_hits = self.search.find.occurrences.iter().filter(|hit|
                 parsed_tags.contains_key(&hit.tag_key)).count();
-            let closed_hits = occurrences.iter().filter(|hit|
+            let closed_hits = self.search.find.all_closed.iter().filter(|hit|
                 !parsed_tags.contains_key(&hit.tag_key)).count();
             let matches = open_hits + closed_hits;
             self.model.info(format!("Find: {matches} {}", if matches == 1 { "match" } else { "matches" }));
@@ -1049,7 +1088,7 @@ impl Baboon {
             if let Some(error) = error {
                 self.model.error(format!("Find stopped: {error}"));
             }
-            self.search.find.all_closed_occurrences = occurrences;
+            self.search.find.progress.all_tags = None;
             self.search.find.progress.searching = false;
             self.search.find.progress.counts = None;
         } else if request_id == self.search.find.all_request_id {
@@ -1057,6 +1096,7 @@ impl Baboon {
             // that is no longer the active one. Left as it was, Find
             // stayed "in progress" for good and, back on that kit,
             // its unchanged signature never started a new search.
+            self.search.find.progress.all_tags = None;
             self.search.find.progress.searching = false;
             self.search.find.progress.counts = None;
             self.search.find.all_signature = None;
@@ -1071,6 +1111,7 @@ impl Baboon {
     /// frame on a large tag, so it reruns only when [`Self::find_results_key`]
     /// changes; otherwise only the cheap render snapshot is republished.
     pub(in crate::app) fn refresh_find(&mut self, ctx: &egui::Context) {
+        self.drop_passes_of_closed_sources();
         self.refresh_find_results(ctx);
         if std::mem::take(&mut self.search.find.reveal_restored_active)
             && self.search.find.open && self.search.find.replace_mode
@@ -1405,7 +1446,7 @@ impl Baboon {
         let (key, panic_key) = (run.key.clone(), run.key.clone());
         run.tags = Vec::new();
         run.plans.clear();
-        run.worker = Some(FindRunWorker { id, done: None, _cancel: FindRunCancel(cancel) });
+        run.worker = Some(FindRunWorker { id, done: None, _cancel: StopOnDrop(cancel) });
         self.search.find.progress.run = Some(run);
         spawn_worker(
             &self.tx,
@@ -1513,7 +1554,7 @@ impl Baboon {
         // Every edit of the query moves the All Tags request: only its own
         // searches depend on it, and others are remembered across queries.
         if find.query.within == FindWithin::AllTags && with_all_request {
-            (find.all_request_id, find.progress.searching).hash(&mut hasher);
+            (find.all_request_id, find.progress.searching, find.all_closed.revision()).hash(&mut hasher);
         }
         if let Some(options) = &find.query.strings {
             let context = find.string_context.as_ref()?;
@@ -1522,9 +1563,15 @@ impl Baboon {
             kit.parsed_tags.get(&context.tag_key).map(|doc| doc.content_stamp()).hash(&mut hasher);
             return Some(hasher.finish());
         }
+        // A shader page's texts are its grid's, which other tags have a part
+        // in: by the number of what is loaded of them.
+        let grids = &self.views[kit.id].caches.grids;
+        let content = |tag_key: &str, doc: &TagDocument| {
+            (doc.content_stamp(), grids.get(tag_key).map_or(0, |grid| grid.number))
+        };
         let mut hash_tag = |tag_key: &String| {
             tag_key.hash(&mut hasher);
-            kit.parsed_tags.get(tag_key).map(|doc| doc.content_stamp()).hash(&mut hasher);
+            kit.parsed_tags.get(tag_key).map(|doc| content(tag_key, doc)).hash(&mut hasher);
         };
         match find.query.within {
             FindWithin::CurrentTag => kit.selected_key.iter().for_each(&mut hash_tag),
@@ -1540,7 +1587,7 @@ impl Baboon {
                 // each frame.
                 let documents = kit.parsed_tags.iter().fold(0u64, |sum, (tag_key, doc)| {
                     let mut tag = std::collections::hash_map::DefaultHasher::new();
-                    (tag_key, doc.content_stamp()).hash(&mut tag);
+                    (tag_key, content(tag_key, doc)).hash(&mut tag);
                     sum.wrapping_add(tag.finish())
                 });
                 (kit.parsed_tags.len(), documents).hash(&mut hasher);
@@ -1664,6 +1711,9 @@ impl Baboon {
             if !self.model.kits[self.model.active].scanning_entries {
                 self.begin_scan_all_entries_with_label(&ctx.clone(), "Indexing tags for Find...");
             }
+            // What a search before this scan found was of another list.
+            self.search.find.all_signature = None;
+            self.search.find.progress.all_tags = None;
             self.search.find.progress.searching = true;
             self.search.find.progress.counts = self.model.kits[self.model.active]
                 .index_jobs
@@ -1676,53 +1726,41 @@ impl Baboon {
             return true;
         }
         if self.model.source().is_none() {
-            self.search.find.occurrences.clear();
+            let find = &mut self.search.find;
+            find.occurrences.clear();
+            find.all_closed.clear();
+            find.all_signature = None;
+            find.progress.all_tags = None;
+            find.progress.searching = false;
+            find.progress.counts = None;
             return true;
         }
-        // Read in place: this runs on every edit while Find is open, and the
-        // entry list is the whole kit. It used to be cloned, all of it, before
-        // the signature said whether anything needed re-searching at all.
-        //
-        // Which tags are open is not part of the signature. The worker reads
-        // every tag, and an open one's matches come from its document instead,
-        // so opening or closing a tab re-reads nothing from disk; it used to
-        // send the whole kit back through the worker.
-        let (signature, fresh) = {
+        // What needs the whole kit searched again: another source, another
+        // query, or values shown otherwise. Which tags are open is no part of
+        // it: the worker reads every tag, and an open one's matches come from
+        // its document instead, so opening or closing a tab re-reads nothing
+        // from disk. Neither is which tags the kit lists or what a tag holds:
+        // those that came or changed are searched alone
+        // (`find_results_changed`).
+        let (signature, listing) = {
+            use std::hash::{Hash, Hasher};
             let kit = &self.model.kits[self.model.active];
-            let source = kit.source.as_ref().expect("checked above");
-            let entries = source.shared_full_entry_set();
-            // The kit's id as well as its generation: generations count per
-            // kit, so two kits of matching shape could otherwise share a
-            // signature and one would show the other's closed-tag hits.
-            // Hashed, as the results key is, rather than written out.
-            let signature = {
-                use std::hash::{Hash, Hasher};
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                (
-                    kit.id,
-                    kit.generation,
-                    self.search.find.query.look_in,
-                    self.search.find.query.match_case,
-                    self.search.find.query.whole_word,
-                    self.model.prefs.expert_mode,
-                    &self.search.find.query.text,
-                    entries.len(),
-                    entries.first().map(|entry| entry.key.as_str()).unwrap_or(""),
-                )
-                    .hash(&mut hasher);
-                hasher.finish()
+            let Some(source) = kit.source.as_ref() else {
+                return true;
             };
-            let fresh =
-                (self.search.find.all_signature != Some(signature)).then(|| {
-                    let order = entries.iter().map(|entry| entry.key.clone()).collect();
-                    (entries, order)
-                });
-            (signature, fresh)
+            let find = &self.search.find;
+            // Hashed, as the results key is, rather than written out.
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (kit.id, kit.source_session, find.query.look_in, find.query.match_case, find.query.whole_word)
+                .hash(&mut hasher);
+            (self.model.prefs.expert_mode, self.model.prefs.angles_in_degrees, &find.query.text).hash(&mut hasher);
+            (hasher.finish(), source.shared_full_entry_set())
         };
-        if let Some((all_entries, order)) = fresh {
+        if self.search.find.all_signature != Some(signature) {
             self.search.find.all_signature = Some(signature);
-            self.search.find.all_order = order;
-            self.begin_all_tag_find(ctx.clone(), all_entries);
+            self.begin_all_tag_find(ctx, listing);
+        } else if !Arc::ptr_eq(&self.search.find.all_closed.listing, &listing) {
+            self.take_new_listing(listing);
         }
 
         let Some(open_key) = self.find_open_half_key() else {
@@ -1733,19 +1771,10 @@ impl Baboon {
             return false;
         }
         let parsed_tags = &self.model.kits[self.model.active].parsed_tags;
-        let mut by_key: HashMap<String, Vec<FindOccurrence>> = HashMap::new();
-        for hit in &self.search.find.all_closed_occurrences {
-            if !parsed_tags.contains_key(&hit.tag_key) {
-                by_key
-                    .entry(hit.tag_key.clone())
-                    .or_default()
-                    .push(hit.clone());
-            }
-        }
-        for hit in self.search.find.occurrences.iter() {
-            by_key.entry(hit.tag_key.clone()).or_default().push(hit.clone());
-        }
-        let merged = order_find_occurrences(&self.search.find.all_order, by_key);
+        let find = &self.search.find;
+        let merged = order_find_occurrences(&find.all_closed.listing, &find.occurrences, &find.all_closed, |key| {
+            parsed_tags.contains_key(key)
+        });
         self.search.find.occurrences.set(Some(self.model.active_kit_id()), merged);
         true
     }
@@ -1760,78 +1789,58 @@ impl Baboon {
         bundled_group_hierarchy(game)
     }
 
-    fn begin_all_tag_find(&mut self, ctx: egui::Context, entries: std::sync::Arc<Vec<TagEntry>>) {
-        let Some(source) = self.model.kits[self.model.active].source.as_ref() else {
+    /// The search Find asks for, over saved tags of a kit; `None` for a kit
+    /// without a source.
+    fn saved_tag_search(&self, kit_index: usize) -> Option<SavedTagSearch> {
+        let tags = self.saved_tags(kit_index)?;
+        let kit = &self.model.kits[kit_index];
+        let source = kit.source.as_ref()?;
+        let query = self.search.find.query.clone();
+        Some(SavedTagSearch {
+            tags,
+            source: source.source.clone(),
+            game: source.game,
+            groups: bundled_group_hierarchy(source.game),
+            names: kit.names.clone(),
+            values: kit.values.snapshot(),
+            folded: query.text.to_ascii_lowercase(),
+            query,
+            expert_mode: self.model.prefs.expert_mode,
+            words: OnceLock::new(),
+            by_group: Mutex::default(),
+        })
+    }
+
+    /// Search every tag in `entries`, the active kit's, on a worker. The
+    /// search before it, if one still runs, is stopped.
+    fn begin_all_tag_find(&mut self, ctx: &egui::Context, entries: Arc<Vec<TagEntry>>) {
+        let Some(search) = self.saved_tag_search(self.model.active) else {
             return;
         };
-        self.search.find.all_request_id = self.search.find.all_request_id.wrapping_add(1);
-        let request_id = self.search.find.all_request_id;
         let stamp = self.model.kit_stamp();
-        let tag_source = source.source.clone();
-        let groups = bundled_group_hierarchy(source.game);
-        let documentation_source = source.source.definitions_root()
-            .zip(source.game)
-            .map(|(definitions_root, game)| (definitions_root.to_path_buf(), game));
-        let label_root = source.source.definitions_root().map(std::path::Path::to_path_buf);
-        let label_game = source.game;
-        let names = self.model.names().clone();
-        let query = self.search.find.query.text.clone();
-        let look_in = self.search.find.query.look_in;
-        let match_case = self.search.find.query.match_case;
-        let whole_word = self.search.find.query.whole_word;
-        let expert_mode = self.model.prefs.expert_mode;
         let total = entries.len();
-        let tx = self.tx.clone();
-        self.search.find.all_closed_occurrences.clear();
-        self.search.find.progress.searching = true;
-        self.search.find.progress.counts = Some((0, total));
+        let stop = Arc::new(AtomicBool::new(false));
+        let find = &mut self.search.find;
+        find.all_request_id = find.all_request_id.wrapping_add(1);
+        let request_id = find.all_request_id;
+        find.all_closed.start(stamp.kit, entries.clone());
+        find.progress.all_tags = Some(StopOnDrop(stop.clone()));
+        find.progress.searching = true;
+        find.progress.counts = Some((0, total));
         self.model.info(format!("Find: searching all tags… 0/{total}"));
-        let worker_ctx = ctx.clone();
-        let progress_tx = tx.clone();
+        let (tx, worker_ctx) = (self.tx.clone(), ctx.clone());
         spawn_worker(
-            &tx,
-            &worker_ctx,
+            &self.tx,
+            ctx,
             move || {
-                let tx = progress_tx;
-                let mut occurrences = Vec::new();
-                let mut unreadable = 0;
-                let mut docs_by_group = HashMap::new();
-                for (index, entry) in entries.iter().enumerate() {
-                    if supports_field_search(entry, &groups) {
-                        let docs = documentation_source.as_ref().and_then(|(root, game)| {
-                            let group = crate::app::references::group_extension(&names, entry.group_tag)?;
-                            Some(
-                                docs_by_group
-                                    .entry(entry.group_tag)
-                                    .or_insert_with(|| build_def_docs(root, *game, group)),
-                            )
-                        });
-                        match crate::core::source::read_entry_shared(&tag_source, entry) {
-                            Ok(tag) => occurrences.extend(collect_find_occurrences(
-                                FindSource { tag: &tag, tag_key: &entry.key, names: &names, docs: docs.map(|docs| &*docs), labels: Some(FindLabels { definitions_root: label_root.as_deref(), game: label_game, grids: false }) },
-                                &FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit: None },
-                            )),
-                            Err(_) => unreadable += 1,
-                        }
-                    }
-                    let processed = index + 1;
+                let progress = |processed: usize, total: usize| {
                     if processed == total || processed % 32 == 0 {
-                        let _ = tx.send(WorkerMessage::FindAllProgress {
-                            stamp,
-                            request_id,
-                            processed,
-                            total,
-                        });
-                        ctx.request_repaint();
+                        let _ = tx.send(WorkerMessage::FindAllProgress { stamp, request_id, processed, total });
+                        pace::answer(&worker_ctx);
                     }
-                }
-                WorkerMessage::FindAllFinished {
-                    stamp,
-                    request_id,
-                    occurrences,
-                    unreadable,
-                    error: None,
-                }
+                };
+                let (occurrences, unreadable) = search.run(&entries, &stop, &progress);
+                WorkerMessage::FindAllFinished { stamp, request_id, occurrences, unreadable, error: None }
             },
             // A crashed search ends, so Find stops waiting, but says it
             // stopped rather than reading as a search that found nothing.
@@ -1843,6 +1852,98 @@ impl Baboon {
                 error: Some(error),
             },
         );
+    }
+
+    /// The matches All Tags has in the saved tags at `dropped` no longer
+    /// hold: forget them, and search `listed` again, on a worker. The rest of
+    /// the results stays.
+    fn search_saved_tags_again(&mut self, kit_index: usize, dropped: &[&str], listed: Vec<TagEntry>) {
+        let keys = dropped.iter().copied().chain(listed.iter().map(|entry| entry.key.as_str()));
+        let (request_id, stop) = self.search.find.all_closed.ask_again(keys);
+        if listed.is_empty() {
+            return;
+        }
+        let Some(search) = self.saved_tag_search(kit_index) else {
+            return;
+        };
+        let kit = &self.model.kits[kit_index];
+        let stamp = KitStamp { kit: kit.id, generation: kit.generation };
+        spawn_worker(
+            &self.tx,
+            &self.egui_ctx,
+            move || {
+                let (occurrences, unreadable) = search.run(&listed, &stop, &|_, _| {});
+                WorkerMessage::FindAllFinished { stamp, request_id, occurrences, unreadable, error: None }
+            },
+            move |error| WorkerMessage::FindAllFinished {
+                stamp,
+                request_id,
+                occurrences: Vec::new(),
+                unreadable: 0,
+                error: Some(error),
+            },
+        );
+    }
+
+    /// The active kit lists other tags than those All Tags went through:
+    /// search the ones that came, and leave out the ones that went.
+    fn take_new_listing(&mut self, listing: Arc<Vec<TagEntry>>) {
+        let before = std::mem::replace(&mut self.search.find.all_closed.listing, listing.clone());
+        let searched: HashSet<&str> = before.iter().map(|entry| entry.key.as_str()).collect();
+        let current: HashSet<&str> = listing.iter().map(|entry| entry.key.as_str()).collect();
+        let gone: Vec<&str> = before.iter().map(|entry| entry.key.as_str()).filter(|key| !current.contains(key)).collect();
+        let came: Vec<TagEntry> =
+            listing.iter().filter(|entry| !searched.contains(entry.key.as_str())).cloned().collect();
+        if !came.is_empty() || !gone.is_empty() {
+            self.search_saved_tags_again(self.model.active, &gone, came);
+        }
+    }
+
+    /// The listener of the published changes. What All Tags found in a saved
+    /// tag, and what a pass read of it, is of the tag as it was: the tag is
+    /// searched again, alone, and the pass keeps nothing of it. An edit
+    /// leaves the saved tag as it is; an open tag's matches come from its
+    /// document.
+    pub(in crate::app) fn find_results_changed(&mut self, batch: &ChangeBatch) {
+        self.reference_occurrences_changed(batch);
+        let saved: Vec<&str> = batch
+            .changes
+            .iter()
+            .zip(&batch.entries)
+            .filter(|(change, _)| !matches!(change.to, TagVersion::Document { .. }))
+            .filter_map(|(_, entry)| entry.as_deref())
+            .collect();
+        for key in &saved {
+            self.note_changed_under_passes(batch.kit, key);
+        }
+        let find = &self.search.find;
+        if saved.is_empty() || find.all_signature.is_none() || find.all_closed.kit != Some(batch.kit) {
+            return;
+        }
+        let Some(kit_index) = self.model.kit_index(batch.kit) else {
+            return;
+        };
+        let kit = &self.model.kits[kit_index];
+        let listed = saved.iter().filter_map(|key| kit.entry_for_key(key)).cloned().collect();
+        self.search_saved_tags_again(kit_index, &saved, listed);
+    }
+
+    /// Stop the All Tags search under way; what is shown stays.
+    pub(super) fn stop_all_tag_find(&mut self) {
+        let find = &mut self.search.find;
+        if !find.progress.searching {
+            return;
+        }
+        if find.progress.all_tags.take().is_none() {
+            // It still waits for the folder's tags to be listed, and would
+            // start once they are.
+            find.all_requested = false;
+        }
+        find.progress.searching = false;
+        find.progress.counts = None;
+        // Its last messages may be on their way.
+        find.all_request_id = find.all_request_id.wrapping_add(1);
+        self.model.info("Find stopped.");
     }
 
     /// Move the active Find occurrence with wraparound and reveal its field.
@@ -1932,15 +2033,27 @@ fn grid_page_placeholder(tag_key: &str) -> FindOccurrence {
     }
 }
 
+/// The matches of an All Tags search in the order of `listing`: an open tag's
+/// from `in_documents`, any other tag's as it is saved.
 fn order_find_occurrences(
-    order: &[String],
-    mut by_key: HashMap<String, Vec<FindOccurrence>>,
+    listing: &[TagEntry],
+    in_documents: &[FindOccurrence],
+    saved: &ClosedHits,
+    is_open: impl Fn(&str) -> bool,
 ) -> Vec<FindOccurrence> {
-    order
-        .iter()
-        .filter_map(|key| by_key.remove(key))
-        .flatten()
-        .collect()
+    let mut by_key: HashMap<&str, Vec<&FindOccurrence>> = HashMap::new();
+    for hit in in_documents {
+        by_key.entry(hit.tag_key.as_str()).or_default().push(hit);
+    }
+    let mut ordered = Vec::new();
+    for entry in listing {
+        if is_open(&entry.key) {
+            ordered.extend(by_key.get(entry.key.as_str()).into_iter().flatten().copied().cloned());
+        } else {
+            ordered.extend_from_slice(saved.of(&entry.key));
+        }
+    }
+    ordered
 }
 
 /// Cut `occurrences` to `limit` matches when it holds more, and say whether it did. A
@@ -1963,7 +2076,199 @@ fn cap_find_occurrences(occurrences: &mut Vec<FindOccurrence>, limit: usize) -> 
 /// Whether Find searches `entry`'s page: one drawn as fields, or as a shader
 /// grid. A `material_shader` page is neither, and stays unsearched.
 fn findable_page(entry: &TagEntry, groups: &TagGroupTable) -> bool {
-    supports_field_search(entry, groups) || crate::app::editor::uses_shader_grid(entry, groups)
+    supports_field_search(entry, groups) || uses_shader_grid(entry, groups)
+}
+
+/// One Find over saved tags, for a worker: a kit's, or those of them that
+/// changed since. Everything it needs of the app goes with it.
+struct SavedTagSearch {
+    tags: TagKit,
+    source: TagSource,
+    game: Option<GameId>,
+    groups: Arc<TagGroupTable>,
+    names: Arc<TagNameIndex>,
+    /// The tags' texts, as far as they are known: a tag that cannot hold a
+    /// match is not opened.
+    values: KitValuesSnapshot,
+    query: FindQuery,
+    /// The query as the texts are kept, in lower case.
+    folded: String,
+    expert_mode: bool,
+    /// See [`Self::words`].
+    words: OnceLock<Option<String>>,
+    /// Made by the first tag of each group.
+    by_group: Mutex<HashMap<u32, Arc<OnceLock<GroupSearch>>>>,
+}
+
+/// What a search needs to know of a tag group.
+struct GroupSearch {
+    docs: Option<DefDocs>,
+    /// Whether a tag whose kept text does not hold the query holds no match.
+    text_decides: bool,
+}
+
+impl SavedTagSearch {
+    /// The matches in `entries`, in their order, and how many of them could
+    /// not be read. Raised, `stop` ends it early.
+    fn run(
+        &self,
+        entries: &[TagEntry],
+        stop: &AtomicBool,
+        progress: &(dyn Fn(usize, usize) + Sync),
+    ) -> (Vec<FindOccurrence>, usize) {
+        let mut occurrences = Vec::new();
+        let mut unreadable = 0;
+        scan_entries(entries, stop, progress, &|entry: &TagEntry| self.search_tag(entry), &mut |_, found| {
+            match found {
+                Ok(found) => occurrences.extend(found),
+                Err(_) => unreadable += 1,
+            }
+            ControlFlow::Continue(())
+        });
+        (occurrences, unreadable)
+    }
+
+    /// The matches in the tag at `entry`, found where its page shows them.
+    fn search_tag(&self, entry: &TagEntry) -> anyhow::Result<Vec<FindOccurrence>> {
+        if !findable_page(entry, &self.groups) {
+            return Ok(Vec::new());
+        }
+        let group = self.of_group(entry.group_tag);
+        let group = group.get_or_init(|| self.group_search(entry));
+        if group.text_decides && self.values.may_contain(&entry.key, &self.folded) == Some(false) {
+            return Ok(Vec::new());
+        }
+        let tag = read_entry_scan(&self.source, entry)?;
+        if uses_shader_grid(entry, &self.groups)
+            && let Some(model) = self.page_grid(&tag, entry.group_tag)
+        {
+            let mut found = Vec::new();
+            let query = (&self.query, self.expert_mode);
+            collect_grid_occurrences(&model, &shader_grid_find_root(""), &entry.key, query, &mut found);
+            return Ok(found);
+        }
+        // The shaders that other tags embed are searched as fields here:
+        // their grids are built on the UI thread, for open tags.
+        let labels =
+            FindLabels { definitions_root: self.source.definitions_root(), game: self.game, grids: false };
+        Ok(collect_find_occurrences(
+            FindSource {
+                tag: &tag,
+                tag_key: &entry.key,
+                names: &self.names,
+                docs: group.docs.as_ref(),
+                labels: Some(labels),
+            },
+            &FindSearch {
+                query: &self.query.text,
+                look_in: self.query.look_in,
+                match_case: self.query.match_case,
+                whole_word: self.query.whole_word,
+                expert_mode: self.expert_mode,
+                limit: None,
+            },
+        ))
+    }
+
+    /// The grid the page of the shader or material `tag` draws, from the
+    /// saved tags it refers to; `None` where the page shows its fields.
+    fn page_grid(&self, tag: &TagFile, group: u32) -> Option<ShaderEditorModel> {
+        let tags = self.tags.tags();
+        let forms = load_grid_forms(&tags, tag, group);
+        let _ = tags.finish();
+        build_material_editor_model(tag, group, &forms)
+            .or_else(|| build_h2_shader_editor_model(tag, group, &forms))
+            .or_else(|| build_shader_editor_model(tag, group, &forms))
+    }
+
+    /// The place for what is known of `group`. Only the threads that need the
+    /// same group wait for it.
+    fn of_group(&self, group: u32) -> Arc<OnceLock<GroupSearch>> {
+        let mut by_group = self.by_group.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        by_group.entry(group).or_default().clone()
+    }
+
+    fn group_search(&self, entry: &TagEntry) -> GroupSearch {
+        let docs = self.source.definitions_root().zip(self.game).and_then(|(root, game)| {
+            let group = crate::app::references::group_extension(&self.names, entry.group_tag)?;
+            Some(build_def_docs(root, game, group))
+        });
+        let text_decides = !uses_shader_grid(entry, &self.groups)
+            && text_is_searched(entry.group_tag, self.game)
+            && self.words().is_some_and(|words| self.definition_lacks(entry.group_tag, words));
+        GroupSearch { docs, text_decides }
+    }
+
+    /// The query's letters, if only a tag's kept text or its group's
+    /// definition can hold it: not a number, nor anything else Find shows
+    /// that is in neither of them.
+    fn words(&self) -> Option<&str> {
+        self.words
+            .get_or_init(|| {
+                words_of_query(&self.query.text).filter(|words| {
+                    !SHOWN_BESIDE_TEXT.iter().any(|shown| shown.contains(words.as_str()))
+                        && !self.is_in_a_group_name(words)
+                })
+            })
+            .as_deref()
+    }
+
+    /// Whether the name of a tag group holds `words`: a reference shows its
+    /// tag's after the path, and its text is only the path. Of every game, as
+    /// a tag can refer to a group its own game does not have.
+    fn is_in_a_group_name(&self, words: &str) -> bool {
+        let holds = |name: &str| letters_of(name).contains(words);
+        GameId::ALL.iter().any(|&game| {
+            bundled_group_hierarchy(Some(game)).groups().any(|group| {
+                holds(&group.name) || self.names.name_for(group.tag).is_some_and(holds)
+            })
+        })
+    }
+
+    /// Whether `words` are nowhere in the definition of `group` and the
+    /// groups it inherits from: in no name of a field, block, option or flag,
+    /// and in no documentation. Asked of the files as they stand, which holds
+    /// more than is shown and never less. Where a definition cannot be read,
+    /// or the group labels flags by a block's elements, nothing is lacking
+    /// for sure.
+    fn definition_lacks(&self, group: u32, words: &str) -> bool {
+        let Some(game) = self.game else {
+            return false;
+        };
+        let root = self.source.definitions_root().unwrap_or_else(|| bundled_definitions_root());
+        let table = TagGroupTable::for_definitions(root, game);
+        std::iter::once(group).chain(table.ancestors(group)).all(|group| {
+            table
+                .name(group)
+                .and_then(|name| fs::read_to_string(root.join(game.as_str()).join(format!("{name}.json"))).ok())
+                .is_some_and(|text| !text.contains("_block_flags\"") && !letters_of(&text).contains(words))
+        })
+    }
+}
+
+/// What Find shows of values that are neither text nor a number, in letters:
+/// data and what an engine field holds, and a mask without options.
+const SHOWN_BESIDE_TEXT: [&str; 7] =
+    ["databytes", "custombytes", "apiinteropbytes", "descriptor", "definitionaddress", "noneset", "bitswithoutnames"];
+
+/// `query`'s letters, if a value that shows it is one whose text is kept.
+/// `None` for one that may be a number, a color, a mask or the four
+/// characters of a group, or that holds a character names are marked up with.
+fn words_of_query(query: &str) -> Option<String> {
+    let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b"_ -\\/".contains(&byte);
+    if query.len() <= 4
+        || !query.bytes().all(is_plain)
+        || alphabet::ALL.iter().any(|alphabet| query_fits_alphabet(query, alphabet, false))
+    {
+        return None;
+    }
+    Some(letters_of(query)).filter(|letters| !letters.is_empty())
+}
+
+/// `text` as far as it is letters, in lower case: a name is shown with other
+/// spaces, capitals and marks than its definition spells it with.
+fn letters_of(text: &str) -> String {
+    text.bytes().filter(u8::is_ascii_alphabetic).map(|letter| letter.to_ascii_lowercase() as char).collect()
 }
 
 #[cfg(test)]
@@ -2001,6 +2306,8 @@ mod tests {
             assert!(ui.data(|data| data.get_temp::<FindRenderCell>(find_render_cell_id())).is_none());
         });
     }
+    use crate::app::loose_fixture::{LooseKit, pump_until};
+    use crate::core::document::apply::apply_model_variant_ops;
     use crate::core::document::value::append_field_path_for;
 
     #[test]
@@ -2085,8 +2392,9 @@ mod tests {
         app.search.find.all_requested = true;
         app.search.find.progress.searching = true;
         app.search.find.all_signature = Some(1);
-        let mut stamp = app.model.kit_stamp();
-        stamp.generation = stamp.generation.wrapping_add(1);
+        let stamp = app.model.kit_stamp();
+        let other = app.add_kit();
+        app.model.active = app.model.kit_index(other).unwrap();
         let request_id = app.search.find.all_request_id;
         app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 0, error: None,
             occurrences: Vec::new() }, &ctx);
@@ -3032,13 +3340,137 @@ mod tests {
             text: "hit".into(),
             range: 0..3,
         };
-        let by_key = HashMap::from([
-            ("b".to_owned(), vec![occurrence("b")]),
-            ("a".to_owned(), vec![occurrence("a")]),
-        ]);
-        let ordered = order_find_occurrences(&["a".to_owned(), "b".to_owned()], by_key);
-        assert_eq!(ordered[0].tag_key, "a");
-        assert_eq!(ordered[1].tag_key, "b");
+        let entry = |key: &str| crate::core::test_kits::loose_entry(key, key, 0, None);
+        let listing = Arc::new(vec![entry("a"), entry("b"), entry("c")]);
+        let mut saved = ClosedHits::default();
+        saved.start(KitId(1), listing.clone());
+        saved.take(None, vec![occurrence("c"), occurrence("b"), occurrence("a"), occurrence("a")]);
+
+        // An open tag's matches are its document's, not the saved tag's.
+        let ordered = order_find_occurrences(&listing, &[occurrence("a")], &saved, |key| key == "a" || key == "c");
+        let keys: Vec<&str> = ordered.iter().map(|hit| hit.tag_key.as_str()).collect();
+        assert_eq!(keys, ["a", "b"]);
+    }
+
+    /// A Halo 3 kit of models with one variant each, named after `names`,
+    /// installed and ready to be searched in All Tags.
+    fn kit_of_variants(name: &str, names: &[&str]) -> (LooseKit, Baboon) {
+        let kit = LooseKit::new(name, "halo3_mcc");
+        for (index, variant) in names.iter().enumerate() {
+            write_variant(&kit, index, variant);
+        }
+        let mut app = Baboon::for_test();
+        kit.install(&mut app);
+        app.open_find();
+        app.search.find.query.within = FindWithin::AllTags;
+        (kit, app)
+    }
+
+    /// The `index`th model of [`kit_of_variants`], its variant named `variant`.
+    fn write_variant(kit: &LooseKit, index: usize, variant: &str) -> PathBuf {
+        kit.write_mcc(&format!("objects\\model_{index}"), "model", |tag| {
+            let create = ModelVariantOp::Create { name: variant.to_owned(), regions: Vec::new() };
+            apply_model_variant_ops(tag, vec![create], &mut Dirty::default());
+        })
+    }
+
+    fn find_in_all_tags(app: &mut Baboon, query: &str) {
+        app.search.find.query.text = query.to_owned();
+        app.search.find.all_requested = true;
+        let ctx = egui::Context::default();
+        app.refresh_find(&ctx);
+        pump_until(app, "the search of all tags", |app| !app.search.find.progress.searching);
+        app.refresh_find(&ctx);
+    }
+
+    fn tags_with_hits(app: &Baboon) -> Vec<String> {
+        let mut keys: Vec<String> = app.search.find.occurrences.iter().map(|hit| hit.tag_key.clone()).collect();
+        keys.dedup();
+        keys
+    }
+
+    /// A saved tag that changes is searched again alone: its old matches go,
+    /// its new ones come, and the rest of the kit is not read for it.
+    #[test]
+    fn a_changed_tag_is_searched_again_without_the_others() {
+        let (kit, mut app) = kit_of_variants("find-changed-tag", &["myhero", "other", "myhero"]);
+        find_in_all_tags(&mut app, "myhero");
+        let key = |index: usize| kit.key(&format!("objects\\model_{index}.model"));
+        assert_eq!(tags_with_hits(&app), [key(0), key(2)]);
+        let request = app.search.find.all_request_id;
+
+        // The third is gone from the disk, but nobody said so: it is not read.
+        fs::remove_file(kit.path("objects\\model_2.model")).unwrap();
+        let files = [write_variant(&kit, 0, "someone"), write_variant(&kit, 1, "myhero")];
+        app.files_written(0, &files, blam_tags::ChangeCause::Disk);
+        let ctx = egui::Context::default();
+        app.publish_changes(&ctx);
+        let listing = app.search.find.all_closed.listing.clone();
+        pump_until(&mut app, "the changed tags", |app| !app.search.find.all_closed.of(&listing[1].key).is_empty());
+        app.refresh_find(&ctx);
+
+        assert_eq!(tags_with_hits(&app), [listing[1].key.clone(), listing[2].key.clone()]);
+        assert_eq!(app.search.find.all_request_id, request, "the kit is not searched again");
+    }
+
+    /// Stopped, a search leaves Find ready for the next one: its worker is
+    /// told, and what it still sends is not taken.
+    #[test]
+    fn a_stopped_search_of_all_tags_ends_at_once() {
+        let (_kit, mut app) = kit_of_variants("find-stopped", &["myhero", "other"]);
+        app.search.find.query.text = "myhero".to_owned();
+        app.search.find.all_requested = true;
+        let ctx = egui::Context::default();
+        app.refresh_find(&ctx);
+        let stop = app.search.find.progress.all_tags.as_ref().expect("a search").0.clone();
+        let (stamp, request_id) = (app.model.kit_stamp(), app.search.find.all_request_id);
+
+        app.apply_search_command(SearchCommand::FindStop, &ctx);
+        assert!(stop.load(Ordering::Relaxed), "the worker is told");
+        assert!(!app.search.find.progress.searching);
+        assert_eq!(app.model.status, "Find stopped.");
+        app.apply_worker_message(WorkerMessage::FindAllProgress { stamp, request_id, processed: 1, total: 2 }, &ctx);
+        app.refresh_find(&ctx);
+        assert_eq!(app.model.status, "Find stopped.", "it is not started again");
+
+        app.search.find.all_signature = None;
+        find_in_all_tags(&mut app, "myhero");
+        assert_eq!(tags_with_hits(&app).len(), 1, "asked for again, it runs to its end");
+    }
+
+    /// Texts that are known spare tags the reading, and never a match: a
+    /// query that Find also shows elsewhere than in a tag's text opens it.
+    #[test]
+    fn known_texts_hide_no_match() {
+        let (_kit, mut app) = kit_of_variants("find-known-texts", &["myhero", "other"]);
+        let ctx = egui::Context::default();
+        app.begin_read_values(0, None, &ctx);
+        pump_until(&mut app, "the values", |app| app.search.value_passes.is_empty());
+        let entries = app.model.kits[0].source.as_ref().unwrap().shared_full_entry_set();
+        assert!(app.model.kits[0].values.is_complete(&entries));
+        let nothing_known = crate::core::source::values::KitValues::default();
+
+        for (query, decides) in [
+            ("myhero", true),
+            ("zzunheard", true),
+            // A block and its fields, a group's name, numbers, a mask.
+            ("variants", false),
+            ("Variant", false),
+            ("biped", false),
+            ("-12.5", false),
+            ("0x00FF", false),
+            ("hero", false),
+        ] {
+            app.search.find.query.text = query.to_owned();
+            let mut search = app.saved_tag_search(0).expect("a search");
+            assert_eq!(search.group_search(&entries[0]).text_decides, decides, "{query}");
+            let stop = AtomicBool::new(false);
+            let (known, _) = search.run(&entries, &stop, &|_, _| {});
+            search.values = nothing_known.snapshot();
+            let (read, unreadable) = search.run(&entries, &stop, &|_, _| {});
+            assert_eq!(known, read, "{query}");
+            assert_eq!(unreadable, 0);
+        }
     }
 
     /// The render snapshot is installed again only when what it holds

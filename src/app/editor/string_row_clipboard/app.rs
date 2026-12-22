@@ -1,7 +1,10 @@
 //! Document-aware clipboard commands and linked history for cross-tag moves.
 use super::*;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use crate::app::documents::undo::{LinkedStep, LinkedStepped, linked_stack, resolve_linked};
+use crate::app::documents::undo::{LinkedStep, resolve_linked};
+use crate::core::document::Committed;
+use blam_tags::ChangedParts;
 
 #[derive(Clone)]
 pub(in crate::app) struct RowCommand {
@@ -74,28 +77,7 @@ impl RowDocument {
     }
 }
 
-/// Whether a linked move could still step: both documents are open and at
-/// least one still holds its step. A link that neither side can step again is
-/// dead weight; one side still holding its step keeps the link, since that is
-/// what stops it undoing or redoing only half of the move.
-fn link_is_live(link: &LinkedStep, model: &Model) -> bool {
-    let mut holds = false;
-    for ((kit, key, id), &step) in link.documents.iter().zip(&link.steps) {
-        let Some(index) = resolve_linked(model, *kit, key, *id) else { return false; };
-        let doc = &model.kits[index].parsed_tags[key];
-        holds |= linked_stack(&doc.journal, link.redo).iter().any(|snapshot| snapshot.id == step);
-    }
-    holds
-}
-
 impl Baboon {
-    /// Drop the linked moves that can never step again, as when one of their
-    /// tags has just closed: nothing else would remove them.
-    pub(in crate::app) fn forget_dead_string_row_links(&mut self) {
-        let model = &self.model;
-        self.editor.string_row_links.retain(|link| link_is_live(link, model));
-    }
-
     /// The string-row clipboard's once-a-frame check ([`refresh_cut`]), run by the
     /// frame before any pane draws rather than by each pane: with split views it ran
     /// once per tag pane on screen.
@@ -196,35 +178,36 @@ impl Baboon {
                 }
                 // Both candidates have been parsed and fully rebuilt before either
                 // journal or document changes. This is one all-or-nothing move.
-                let mut linked = Vec::new();
+                let label = if active.is_some() { "Move String Rows" } else { "Paste String Rows" };
+                let mut link = LinkedStep { label: label.to_owned(), ..LinkedStep::default() };
+                let mut commits: BTreeMap<usize, Vec<(String, Committed)>> = BTreeMap::new();
                 for (address, kit_index, candidate) in candidates {
-                    let doc = self.model.kits[kit_index].parsed_tags.get_mut(&address.key).unwrap();
-                    doc.journal.end_edit_window();
-                    doc.journal_begin_edit(if active.is_some() { "Move String Rows" } else { "Paste String Rows" });
-                    doc.journal.end_edit_window();
-                    doc.replace(candidate);
-                    doc.dirty.touch();
-                    doc.note_layout_change();
+                    let doc = self.model.kits[kit_index].parsed_tags.get_mut(&address.key)
+                        .expect("its candidate was made from it just now");
+                    let made_from = doc.content_stamp();
+                    let committed = doc.replace_with(made_from, Arc::new(candidate), label)
+                        .expect("nothing edits between its stamp and this");
+                    if committed.parts == ChangedParts::Nothing { continue; }
                     // The cut rows left the source, so its selection now names
                     // the rows that moved up into their places. The
                     // destination keeps the selection of the pasted rows.
                     if address != command.document {
                         super::string_list::bump_history_epoch(&self.egui_ctx, doc.id);
                     }
-                    linked.push((address.clone(), doc.journal.top_id().unwrap()));
-                    self.views[address.kit].edit_buffers.forget_tag(&address.key);
-                    self.invalidate_tag_caches_in(kit_index, &address.key);
+                    if let Some(step) = doc.journal.undo_order() {
+                        link.documents.push((address.kit, address.key.clone(), address.id));
+                        link.steps.push(step);
+                    }
+                    commits.entry(kit_index).or_default().push((address.key, committed));
                 }
-                if linked.len() == 2 {
+                for (kit_index, commits) in commits {
+                    self.commit_documents(kit_index, commits);
+                }
+                if link.documents.len() == 2 {
                     // Links otherwise leave only when a step finds a peer closed,
                     // so drop the dead ones here before adding another.
-                    let model = &self.model;
-                    self.editor.string_row_links.retain(|link| link_is_live(link, model));
-                    self.editor.string_row_links.push(LinkedStep {
-                        documents: linked.iter().map(|(document, _)| (document.kit, document.key.clone(), document.id)).collect(),
-                        steps: linked.iter().map(|(_, step)| *step).collect(),
-                        redo: false,
-                    });
+                    self.forget_dead_linked_steps();
+                    self.editor.linked_steps.push(link);
                 }
                 let clipboard_error = if active.is_some() { consume_cut(ctx, &data).err() } else { None };
                 super::super::string_list::select_pasted_rows(ctx, &command.request.scope, &command.document.key, plan.selected);
@@ -265,63 +248,6 @@ impl Baboon {
         candidate.write_to_bytes().map_err(|error| error.to_string())?;
         Ok(candidate)
     }
-
-    /// Return true when a linked step handled (or deliberately blocked) undo.
-    /// A closed/reloaded peer dissolves the link; the surviving local history
-    /// remains a normal undo/redo history, as requested.
-    /// `key` is the document Undo or Redo resolved (a claiming window's tag
-    /// before the selected tab), so a linked move only steps when it is the
-    /// tag the user is stepping.
-    pub(in crate::app) fn step_linked_string_rows(&mut self, key: &str, redo: bool) -> bool {
-        let stepped = self.step_linked(
-            string_row_links,
-            key,
-            redo,
-            |app, link: &LinkedStep, place, index, stack| {
-                let (_, key, _) = &link.documents[place];
-                let step = link.steps[place];
-                if !stack.iter().any(|snapshot| snapshot.id == step) {
-                    return Err(Status::error("The other tag's history changed. This linked move cannot be stepped while both tags are open."));
-                }
-                if stack.last().is_none_or(|snapshot| snapshot.id != step) {
-                    return Err(Status::warning(if redo {
-                        "Redo the earlier steps in the other tag before redoing this linked move."
-                    } else {
-                        "Undo the newer edits in the other tag before undoing this linked move."
-                    }));
-                }
-                if app.model.editing_kit_is_read_only(index) {
-                    return Err(Status::warning("Both tags must be writable to undo this linked move."));
-                }
-                // The step replaces both documents and forgets their drafts:
-                // refuse while either holds an unfinished edit, which would be
-                // lost, or is being read again, whose fresh read would be dropped.
-                if app.views[link.documents[place].0].edit_buffers.has_changed_prefix(&format!("{key}|")) {
-                    return Err(Status::warning("Finish or cancel the current edit in both tags before stepping this linked move."));
-                }
-                if app.model.kits[index].loading_tags.contains(key) {
-                    return Err(Status::warning("One of the tags is reloading; try again in a moment."));
-                }
-                Ok(())
-            },
-            "Could not restore the linked move",
-            |_, _| (),
-            |_, _, _, _, _| {},
-        );
-        match stepped {
-            LinkedStepped::Alone => false,
-            LinkedStepped::Stopped => true,
-            LinkedStepped::Stepped { .. } => {
-                self.model.info(if redo { "Redid linked string-row move." } else { "Undid linked string-row move." }.to_owned());
-                true
-            }
-        }
-    }
-}
-
-/// Where the linked string-row moves live, for [`Baboon::step_linked`].
-fn string_row_links(app: &mut Baboon) -> &mut Vec<LinkedStep> {
-    &mut app.editor.string_row_links
 }
 
 /// The status after pasting string rows: what languages did not carry over,
@@ -478,11 +404,15 @@ mod tests {
         assert!(cut(&ctx).is_none());
         assert_eq!(list(&app, &a).entries.len(), 1);
         assert_eq!(list(&app, &b).entries[1].id.as_deref(), Some("A"));
-        assert_eq!(app.editor.string_row_links.len(), 1);
+        assert_eq!(app.editor.linked_steps.len(), 1);
         app.model.kits[0].selected_key = Some(a.clone());
         app.undo_current_tag();
+        assert_eq!(app.model.status.text(), "Undo: Move String Rows");
         assert_eq!(list(&app, &a), before_a);
         assert_eq!(list(&app, &b), before_b);
+        for key in [&a, &b] {
+            assert!(!app.model.kits[0].parsed_tags[key].journal.can_undo(), "one step in each tag");
+        }
         app.model.kits[0].selected_key = Some(b.clone());
         app.redo_current_tag();
         assert_eq!(list(&app, &a).entries.len(), 1);
@@ -535,23 +465,15 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_move_stays_live_while_both_tags_are_open_and_dies_when_one_closes() {
-        let (mut app, _kit, ctx, a, b) = fixture();
-        copy(&mut app, &ctx, &a, &[0], true);
-        paste(&mut app, &ctx, &b, &[0], PasteMode::Above);
-        assert!(link_is_live(&app.editor.string_row_links[0], &app.model));
-        app.model.kits[0].parsed_tags.remove(&b);
-        assert!(!link_is_live(&app.editor.string_row_links[0], &app.model), "a link to a closed tag can never step again");
-    }
-
-    #[test]
     fn closing_a_tag_drops_the_linked_moves_it_was_part_of() {
         let (mut app, _kit, ctx, a, b) = fixture();
         copy(&mut app, &ctx, &a, &[0], true);
         paste(&mut app, &ctx, &b, &[0], PasteMode::Above);
-        assert_eq!(app.editor.string_row_links.len(), 1);
+        assert_eq!(app.editor.linked_steps.len(), 1);
+        app.forget_dead_linked_steps();
+        assert_eq!(app.editor.linked_steps.len(), 1, "both tags are open");
         app.close_tab_without_history(&b);
-        assert!(app.editor.string_row_links.is_empty(), "a closed tag's link stayed behind");
+        assert!(app.editor.linked_steps.is_empty(), "a closed tag's link stayed behind");
     }
 
     #[test]
@@ -699,7 +621,7 @@ mod tests {
         assert!(!app.model.kits[0].parsed_tags[&mission].journal.can_undo());
         assert!(!app.model.kits[0].parsed_tags[&global].journal.can_undo());
         assert_eq!(cut(&ctx).map(|active| active.data.token.clone()), Some(token), "a refused move keeps the cut");
-        assert!(app.editor.string_row_links.is_empty());
+        assert!(app.editor.linked_steps.is_empty());
     }
 
     /// The disagreeing case for the test above: in Expert Mode the same
@@ -718,6 +640,6 @@ mod tests {
         assert_eq!(list(&app, &mission).entries.len(), 2, "{}", app.model.status);
         assert_eq!(list(&app, &global).entries.len(), 4);
         assert!(cut(&ctx).is_none());
-        assert_eq!(app.editor.string_row_links.len(), 1);
+        assert_eq!(app.editor.linked_steps.len(), 1);
     }
 }

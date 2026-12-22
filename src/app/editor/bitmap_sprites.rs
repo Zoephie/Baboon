@@ -9,7 +9,7 @@
 //! repeat space, read only by decals and GPU particles.
 
 use super::*;
-use blam_tags::bitmap::{BitmapDefinition, BitmapSequence, BitmapSprite, BitmapType};
+use blam_tags::bitmap::{BitmapHeader, BitmapSequence, BitmapSprite, BitmapType};
 use eframe::egui::{Pos2, Rect};
 use std::sync::Arc;
 
@@ -29,18 +29,10 @@ const SIDEBAR_LIMITS: SidebarLimits = SidebarLimits {
     gap: 8.0,
 };
 
-/// The tag's sequences, read again only when the document's `stamp` (its id
-/// and revision) moves, or none when it has neither block. A selection an
-/// edit took away goes with it.
-pub(in crate::app) fn tag_sequences(
-    preview: &mut BitmapPreviewState,
-    tag: &TagFile,
-    stamp: (u64, u64),
-) -> Option<Arc<BitmapDefinition>> {
-    if preview.sequences.as_ref().is_none_or(|(read, _)| *read != stamp) {
-        preview.sequences = Some((stamp, Arc::new(BitmapDefinition::from_tag(tag))));
-    }
-    let definition = preview.sequences.as_ref().map(|(_, definition)| definition.clone())?;
+/// The header the page read, or none when the tag has neither sequence block.
+/// A selection an edit took away goes with it.
+pub(in crate::app) fn tag_sequences(preview: &mut BitmapPreviewState) -> Option<Arc<BitmapHeader>> {
+    let definition = preview.page.header.clone()?;
     if preview
         .sprite_selection
         .is_some_and(|selection| !selection_exists(&definition, selection))
@@ -54,7 +46,7 @@ pub(in crate::app) fn tag_sequences(
 
 /// The sequences of `block`.
 pub(in crate::app) fn block_sequences(
-    definition: &BitmapDefinition,
+    definition: &BitmapHeader,
     block: SequenceBlock,
 ) -> &[BitmapSequence] {
     match block {
@@ -63,7 +55,7 @@ pub(in crate::app) fn block_sequences(
     }
 }
 
-fn selection_exists(definition: &BitmapDefinition, selection: SpriteSelection) -> bool {
+fn selection_exists(definition: &BitmapHeader, selection: SpriteSelection) -> bool {
     block_sequences(definition, selection.block)
         .get(selection.sequence)
         .is_some_and(|sequence| selection.frame.is_none_or(|frame| frame < sequence.frame_count()))
@@ -71,7 +63,7 @@ fn selection_exists(definition: &BitmapDefinition, selection: SpriteSelection) -
 
 /// The selected sprite, where a sprite is selected.
 pub(in crate::app) fn selected_sprite(
-    definition: &BitmapDefinition,
+    definition: &BitmapHeader,
     selection: Option<SpriteSelection>,
 ) -> Option<&BitmapSprite> {
     let selection = selection?;
@@ -91,7 +83,7 @@ fn sprite_image(sprite: &BitmapSprite) -> Option<usize> {
 /// The image a selection shows: a frame's own; for a whole sequence, the
 /// shown one if any of its sprites is on it, else its first frame's.
 pub(in crate::app) fn selection_image(
-    definition: &BitmapDefinition,
+    definition: &BitmapHeader,
     selection: SpriteSelection,
     shown: usize,
 ) -> Option<usize> {
@@ -114,7 +106,7 @@ pub(in crate::app) fn selection_image(
 /// the preview decodes it and shows the image before until it lands.
 pub(in crate::app) fn apply_selection(
     preview: &mut BitmapPreviewState,
-    definition: &BitmapDefinition,
+    definition: &BitmapHeader,
     selection: Option<SpriteSelection>,
     image_count: usize,
 ) {
@@ -146,11 +138,11 @@ pub(in crate::app) fn playback_frame(
 }
 
 /// Where the selected sequence's playback has got to, if it is playing: the
-/// selection to show now. Asks for a repaint at the next frame.
+/// selection to show now. Repaints according to the window's animation pace.
 pub(in crate::app) fn playback_selection(
     ui: &Ui,
     preview: &BitmapPreviewState,
-    definition: &BitmapDefinition,
+    definition: &BitmapHeader,
 ) -> Option<SpriteSelection> {
     let playback = preview.sprite_playback?;
     let selection = preview.sprite_selection?;
@@ -161,8 +153,8 @@ pub(in crate::app) fn playback_selection(
         return None;
     }
     let now = ui.input(|input| input.time);
-    let (frame, wait) = playback_frame(playback, preview.sprite_view.playback_fps, count, now);
-    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.001)));
+    let (frame, _) = playback_frame(playback, preview.sprite_view.playback_fps, count, now);
+    crate::app::ui_kit::pace::pace(ui.ctx(), crate::app::ui_kit::pace::Pace::Moving);
     Some(SpriteSelection {
         frame: Some(frame),
         ..selection
@@ -289,7 +281,7 @@ pub(in crate::app) fn pan_to(image_size: Vec2, zoom: f32, [u, v]: [f32; 2]) -> V
 /// The selection's rect to frame: its sprite, or its sequence's sprites on
 /// image `image` together.
 pub(in crate::app) fn selection_rect(
-    definition: &BitmapDefinition,
+    definition: &BitmapHeader,
     selection: SpriteSelection,
     image: usize,
 ) -> Option<[f32; 4]> {
@@ -325,7 +317,7 @@ pub(in crate::app) fn selection_rect(
 
 /// What the canvas needs to draw over the image and pick on it.
 pub(in crate::app) struct SpriteCanvas<'a> {
-    pub(in crate::app) definition: &'a BitmapDefinition,
+    pub(in crate::app) definition: &'a BitmapHeader,
     /// The shown image.
     pub(in crate::app) image: usize,
 }
@@ -480,7 +472,7 @@ pub(in crate::app) fn paint_sprite_overlay(
 pub(in crate::app) fn paint_image_registration(
     painter: &egui::Painter,
     image_rect: Rect,
-    definition: &BitmapDefinition,
+    definition: &BitmapHeader,
     image: usize,
     bg: BitmapPreviewBg,
 ) {
@@ -501,7 +493,7 @@ pub(in crate::app) fn paint_image_registration(
 
 /// The footer's words for the selection on an image `width` by `height`.
 pub(in crate::app) fn selection_summary(
-    definition: &BitmapDefinition,
+    definition: &BitmapHeader,
     selection: SpriteSelection,
     width: u32,
     height: u32,
@@ -584,7 +576,7 @@ pub(in crate::app) fn draw_sequence_sidebar(
     ui: &mut Ui,
     rect: Rect,
     preview: &mut BitmapPreviewState,
-    definition: &BitmapDefinition,
+    definition: &BitmapHeader,
     picked: &mut SpritePick,
 ) {
     in_rect(ui, rect, "bitmap_sequences_sidebar", |ui| {
@@ -615,7 +607,7 @@ pub(in crate::app) fn draw_sequence_sidebar(
 fn draw_sequence_card(
     ui: &mut Ui,
     preview: &mut BitmapPreviewState,
-    definition: &BitmapDefinition,
+    definition: &BitmapHeader,
     block: SequenceBlock,
     picked: &mut SpritePick,
 ) {
@@ -713,7 +705,7 @@ fn draw_sequence_row(
     selection: Option<SpriteSelection>,
     scroll_to: bool,
     listed: ListedSequence<'_>,
-    definition: &BitmapDefinition,
+    definition: &BitmapHeader,
     picked: &mut SpritePick,
 ) {
     let ListedSequence { block, index, sequence } = listed;
@@ -797,7 +789,7 @@ fn draw_sequence_row(
 }
 
 /// Play and Pause for the selected sequence, and the rate it plays at.
-fn draw_playback_controls(ui: &mut Ui, preview: &mut BitmapPreviewState, definition: &BitmapDefinition) {
+fn draw_playback_controls(ui: &mut Ui, preview: &mut BitmapPreviewState, definition: &BitmapHeader) {
     let selection = preview
         .sprite_selection
         .filter(|selection| selection.block == SequenceBlock::Processed);
@@ -869,6 +861,7 @@ pub(in crate::app) fn draw_sprite_view_options(ui: &mut Ui, view: &mut SpriteOve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::tag_files::{TagKit, test_kits};
 
     fn sprite(bitmap_index: i16, rect: [f32; 4], registration: [f32; 2]) -> BitmapSprite {
         let [left, right, top, bottom] = rect;
@@ -887,6 +880,11 @@ mod tests {
             sprites,
             ..Default::default()
         }
+    }
+
+    /// The header of a tag that has these sequences and nothing else.
+    fn header(sequences: Vec<BitmapSequence>) -> BitmapHeader {
+        BitmapHeader { sequences, ..Default::default() }
     }
 
     fn close(a: [f32; 4], b: [f32; 4]) -> bool {
@@ -997,13 +995,10 @@ mod tests {
 
     #[test]
     fn a_whole_sequence_stays_on_the_shown_image_when_it_has_sprites_there() {
-        let definition = BitmapDefinition {
-            sequences: vec![sequence(vec![
-                sprite(2, [0.0, 0.5, 0.0, 0.5], [0.0; 2]),
-                sprite(3, [0.0, 0.5, 0.0, 0.5], [0.0; 2]),
-            ])],
-            ..Default::default()
-        };
+        let definition = header(vec![sequence(vec![
+            sprite(2, [0.0, 0.5, 0.0, 0.5], [0.0; 2]),
+            sprite(3, [0.0, 0.5, 0.0, 0.5], [0.0; 2]),
+        ])]);
         let whole = SpriteSelection {
             block: SequenceBlock::Processed,
             sequence: 0,
@@ -1020,10 +1015,7 @@ mod tests {
 
     #[test]
     fn a_selection_an_edit_took_away_is_dropped() {
-        let definition = BitmapDefinition {
-            sequences: vec![sequence(vec![sprite(0, [0.0, 1.0, 0.0, 1.0], [0.0; 2])])],
-            ..Default::default()
-        };
+        let definition = header(vec![sequence(vec![sprite(0, [0.0, 1.0, 0.0, 1.0], [0.0; 2])])]);
         let in_range = SpriteSelection {
             block: SequenceBlock::Processed,
             sequence: 0,
@@ -1047,7 +1039,7 @@ mod tests {
         ctx: egui::Context,
         time: f64,
         preview: BitmapPreviewState,
-        definition: BitmapDefinition,
+        definition: BitmapHeader,
         image_count: usize,
         /// The canvas's rect, from the last frame.
         canvas: Rect,
@@ -1055,7 +1047,7 @@ mod tests {
     }
 
     impl Canvas {
-        fn new(definition: BitmapDefinition, image_count: usize) -> Self {
+        fn new(definition: BitmapHeader, image_count: usize) -> Self {
             let mut canvas = Self {
                 ctx: egui::Context::default(),
                 time: 0.0,
@@ -1073,17 +1065,20 @@ mod tests {
 
         /// A 256 × 256 decode of the shown image lands.
         fn decoded(&mut self) {
-            self.preview.decoded = Some(Ok(BitmapPreviewData {
+            self.preview.decoded = Some(Ok(BitmapPageLevel {
                 width: 256,
                 height: 256,
                 image_count: self.image_count,
                 mip_count: 1,
                 format_name: "a8r8g8b8".to_owned(),
                 type_name: "2D texture".to_owned(),
-                rgba: vec![128; 256 * 256 * 4],
+                image: PageImageHandle::new(PageImage::Rgba {
+                    size: [256, 256],
+                    bytes: vec![128; 256 * 256 * 4].into(),
+                }),
+                stored: None,
             }));
             self.preview.decoded_for = Some((self.preview.image_index, self.preview.mip_index));
-            self.preview.texture_dirty = true;
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) {
@@ -1099,7 +1094,7 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        draw_bitmap_preview_data(ui, &ctx, "test", preview, true, "Bitmap", Some(definition));
+                        draw_bitmap_preview_data(ui, &ctx, preview, true, "Bitmap", Some(definition));
                     });
                 },
             );
@@ -1151,17 +1146,14 @@ mod tests {
         }
     }
 
-    fn two_quarters() -> BitmapDefinition {
-        BitmapDefinition {
-            sequences: vec![
-                sequence(vec![sprite(0, [0.0, 0.5, 0.0, 0.5], [0.25, 0.25])]),
-                sequence(vec![
-                    sprite(0, [0.5, 1.0, 0.5, 1.0], [0.25, 0.25]),
-                    sprite(1, [0.0, 0.5, 0.0, 0.5], [0.25, 0.25]),
-                ]),
-            ],
-            ..Default::default()
-        }
+    fn two_quarters() -> BitmapHeader {
+        header(vec![
+            sequence(vec![sprite(0, [0.0, 0.5, 0.0, 0.5], [0.25, 0.25])]),
+            sequence(vec![
+                sprite(0, [0.5, 1.0, 0.5, 1.0], [0.25, 0.25]),
+                sprite(1, [0.0, 0.5, 0.0, 0.5], [0.25, 0.25]),
+            ]),
+        ])
     }
 
     #[test]
@@ -1260,9 +1252,9 @@ mod tests {
     }
 
     /// With `BLAM_TEST_HCEEK`: a real sheet opens with its sequences, read
-    /// once per revision; picking a sprite on its second page decodes that
-    /// page and the footer measures it; and an edit that removes the selected
-    /// sequence drops the selection.
+    /// once per revision; picking a sprite on its second page reads that page
+    /// and the footer measures it; and an edit that removes the selected
+    /// sequence drops the selection and leaves the picture as it is.
     #[test]
     fn kit_sheet_selects_across_pages_and_forgets_an_edited_away_sequence() {
         let tags = crate::core::test_kits::hceek_tags();
@@ -1279,22 +1271,23 @@ mod tests {
             u32::from_be_bytes(*b"bitm"),
         )
         .unwrap();
+        const NAME: &str = "ui\\hud\\bitmaps\\combined\\hud_msg_icons";
         let entry = crate::core::source::TagEntry {
-            key: "file:hud_msg_icons".to_owned(),
-            display_path: "ui\\hud\\bitmaps\\combined\\hud_msg_icons".to_owned(),
+            key: "tag:hud_msg_icons".to_owned(),
+            display_path: NAME.to_owned(),
             group_tag: u32::from_be_bytes(*b"bitm"),
             group_name: None,
-            location: crate::core::source::TagEntryLocation::LooseFile(path),
+            location: crate::core::source::TagEntryLocation::Monolithic {
+                name: NAME.to_owned(),
+                group_tag: u32::from_be_bytes(*b"bitm"),
+            },
         };
+        let documents = |tag: &TagFile| test_kits::documents(GameId::HaloCe, vec![(b"bitm", NAME, tag.clone())]);
         let mut preview = BitmapPreviewState::default();
-        let first = tag_sequences(&mut preview, &tag, (1, 0)).expect("a sprite sheet");
-        assert_eq!(first.sequences.len(), 25);
-        let again = tag_sequences(&mut preview, &tag, (1, 0)).unwrap();
-        assert!(Arc::ptr_eq(&first, &again), "read again at the same revision");
 
         let ctx = egui::Context::default();
         let mut texts = Vec::new();
-        let frame = |preview: &mut BitmapPreviewState, tag: &TagFile, texts: &mut Vec<String>| {
+        let frame = |preview: &mut BitmapPreviewState, kit: &TagKit, revision: u64, texts: &mut Vec<String>| {
             let output = crate::app::run_ui_test(
                 &ctx,
                 egui::RawInput {
@@ -1303,7 +1296,7 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        super::super::bitmap::draw_bitmap_preview(ui, &ctx, tag, &entry, preview, (1, 0));
+                        super::super::bitmap::draw_bitmap_preview(ui, &ctx, Some(kit), &entry, preview, (1, revision));
                     });
                 },
             );
@@ -1316,25 +1309,23 @@ mod tests {
                 })
                 .collect();
         };
-        let settle = |preview: &mut BitmapPreviewState, tag: &TagFile, texts: &mut Vec<String>| {
-            let started = std::time::Instant::now();
-            frame(preview, tag, texts);
-            while preview.decoded_for != Some((preview.image_index, preview.mip_index)) {
-                assert!(started.elapsed().as_secs() < 30, "the decode never landed");
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                frame(preview, tag, texts);
+        let settle = |preview: &mut BitmapPreviewState, kit: &TagKit, revision: u64, texts: &mut Vec<String>| {
+            frame(preview, kit, revision, texts);
+            while preview.wait_for_page() {
+                frame(preview, kit, revision, texts);
             }
-            frame(preview, tag, texts);
         };
-        settle(&mut preview, &tag, &mut texts);
+        let kit = documents(&tag);
+        settle(&mut preview, &kit, 0, &mut texts);
         assert_eq!(preview.image_index, 0);
+        let first = tag_sequences(&mut preview).expect("a sprite sheet");
+        assert_eq!(first.sequences.len(), 25);
 
         // Sequence 7's sprite is on the second page: 378 × 166 at the
         // origin of a 512 × 512 image, hanging from (189, 109).
-        let definition = preview.sequences.as_ref().unwrap().1.clone();
         apply_selection(
             &mut preview,
-            &definition,
+            &first,
             Some(SpriteSelection {
                 block: SequenceBlock::Processed,
                 sequence: 7,
@@ -1343,11 +1334,14 @@ mod tests {
             4,
         );
         assert_eq!(preview.image_index, 1);
-        // The first page stays on screen while the second decodes.
-        frame(&mut preview, &tag, &mut texts);
-        assert!(preview.decoded.is_some(), "the panel blanked while the next page decoded");
+        // The first page stays on screen while the second is read.
+        frame(&mut preview, &kit, 0, &mut texts);
+        assert!(preview.decoded.is_some(), "the panel blanked while the next page was read");
         assert!(!texts.iter().any(|text| text == "Decoding…"), "{texts:?}");
-        settle(&mut preview, &tag, &mut texts);
+        settle(&mut preview, &kit, 0, &mut texts);
+        assert_eq!(preview.decoded_for, Some((1, 0)));
+        let again = tag_sequences(&mut preview).unwrap();
+        assert!(Arc::ptr_eq(&first, &again), "made again from the same version of the tag");
         assert!(
             texts.iter().any(|text| text.contains(
                 "Sequence 7  ·  sprite 0  ·  378 × 166 at (0, 0)  ·  registration (189, 109)  ·  image 1"
@@ -1356,26 +1350,30 @@ mod tests {
         );
 
         // Remove the last sequence and select it first: the next revision
-        // drops the selection with it.
+        // drops the selection with it, and shows the picture it had.
         preview.sprite_selection = Some(SpriteSelection {
             block: SequenceBlock::Processed,
             sequence: 24,
             frame: Some(0),
         });
+        let shown = |preview: &BitmapPreviewState| match &preview.decoded {
+            Some(Ok(level)) => level.image.number(),
+            _ => panic!("no picture on show"),
+        };
+        let before = shown(&preview);
         let mut root = tag.root_mut();
         let mut field = root.field_mut("sequences").unwrap();
         field.as_block_mut().unwrap().delete_element(24).unwrap();
-        let edited = tag_sequences(&mut preview, &tag, (1, 1)).unwrap();
+        settle(&mut preview, &documents(&tag), 1, &mut texts);
+        let edited = tag_sequences(&mut preview).unwrap();
         assert_eq!(edited.sequences.len(), 24);
         assert_eq!(preview.sprite_selection, None);
+        assert_eq!(shown(&preview), before, "an edit beside the pixels decoded them again");
     }
 
     #[test]
     fn the_footer_measures_a_sprite_in_pixels() {
-        let definition = BitmapDefinition {
-            sequences: vec![sequence(vec![sprite(1, [0.0, 0.25, 0.5, 1.0], [0.125, 0.25])])],
-            ..Default::default()
-        };
+        let definition = header(vec![sequence(vec![sprite(1, [0.0, 0.25, 0.5, 1.0], [0.125, 0.25])])]);
         let selection = SpriteSelection {
             block: SequenceBlock::Processed,
             sequence: 0,

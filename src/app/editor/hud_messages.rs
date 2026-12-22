@@ -1,8 +1,15 @@
 //! HUD message index safety belongs to the editor, not the tag serializer.
+//! What uses a list is worked out on a worker, from the tags that may refer to
+//! it, and held in `EditorCaches::menus` until one of those changes.
 use super::*;
-use crate::core::source::LoadedSourceData;
+use crate::app::kits::Kit;
+use blam_sim::tag_files::Tags;
 use blam_tags::string_list::{self as strings, StringEntry, StringListEdit};
 use std::collections::BTreeSet;
+
+const HUD_GLOBALS: u32 = u32::from_be_bytes(*b"hudg");
+const SCENARIO: u32 = u32::from_be_bytes(*b"scnr");
+const GLOBALS: u32 = u32::from_be_bytes(*b"matg");
 
 /// Whether `path` (without field ordinals) names one of a HUD message
 /// list's blocks, the ones a locked list refuses to reorder or resize.
@@ -54,172 +61,92 @@ fn reference(tag: &TagFile, field: &str, group: u32) -> Option<String> {
     }
 }
 
-/// Consult references, never the HUD message file's name. Open documents take
-/// precedence over cached on-disk tags, including unsaved HUD-globals changes.
-pub(in crate::app) fn usage(
-    source: &LoadedSourceData,
-    key: &str,
-    open: &HashMap<String, TagDocument>,
-) -> HudMessageUsage {
-    let Some(entry) = source.entry_for_key(key) else {
-        return HudMessageUsage::Unknown;
-    };
-    if entry.group_tag != strings::HUD_GROUP {
-        return HudMessageUsage::Unknown;
+/// The kit's open tags that may refer to a HUD message list.
+fn referrers(kit: &Kit) -> impl Iterator<Item = (&String, &TagDocument)> {
+    kit.parsed_tags.iter().filter(|(_, doc)| matches!(doc.tag().group().tag, HUD_GLOBALS | SCENARIO))
+}
+
+/// The numbers of those documents: which are open decides where a usage is
+/// looked for, their contents are among what it read.
+pub(in crate::app::editor) fn open_referrers(kit: &Kit) -> Vec<u64> {
+    let mut open: Vec<u64> = referrers(kit).map(|(_, doc)| doc.id).collect();
+    open.sort_unstable();
+    open
+}
+
+/// Where to look for what refers to a HUD message list, taken from the kit's
+/// lists when it is asked for. The list's own name says nothing.
+pub(in crate::app::editor) struct UsageOrder {
+    /// The list's tag path, as [`normalized`] writes it.
+    target: String,
+    /// The open HUD globals and scenarios, by group and path: looked into
+    /// before the kit's scan has listed them, and wherever they are.
+    open: Vec<(u32, String)>,
+    /// The scenarios that reference the list by the kit's reference index.
+    referring: Vec<String>,
+    entries: Arc<Vec<TagEntry>>,
+}
+
+impl UsageOrder {
+    pub(in crate::app::editor) fn new(kit: &Kit, source: &LoadedSourceData, entry: &TagEntry) -> Self {
+        let path = |entry: &TagEntry| tag_path::without_extension(&entry.display_path).to_owned();
+        let target = normalized(&path(entry));
+        let mut open: Vec<(u32, String)> = referrers(kit)
+            .filter_map(|(key, _)| kit.entry_for_key(key))
+            .map(|entry| (entry.group_tag, path(entry)))
+            .collect();
+        open.sort_unstable();
+        let referring = source.reverse_dependencies.as_ref().map_or_else(Vec::new, |index| {
+            index
+                .dependents_for(strings::HUD_GROUP, &target)
+                .iter()
+                .filter_map(|key| source.entry_for_key(key))
+                .filter(|referrer| referrer.group_tag == SCENARIO)
+                .map(path)
+                .collect()
+        });
+        Self { target, open, referring, entries: source.shared_full_entry_set() }
     }
-    let target = normalized(
-        entry
-            .display_path
-            .strip_suffix(".hud_message_text")
-            .unwrap_or(&entry.display_path),
-    );
-    let hudg = u32::from_be_bytes(*b"hudg");
-    let scnr = u32::from_be_bytes(*b"scnr");
-    let refers = |tag: &TagFile| {
-        reference(tag, "hud messages", strings::HUD_GROUP).is_some_and(|p| normalized(&p) == target)
-    };
-    let mut mission = false;
-    // Include loaded documents even before the background catalog scan finishes.
-    for doc in open.values() {
-        if doc.tag().group().tag == hudg && refers(doc.tag()) {
+
+    /// What uses the list. `tags` sees open documents with their unsaved
+    /// edits, and notes what was asked. Worker threads only.
+    pub(in crate::app::editor) fn work_out(&self, tags: &Tags) -> HudMessageUsage {
+        let refers = |group: u32, path: &str| {
+            tags.raw((group, path)).is_ok_and(|read| {
+                reference(&read, "hud messages", strings::HUD_GROUP).is_some_and(|path| normalized(&path) == self.target)
+            })
+        };
+        let open = |group: u32| self.open.iter().filter(move |(of, _)| *of == group).map(|(_, path)| path.as_str());
+        let listed = |group: u32| {
+            self.entries
+                .iter()
+                .filter(move |entry| entry.group_tag == group)
+                .map(|entry| tag_path::without_extension(&entry.display_path))
+        };
+        // The active globals lead to theirs before any folder is listed.
+        let active = || {
+            let globals = tags.raw((GLOBALS, "globals\\globals")).ok()?;
+            reference(&globals, "interface bitmaps[0]/hud globals", HUD_GLOBALS)
+        };
+        if open(HUD_GLOBALS).any(|path| refers(HUD_GLOBALS, path))
+            || active().is_some_and(|path| refers(HUD_GLOBALS, path.trim_end_matches('\0')))
+            || listed(HUD_GLOBALS).any(|path| refers(HUD_GLOBALS, path))
+        {
             return HudMessageUsage::Global;
         }
-        if doc.tag().group().tag == scnr && refers(doc.tag()) {
-            mission = true;
-        }
-    }
-    let read = |group, path: &str| fields::string_editors::hud_reference_tag(source, group, path);
-    // The active globals path also works before any HUD-globals folder is expanded.
-    let matg = u32::from_be_bytes(*b"matg");
-    let open_globals = source.full_entry_set().iter()
-        .find(|e| e.group_tag == matg && normalized(&e.display_path) == "globals\\globals.globals")
-        .and_then(|e| open.get(&e.key));
-    let disk_globals = if open_globals.is_none() {
-        read(matg, "globals\\globals")
-    } else {
-        None
-    };
-    if let Some(globals) = open_globals.map(|doc| doc.tag()).or(disk_globals.as_deref())
-        && let Some(path) = reference(globals, "interface bitmaps[0]/hud globals", hudg) {
-            let hud_globals_path = format!("{}.hud_globals", normalized(&path));
-            let open_hud = source.full_entry_set().iter()
-                .find(|e| e.group_tag == hudg && normalized(&e.display_path) == hud_globals_path)
-                .and_then(|e| open.get(&e.key));
-            let matches = match open_hud {
-                Some(doc) => refers(doc.tag()),
-                None => read(hudg, &path).is_some_and(|tag| refers(&tag)),
-            };
-            if matches {
-                return HudMessageUsage::Global;
-            }
-        }
-    for entry in source.full_entry_set().iter()
-        .filter(|entry| entry.group_tag == hudg)
-    {
-        if let Some(doc) = open.get(&entry.key) {
-            if refers(doc.tag()) {
-                return HudMessageUsage::Global;
-            }
+        // A scenario beside the list is looked into rather than inferred from
+        // its folder or file name. No other scenario is: they are large.
+        let folder = |path: &str| path.rsplit_once('\\').map(|(folder, _)| folder.to_owned());
+        let own_folder = folder(&self.target);
+        if open(SCENARIO).any(|path| refers(SCENARIO, path))
+            || self.referring.iter().any(|path| tags.exists((SCENARIO, path.as_str())))
+            || listed(SCENARIO).filter(|path| folder(&normalized(path)) == own_folder).any(|path| refers(SCENARIO, path))
+        {
+            HudMessageUsage::Mission
         } else {
-            let path = entry
-                .display_path
-                .strip_suffix(".hud_globals")
-                .unwrap_or(&entry.display_path);
-            if read(hudg, path).is_some_and(|tag| refers(&tag)) {
-                return HudMessageUsage::Global;
-            }
+            HudMessageUsage::Unknown
         }
     }
-    if let Some(index) = &source.reverse_dependencies {
-        mission |= index
-            .dependents_for(strings::HUD_GROUP, &target)
-            .iter()
-            .any(|key| {
-                source
-                    .entry_for_key(key)
-                    .is_some_and(|e| e.group_tag == scnr)
-            });
-    }
-    // A scenario alongside a mission HUD tag is checked, rather than inferred
-    // from its folder or filename. No full scan of large scenario bodies.
-    let folder = target.rsplit_once('\\').map(|(folder, _)| folder);
-    for entry in source.full_entry_set().iter()
-        .filter(|e| {
-            e.group_tag == scnr
-                && normalized(&e.display_path)
-                    .rsplit_once('\\')
-                    .map(|(f, _)| f.to_owned())
-                    .as_deref()
-                    == folder
-        })
-    {
-        let path = entry
-            .display_path
-            .strip_suffix(".scenario")
-            .unwrap_or(&entry.display_path);
-        let matches = match open.get(&entry.key) {
-            Some(doc) => refers(doc.tag()),
-            None => read(scnr, path).is_some_and(|tag| refers(&tag)),
-        };
-        mission |= matches;
-    }
-    if mission {
-        HudMessageUsage::Mission
-    } else {
-        HudMessageUsage::Unknown
-    }
-}
-
-/// What [`usage`] reads, folded into one number: the kit's entry
-/// generation, each open document's id and revision, and what the reference
-/// index records against the HUD tag. The tags it reads from disk are not in
-/// it: a change there is seen by the entry refresh, which moves the
-/// generation.
-fn usage_stamp(
-    generation: u64,
-    source: &LoadedSourceData,
-    key: &str,
-    open: &HashMap<String, TagDocument>,
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let hash = |value: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        value(&mut hasher);
-        hasher.finish()
-    };
-    // Summed, so the map's iteration order does not matter.
-    let documents = open.iter().fold(0u64, |sum, (key, doc)| {
-        sum.wrapping_add(hash(&|hasher| (key, doc.id, doc.dirty.revision()).hash(hasher)))
-    });
-    let dependents = source.entry_for_key(key).and_then(|entry| {
-        let target = normalized(entry.display_path.strip_suffix(".hud_message_text").unwrap_or(&entry.display_path));
-        source.reverse_dependencies.as_ref().map(|index| index.dependents_for(strings::HUD_GROUP, &target).to_vec())
-    });
-    hash(&|hasher| (generation, key, documents, &dependents).hash(hasher))
-}
-
-/// [`usage`] for a pane, which draws every frame: worked out again only when
-/// something it reads has changed. It reads tags from disk, so working it
-/// out each frame stats and parses them on the UI thread. An edit is checked
-/// against a fresh [`usage`], not this.
-pub(in crate::app) fn cached_usage(
-    ctx: &egui::Context,
-    kit: KitId,
-    generation: u64,
-    source: &LoadedSourceData,
-    key: &str,
-    open: &HashMap<String, TagDocument>,
-) -> HudMessageUsage {
-    let stamp = usage_stamp(generation, source, key, open);
-    let id = egui::Id::unique(("hud_message_usage", kit, key));
-    if let Some((stored, usage)) = ctx.data(|data| data.get_temp::<(u64, HudMessageUsage)>(id))
-        && stored == stamp
-    {
-        return usage;
-    }
-    let fresh = usage(source, key, open);
-    ctx.data_mut(|data| data.insert_temp(id, (stamp, fresh)));
-    fresh
 }
 
 /// Whether `after` keeps every message in the slot it had in `before`. The
@@ -238,14 +165,28 @@ pub(in crate::app) fn same_slots(before: &[StringEntry], after: &[StringEntry]) 
 }
 
 impl Baboon {
+    /// As last worked out on a worker; `Unknown` until then, which locks
+    /// nothing.
     pub(in crate::app) fn hud_message_usage(&self, index: usize, key: &str) -> HudMessageUsage {
-        let kit = &self.model.kits[index];
-        kit.source
-            .as_ref()
-            .map_or(HudMessageUsage::Unknown, |source| {
-                usage(source, key, &kit.parsed_tags)
-            })
+        self.views[self.model.kits[index].id].caches.menus.hud_usage(key)
     }
+
+    fn check_hud_slot_change(&self, index: usize, key: &str) -> Result<(), String> {
+        if self.model.prefs.expert_mode {
+            return Ok(());
+        }
+        let menus = &self.views[self.model.kits[index].id].caches.menus;
+        if menus.hud_usage_is_stale(key) {
+            menus.shown_hud_usage(&self.egui_ctx, key);
+            self.make_wanted_menus(index);
+            return Err("HUD message usage is being refreshed. Try the slot change again when it is ready.".to_owned());
+        }
+        if menus.hud_usage(key).locked(false) {
+            return Err(EXPERT_REQUIRED.to_owned());
+        }
+        Ok(())
+    }
+
     pub(in crate::app) fn check_hud_rows(
         &self,
         index: usize,
@@ -253,14 +194,10 @@ impl Baboon {
         before: &[StringEntry],
         after: &[StringEntry],
     ) -> Result<(), String> {
-        if self
-            .hud_message_usage(index, key)
-            .locked(self.model.prefs.expert_mode)
-            && !same_slots(before, after)
-        {
-            Err(EXPERT_REQUIRED.to_owned())
-        } else {
+        if same_slots(before, after) {
             Ok(())
+        } else {
+            self.check_hud_slot_change(index, key)
         }
     }
     pub(in crate::app) fn check_hud_ops(
@@ -269,10 +206,8 @@ impl Baboon {
         key: &str,
         ops: &DeferredOps,
     ) -> Result<(), String> {
-        if !self
-            .hud_message_usage(index, key)
-            .locked(self.model.prefs.expert_mode)
-        {
+        let menus = &self.views[self.model.kits[index].id].caches.menus;
+        if self.model.prefs.expert_mode || (!menus.hud_usage(key).locked(false) && !menus.hud_usage_is_stale(key)) {
             return Ok(());
         }
         // The generic block editor names a block by its resolvable path,
@@ -281,7 +216,7 @@ impl Baboon {
         if ops.block_ops.iter().any(|op| {
             is_hud_message_block_path(&blam_tags::tag_files::tag_group_editing::block_references::path_without_field_ordinals(&op.path))
         }) {
-            return Err(EXPERT_REQUIRED.to_owned());
+            return self.check_hud_slot_change(index, key);
         }
         let Some(mut list) = self.model.kits[index]
             .parsed_tags
@@ -311,11 +246,7 @@ impl Baboon {
                 _ => {}
             }
         }
-        if same_slots(&before, &list.entries) {
-            Ok(())
-        } else {
-            Err(EXPERT_REQUIRED.to_owned())
-        }
+        self.check_hud_rows(index, key, &before, &list.entries)
     }
 }
 
@@ -363,7 +294,7 @@ pub(in crate::app::editor) mod tests {
     /// A Halo CE kit with two HUD message lists of the same three messages:
     /// a global one (hud globals refer to it, so its slots are locked outside
     /// Expert Mode) and a mission one (a scenario refers to it). Returns the
-    /// kit, the app with both open, and their keys.
+    /// kit, the app with both open and drawn, and their keys.
     pub(in crate::app::editor) fn fixture() -> (LooseKit, Baboon, String, String) {
         let kit = LooseKit::new("hud-index-safety", "haloce_mcc");
         for path in [GLOBAL, MISSION] {
@@ -403,7 +334,18 @@ pub(in crate::app::editor) mod tests {
         kit.install(&mut app);
         let global = kit.open(&mut app, GLOBAL);
         let mission = kit.open(&mut app, MISSION);
+        draw(&mut app, &[&global, &mission]);
         (kit, app, global, mission)
+    }
+    /// What panes that show the lists at `keys` ask for, worked out at once.
+    /// Returns how many usages that took.
+    fn draw(app: &mut Baboon, keys: &[&str]) -> usize {
+        let ctx = egui::Context::default();
+        let menus = &app.views[app.model.kits[0].id].caches.menus;
+        for key in keys {
+            menus.shown_hud_usage(&ctx, key);
+        }
+        app.make_wanted_menus_now(0)
     }
     fn rows(app: &Baboon, key: &str) -> Vec<StringEntry> {
         strings::read_string_list(app.model.kits[0].parsed_tags[key].tag())
@@ -422,21 +364,39 @@ pub(in crate::app::editor) mod tests {
         }
     }
 
-    /// A pane's usage is worked out once and kept while nothing it reads
-    /// has changed: a scenario removed from disk is not seen (the pane does
-    /// not stat it every frame) until the kit's entries refresh.
+    /// A usage is worked out once and kept while no tag it was read from
+    /// changes: not for a message typed into the list itself.
     #[test]
-    fn a_panes_hud_usage_is_kept_until_the_kit_changes() {
-        let (kit, app, _global, mission) = fixture();
-        let ctx = egui::Context::default();
-        let state = &app.model.kits[0];
-        let source = state.source.as_ref().unwrap();
-        let cached = |generation| cached_usage(&ctx, state.id, generation, source, &mission, &state.parsed_tags);
-        assert_eq!(cached(state.generation), HudMessageUsage::Mission);
-        std::fs::remove_file(kit.path("levels/a10/a10.scenario")).unwrap();
-        assert_eq!(usage(source, &mission, &state.parsed_tags), HudMessageUsage::Unknown, "a fresh look sees it gone");
-        assert_eq!(cached(state.generation), HudMessageUsage::Mission, "the pane's is kept");
-        assert_eq!(cached(state.generation.wrapping_add(1)), HudMessageUsage::Unknown, "until the entries refresh");
+    fn a_usage_is_worked_out_again_only_when_a_referring_tag_changes() {
+        let (kit, mut app, global, mission) = fixture();
+        assert_eq!(draw(&mut app, &[&global, &mission]), 0);
+        for text in ["E", "Ed", "Edited"] {
+            let ops = DeferredOps {
+                string_list_ops: vec![StringListOp {
+                    game: Some(GameId::HaloCe),
+                    edit: StringListEdit::SetText { index: 1, language: 0, text: text.into() },
+                }],
+                ..Default::default()
+            };
+            assert!(app.apply_doc_ops(0, &mission, "Text", ops, UndoStep::Own).is_some());
+            app.publish_changes(&egui::Context::default());
+            assert_eq!(draw(&mut app, &[&global, &mission]), 0, "{text}");
+        }
+        let scenario = kit.open(&mut app, "levels/a10/a10.scenario");
+        app.publish_changes(&egui::Context::default());
+        draw(&mut app, &[&global, &mission]);
+        refer(&mut app, &scenario, "nowhere\\at_all");
+        assert_eq!(app.hud_message_usage(0, &mission), HudMessageUsage::Mission, "the old one stays up");
+        assert_eq!(draw(&mut app, &[&global, &mission]), 1);
+        assert_eq!(app.hud_message_usage(0, &mission), HudMessageUsage::Unknown);
+    }
+
+    /// Point the open tag at `key` at the list `path`, unsaved, and publish it.
+    fn refer(app: &mut Baboon, key: &str, path: &str) {
+        let doc = app.model.kits[0].parsed_tags.get_mut(key).unwrap();
+        let committed = doc.test_edit(|tag| set_reference(tag, "hud messages", strings::HUD_GROUP, path));
+        app.commit_documents(0, vec![(key.to_owned(), committed)]);
+        app.publish_changes(&egui::Context::default());
     }
 
     /// The Tag Fields block editor sends the block's resolvable path, with
@@ -461,18 +421,32 @@ pub(in crate::app::editor) mod tests {
         assert_eq!(app.hud_message_usage(0, &global), HudMessageUsage::Global);
         assert_eq!(app.hud_message_usage(0, &mission), HudMessageUsage::Mission);
         let hudg = kit.open(&mut app, "ui/custom.hud_globals");
-        set_reference(
-            app.model.kits[0].parsed_tags.get_mut(&hudg).unwrap().tag_mut(),
-            "hud messages",
-            strings::HUD_GROUP,
-            "levels\\a10\\prompts",
-        );
+        refer(&mut app, &hudg, "levels\\a10\\prompts");
+        draw(&mut app, &[&global, &mission]);
         assert_eq!(
             app.hud_message_usage(0, &mission),
             HudMessageUsage::Global,
             "unsaved HUD globals override disk and take precedence over mission use"
         );
         assert_eq!(app.hud_message_usage(0, &global), HudMessageUsage::Unknown);
+    }
+
+    #[test]
+    fn moving_rows_waits_for_the_changed_hud_referrer() {
+        let (kit, mut app, global, mission) = fixture();
+        let hudg = kit.open(&mut app, "ui/custom.hud_globals");
+        draw(&mut app, &[&global, &mission]);
+        refer(&mut app, &hudg, r"levels\a10\prompts");
+
+        let before = rows(&app, &mission);
+        let mut reordered = before.clone();
+        reordered.swap(0, 1);
+        let result = app.check_hud_rows(0, &mission, &before, &reordered);
+        assert!(result.unwrap_err().contains("being refreshed"));
+        crate::app::loose_fixture::pump_until(&mut app, "HUD usage refreshed", |app| {
+            app.hud_message_usage(0, &mission) == HudMessageUsage::Global
+        });
+        assert_eq!(app.check_hud_rows(0, &mission, &before, &reordered), Err(EXPERT_REQUIRED.to_owned()));
     }
     #[test]
     fn hud_index_safety_blocks_reorder_without_history_and_allows_text_and_expert() {
