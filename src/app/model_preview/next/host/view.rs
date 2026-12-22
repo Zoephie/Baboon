@@ -14,7 +14,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use blam_render::interface::chud::chud_draw::HudScene;
 use blam_render::interface::chud::chud_rasterizer::{HudFrame, Pixels};
@@ -55,6 +55,8 @@ const BROKEN_HUD_RESTS: Duration = Duration::from_secs(2);
 /// the renderer holds for the tab.
 #[derive(Default)]
 pub(in crate::app) struct ViewHost {
+    /// Only worlds reading clock exports need a repaint at a second boundary.
+    wall_second: Option<u64>,
     claim: Claim,
     panes: Vec<PaneView>,
     /// The world the panes show, from the last [`Self::restart`] or the first
@@ -426,7 +428,7 @@ impl ViewHost {
     }
 
     fn draw(&mut self, ui: &egui::Ui, host: &Host, index: usize, pane: &Pane, content: WorldView<'_>) -> PanePicture {
-        let WorldView { world, moments, mut input, pace, changed, sound } = content;
+        let WorldView { world, moments, mut input, pace, mut changed, sound } = content;
         let ctx = ui.ctx();
         let app_frame = host.app_frame();
         let told = self.panes[index].told();
@@ -435,6 +437,27 @@ impl ViewHost {
         let tried = |view: &PaneView| view.device == host.generation() && view.input.as_ref().is_some_and(|last| last.view.size == input.view.size);
         if of_this_world && told.fatal && tried(&self.panes[index]) {
             return self.paint_kept(ui, host, index, pane);
+        }
+        if world.objects.uses_wall_clock() {
+            let now = SystemTime::now();
+            if let Ok(elapsed) = now.duration_since(UNIX_EPOCH) {
+                ctx.request_repaint_after(Duration::from_secs(1) - Duration::from_nanos(u64::from(elapsed.subsec_nanos())));
+                if self.wall_second != Some(elapsed.as_secs())
+                    && let Some(time) = crate::core::local_time::calendar(now)
+                {
+                    self.wall_second = Some(elapsed.as_secs());
+                    Arc::make_mut(&mut world.objects).set_wall_clock(blam_sim::objects::object_functions::WallClock {
+                        month: (time.tm_mon + 1) as u8,
+                        day: time.tm_mday as u8,
+                        hour: time.tm_hour as u8,
+                        minute: time.tm_min as u8,
+                        second: time.tm_sec as u8,
+                    });
+                    changed = true;
+                }
+            }
+        } else {
+            self.wall_second = None;
         }
         if changed {
             self.moves = None;
@@ -664,6 +687,7 @@ impl ViewHost {
 
     /// Another world in all panes of the tab, or the same one loaded again.
     pub(in crate::app) fn restart(&mut self, world: &RenderWorld) {
+        self.wall_second = None;
         self.present = Some(Present { world: world.id, shown: false });
         self.stepped = None;
         self.observed_revision = world.revision();
