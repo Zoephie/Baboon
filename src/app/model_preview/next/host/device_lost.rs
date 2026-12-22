@@ -6,13 +6,13 @@
 //! takes once reported (every call on the device fails, staging buffers
 //! can't be made, buffers made after it are invalid). The recovery is
 //! eframe's (the egui fork's `recover_lost_device`) done by hand: a new
-//! render state on a new instance, the managed textures queued whole again
+//! render state on a new instance, the retained textures queued whole again
 //! (`Context::reupload_all_textures`), then the app's hook,
 //! [`sync_render_state`], at the next pass.
 //!
 //! The screen holds a Halo 3 biped as an object preview, a level
 //! (riverworld), both with their clocks stopped, a second tab on the biped,
-//! and egui's text. Its picture after the recovery must be the one before,
+//! a bitmap canvas, and egui's text. Its picture after the recovery must be the one before,
 //! and both must be the picture of a third device never lost.
 //!
 //! Between the loss and the recovery one pass draws on the lost device, with
@@ -49,6 +49,8 @@ use super::clock::PreviewClock;
 use super::present::problem_text;
 use super::state::{begin_app_frame, generation, host, sync_render_state};
 use super::view::{ViewContent, ViewHost, WorldView};
+use crate::app::editor::bitmap_paint::{ChannelMask, paint_page_image};
+use crate::app::editor::bitmap_state::{BitmapPreviewViewSettings, PageImage, PageImageHandle};
 use crate::app::model_preview::load::job::JobCx;
 use crate::app::ui_kit::pace::Pace;
 
@@ -61,6 +63,8 @@ const SETTLE: Duration = Duration::from_secs(300);
 const TIME: f64 = 2.0;
 const SCENARIO: &str = r"levels\multi\riverworld\riverworld";
 const OBJECT: &str = r"objects\characters\masterchief\masterchief";
+const BITMAP_PIXEL: [u8; 4] = [0, 255, 0, 255];
+const BITMAP_CENTER: [usize; 2] = [280, 475];
 /// How far two devices' pictures may be apart in a channel: each measures
 /// its own way to the exposure the level settles at.
 const NEAR: u8 = 2;
@@ -149,6 +153,7 @@ struct Screen {
     level: Page,
     /// Another tab on the biped, closed after the recovery.
     second: Option<ViewHost>,
+    bitmap: PageImageHandle,
     /// How far the cameras stand from their places, in world units.
     moved: f32,
 }
@@ -167,6 +172,16 @@ impl Screen {
             let page = &mut self.object;
             draw_view(ui, views, &mut page.loaded, &mut page.clock, (page.camera, moved), &page.studio, app_frame, at(0.0, 410.0, 200.0, 110.0));
         }
+        let [x, y] = BITMAP_CENTER.map(|axis| axis as f32);
+        let rect = egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(80.0, 60.0));
+        paint_page_image(
+            ui,
+            rect,
+            &self.bitmap,
+            BitmapPreviewViewSettings::default(),
+            ChannelMask { red: true, green: true, blue: true, alpha: true },
+            rect,
+        );
     }
 
     fn views(&self) -> impl Iterator<Item = &ViewHost> {
@@ -401,11 +416,15 @@ fn a_lost_device_resumes_in_place_with_the_same_pictures() {
     // Before: everything drawn and settled on the first device.
     let mut harness = Harness::new(first);
     let (object, level) = (load_object(&harness, &kit), open_level(&harness, &kit));
-    let mut content = Screen { object, level, second: Some(ViewHost::default()), moved: 0.0 };
+    let bitmap = PageImageHandle::new(PageImage::Rgba { size: [1, 1], bytes: Arc::from(BITMAP_PIXEL) });
+    let mut content = Screen { object, level, second: Some(ViewHost::default()), bitmap, moved: 0.0 };
     harness.pass(&mut content);
     let nothing_yet = harness.screen();
     harness.settle(&mut content);
     let before = harness.screen();
+    let [x, y] = BITMAP_CENTER;
+    let bitmap_offset = (y * SCREEN[0] as usize + x) * 4;
+    assert_eq!(&before[bitmap_offset..bitmap_offset + 4], &BITMAP_PIXEL, "the bitmap canvas painted");
     // Control: with no loss the screen holds still, pass after pass, and it
     // is not the empty one.
     for _ in 0..20 {
@@ -445,9 +464,10 @@ fn a_lost_device_resumes_in_place_with_the_same_pictures() {
     harness.screen = screen_texture(&second.device);
     harness.render_state = second;
     harness.generation = 1;
-    assert!(harness.ctx.reupload_all_textures() > 0, "the managed textures are queued again");
+    assert!(harness.ctx.reupload_all_textures() > 0, "the retained textures are queued again");
     harness.settle(&mut content);
     let after = harness.screen();
+    assert_eq!(&after[bitmap_offset..bitmap_offset + 4], &BITMAP_PIXEL, "the bitmap callback uploaded on the replacement device");
     assert_eq!(content.names(), panes, "the tabs kept their views");
     assert_eq!([content.object.loaded.world.id, content.level.loaded.world.id], worlds, "nothing was loaded again");
     let new_host = host(&harness.ctx).expect("the host");

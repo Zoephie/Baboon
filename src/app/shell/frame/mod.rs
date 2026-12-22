@@ -15,7 +15,11 @@ impl eframe::App for Baboon {
         // eframe replaced a lost GPU device (after sleep, a driver reset)
         // before this pass: the previews' renderer goes on the new device
         // before any view adds a paint callback.
-        crate::app::model_preview::next::host::sync_render_state(ctx, frame.wgpu_render_state(), frame.wgpu_generation());
+        let generation = frame.wgpu_generation();
+        let installed = crate::app::model_preview::next::host::sync_render_state(ctx, frame.wgpu_render_state(), generation);
+        if installed && generation != 0 {
+            self.thumbnails.forget_gpu_textures();
+        }
         self.run_logic(ctx);
     }
 

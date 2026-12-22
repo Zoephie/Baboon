@@ -172,6 +172,13 @@ impl Thumbnails {
         drop(forgotten);
     }
 
+    /// Drop pictures from the old device. Views ask for them again as they draw;
+    /// requests and decodes that have not uploaded a texture yet can still land.
+    pub(in crate::app) fn forget_gpu_textures(&self) {
+        let pictures = self.0.state().take_entries(|_, entry| entry.texture.is_some());
+        drop(pictures);
+    }
+
     pub(in crate::app) fn bytes(&self) -> usize {
         self.0.state().bytes
     }
@@ -337,17 +344,25 @@ impl Shared {
 
     /// Put away what decode `number` of `id`, asked for at `edge`, came to.
     fn land(&self, id: Id, number: u64, edge: u32, decoded: Decoded, reads: TagReadList) {
+        // Allocate and publish under the same lock as device-loss invalidation.
+        // A texture queued on the old device cannot appear after the reset.
+        let mut state = self.state();
         let made = match decoded {
             Decoded::Picture(image) => {
                 let size = image.size;
-                let texture =
-                    self.ctx.load_texture(format!("thumbnail:{}", id.0.name), image, egui::TextureOptions::LINEAR);
+                let texture = self.ctx.load_texture_with_retention(
+                    format!("thumbnail:{}", id.0.name),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                    egui::TextureRetention::Recreate,
+                );
                 Made::Picture(texture, size)
             }
             Decoded::Overtaken => Made::Overtaken,
             Decoded::Failed => Made::Failed,
         };
-        let freed = self.state().land(id, number, edge, made, reads);
+        let freed = state.land(id, number, edge, made, reads);
+        drop(state);
         drop(freed);
         pace::answer(&self.ctx);
     }
@@ -825,6 +840,47 @@ mod tests {
         state.pass = 3;
         assert_eq!(state.sweep().len(), 1);
         assert_eq!(state.bytes, 0);
+    }
+
+    #[test]
+    fn device_replacement_recreates_pictures_without_retrying_failures() {
+        let (thumbnails, kit) = held();
+        let ctx = &thumbnails.0.ctx;
+        let manager = ctx.tex_manager();
+        manager.write().set_retain_images(true);
+        let icon = ctx.load_texture(
+            "icon",
+            egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let (shown, failed, running) = (key(&kit, "shown"), key(&kit, "failed"), key(&kit, "running"));
+        thumbnails.land(&shown, ThumbnailKind::Bitmap, 8, Some([8, 8]));
+        thumbnails.land(&failed, ThumbnailKind::Bitmap, 8, None);
+        let previous = thumbnails.get(&kit, &shown, ThumbnailKind::Bitmap, 8).texture().unwrap().id();
+        thumbnails.get(&kit, &running, ThumbnailKind::Model, 8);
+        let job = thumbnails.0.state().take(Rows::OnScreen).expect("the model decode started");
+
+        assert!(manager.read().retained_image(previous).is_none());
+        ctx.reupload_all_textures();
+        thumbnails.forget_gpu_textures();
+        assert_eq!(thumbnails.bytes(), 0);
+        assert!(matches!(thumbnails.get(&kit, &failed, ThumbnailKind::Bitmap, 8), ThumbnailState::Failed));
+        assert!(matches!(thumbnails.get(&kit, &shown, ThumbnailKind::Bitmap, 8), ThumbnailState::Loading));
+        assert!(matches!(thumbnails.get(&kit, &running, ThumbnailKind::Model, 8), ThumbnailState::Loading));
+        assert_eq!(thumbnails.0.state().waiting.len(), 1, "only the old picture gets requested again");
+        let picture = || Decoded::Picture(egui::ColorImage::filled([8, 8], egui::Color32::WHITE));
+        thumbnails.0.land(job.id, job.number, job.edge, picture(), TagReadList::default());
+        let job = thumbnails.0.state().take(Rows::OnScreen).expect("the picture is requested again");
+        thumbnails.0.land(job.id, job.number, job.edge, picture(), TagReadList::default());
+        let rebuilt = thumbnails.get(&kit, &shown, ThumbnailKind::Bitmap, 8).texture().unwrap().id();
+        let model = thumbnails.get(&kit, &running, ThumbnailKind::Model, 8).texture().unwrap().id();
+
+        let mut delta = manager.write().take_delta();
+        assert_ne!(rebuilt, previous);
+        assert!(delta.free.contains(&previous));
+        assert!(!delta.set.contains_key(&previous));
+        assert!([icon.id(), rebuilt, model].into_iter().all(|id| delta.set[&id][0].is_whole()));
+        delta.clear();
     }
 
     /// A tag that cannot be decoded is tried once, and again when its file
