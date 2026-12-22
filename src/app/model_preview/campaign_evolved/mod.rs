@@ -1,18 +1,19 @@
 //! Halo: Campaign Evolved's Unreal models in the preview. ("ce" in these
 //! names is Campaign Evolved, not the classic Halo CE in `ce/`.) Finding a
 //! `.model`'s meshes through its mesh synchronization assets and MetaHuman
-//! heads is blam-tags' (`iostore::world`); the load and the Chimp JMS export
-//! are blam-sim's (`models::models_campaign_evolved`). The preview keeps its
-//! load settings, the mount's index prewarm and the wrapper into its data.
+//! heads is blam-tags' (`iostore::world`); making a model of them, for a load
+//! or for the Chimp JMS export, is blam-sim's
+//! (`models::models_campaign_evolved`). Here are the page's setting for them,
+//! what gives them to a load ([`export::UnrealMeshes`]) and the mount's index
+//! prewarm.
 
 use crate::core::source::MountedContainer;
 
 mod export;
-pub(in crate::app) use export::*;
-pub(in crate::app::model_preview) mod rules;
+pub(in crate::app::model_preview) use export::UnrealMeshes;
+pub(in crate::app) use export::campaign_evolved_render_jms;
 mod settings;
-pub(in crate::app::model_preview) use settings::VIEW_SETTINGS;
-pub(in crate::app) use settings::{CampaignEvolvedLoad, CampaignEvolvedState};
+pub(in crate::app) use settings::CampaignEvolvedState;
 #[cfg(test)]
 mod tests;
 

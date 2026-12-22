@@ -1,9 +1,38 @@
-//! preview application state.
+//! What a preview tab holds between frames ([`PreviewTab`]), and the object page's part of it ([`ModelPreviewState`]): what the user
+//! chose, what is loaded, and what moves over from one load to the next.
 //! It owns state types only; drawing them and acting on them belong to the feature's other modules.
 
-use crate::app::model_preview::data::ModelPreviewData;
-use blam_sim::animations::animation_playback::PreviewAnimationPlayback;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, OnceLock};
+
+use blam_render::main::preview_load::{LoadedPreview, Refresh};
+use blam_render::render::render_studio::RenderMode;
+use blam_sim::animations::clip_poses::ClipPlay;
+use blam_sim::camera::orbiting_camera::OrbitingCamera;
+use blam_sim::models::models::{LoadedObject, LoadedRenderModel};
+use blam_sim::models::render_model_markers::ModelRegionSelection;
+use blam_sim::objects::object_functions::{FunctionInputs, ShieldPlay};
+use blam_sim::objects::object_placement::{LevelObjects, ObjectIndex};
+use blam_tags::TagReadList;
+use blam_tags::math::RealRectangle2d;
+use blam_tags::math::real_math::Aabb;
+use eframe::egui;
+
+use super::data::Offered;
+use super::hud::HudPreviewState;
+use super::load::changes::TagChanges;
+use super::load::job::{LoadJob, drop_off_thread};
+use super::load::jobs::{HelpersRead, RefreshJob};
+use super::load::settings::ObjectChoices;
+use super::next::camera::{Focus, ViewCamera};
+use super::next::host::clock::PreviewClock;
+use super::next::host::level_tab::LevelTab;
+use super::next::host::sidebar::SidebarState;
+use super::next::host::view::ViewHost;
+use super::panel::ObjectPageState;
+use super::panel::notes::Notes;
+use super::snapshot::SnapshotPhase;
+use crate::app::audio::publisher::SceneSound;
 
 /// The Model Setup sidebar's width, in points, before it is dragged.
 pub(in crate::app) const DEFAULT_MODEL_SETUP_WIDTH: f32 = 360.0;
@@ -11,48 +40,146 @@ pub(in crate::app) const DEFAULT_MODEL_SETUP_WIDTH: f32 = 360.0;
 pub(in crate::app) const MIN_MODEL_SETUP_WIDTH: f32 = 240.0;
 pub(in crate::app) const MAX_MODEL_SETUP_WIDTH: f32 = 1200.0;
 
-/// Cross-frame model selection and camera state.
-/// `loaded_key` prevents data and variant choices from being reused for a newly
-/// selected document whose preview has not yet been resolved.
-pub(in crate::app) struct ModelPreviewState {
-    /// A `chud_definition` page's HUD Preview tab.
-    pub(in crate::app) hud: crate::app::model_preview::hud::HudPreviewState,
-    /// The new renderer's claim on its view (`next::host::state::GpuOwner`):
-    /// dropped with this state (its tab closed), the view's state and what
-    /// only it took from the shared GPU caches are freed.
-    pub(in crate::app) gpu_owner: crate::app::model_preview::next::host::state::GpuOwner,
-    pub(in crate::app) loaded_key: Option<String>,
-    /// Identifies the base geometry/variant build currently running. A newer
-    /// request replaces it; late worker replies are ignored by id.
-    pub(in crate::app) preview_load_id: Option<u64>,
-    pub(in crate::app) data: Option<Result<ModelPreviewData, String>>,
-    /// The model as it was before a settings change (Game Shaders, a weapon)
-    /// began loading it again: the page keeps drawing from it, and only the
-    /// viewport waits on the load.
-    pub(in crate::app) reloading: Option<ReloadingPreview>,
-    /// The page as it was before that reload, still drawn beside the new
-    /// model's viewport while what follows the load (its materials, its
-    /// collision and physics, its weapons, its clip) arrives, so the
-    /// sidebar and player change once, not card by card.
-    pub(in crate::app) settling: Option<SettlingPreview>,
-    /// The loose tag files the shown model was built from, by every job
-    /// behind it: its tag, render model, shaders, bitmaps, overlays, weapons
-    /// and clips. A new load starts a new list.
-    pub(in crate::app) reads: crate::core::source::reads::ReadFiles,
-    /// One of `reads` changed on disk (saved in Baboon, or outside it):
-    /// load again, keeping the page up meanwhile as a settings change does.
-    pub(in crate::app) reads_changed: bool,
-    /// View > Show Unsaved Edits: draw other open tags' unsaved edits
-    /// rather than their files. The tag pane keeps it in step with
-    /// `GuiPrefs::model_preview_unsaved_edits`.
-    pub(in crate::app) show_unsaved_edits: bool,
-    /// Open tags' edits that differ from what the model was drawn with, and
-    /// since when (UI clock): it loads again once they stop changing.
-    pub(in crate::app) edits_seen: Option<(u64, f64)>,
-    /// The open documents and reads (in short) when they were last found
-    /// to match what was drawn: nothing to compare until either changes.
-    pub(in crate::app) edits_checked: Option<u64>,
+/// About what a level holds in main memory, for the thread that frees it.
+const LEVEL_BYTES: usize = 256 << 20;
+
+/// Everything of one preview tab, in `EditorCaches::model_previews`. Dropping it cancels its loads, frees its GPU state and drops its
+/// worlds on a worker. A rename moves the value to the new key.
+#[derive(Default)]
+pub(in crate::app) struct PreviewTab {
+    pub(in crate::app) views: ViewHost,
+    pub(in crate::app) clock: PreviewClock,
+    /// Fields, Model Preview or HUD Preview.
     pub(in crate::app) active_tab: ModelTagPanelTab,
+    /// The object page: picks, clip, pose, materials.
+    pub(in crate::app) object: ModelPreviewState,
+    /// `Some` once a scenario or a `scenario_structure_bsp`'s level page was drawn.
+    pub(in crate::app) level: Option<Box<LevelTab>>,
+    pub(in crate::app) hud: HudPreviewState,
+    pub(in crate::app) changes: TagChanges,
+    pub(in crate::app) notes: Notes,
+    pub(in crate::app) snapshot: SnapshotPhase,
+    /// What the page asks of the app this frame; the pane takes them.
+    pub(in crate::app) asks: PageAsks,
+}
+
+#[derive(Default)]
+pub(in crate::app) struct PageAsks {
+    pub(in crate::app) help: Option<PreviewHelp>,
+    pub(in crate::app) status: Option<crate::app::status::Status>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::app) enum PreviewHelp {
+    ModelPreview,
+    HudPreview,
+}
+
+impl PreviewTab {
+    /// The tag now comes from elsewhere (its source was replaced, a mod mounted): load all again. Not for edits: those arrive as
+    /// [`TagChange`](blam_tags::TagChange)s.
+    pub(in crate::app) fn source_changed(&mut self) {
+        self.changes.all();
+        self.object.job = None;
+        self.object.complete = None;
+        self.object.refresh = None;
+        self.object.helpers = None;
+        self.object.animation.decoding = None;
+        self.object.needs_load();
+        if let Some(level) = &mut self.level {
+            level.job = None;
+        }
+    }
+
+    /// What the page's present content was read from. `None`: nothing loaded.
+    pub(in crate::app) fn reads(&self) -> Option<&TagReadList> {
+        if self.active_tab == ModelTagPanelTab::HudPreview {
+            let reads = self.hud.reads();
+            if !reads.is_empty() {
+                return Some(reads);
+            }
+        }
+        self.shown().map(|shown| &shown.reads)
+    }
+
+    /// The world on show, level or object.
+    pub(in crate::app) fn shown(&self) -> Option<&LoadedPreview> {
+        match &self.level {
+            Some(level) => level.shown.as_ref(),
+            None => self.object.shown(),
+        }
+    }
+
+    /// Row indices from the preview can only address the document while the
+    /// page is caught up with its changes.
+    pub(in crate::app) fn rows_ready(&self) -> bool {
+        match &self.level {
+            Some(level) => level.rows_ready(),
+            None => self.object.shown().is_some()
+                && !self.object.load_again
+                && self.object.job.is_none()
+                && self.object.asked_with.is_none()
+                && self.object.refresh.is_none()
+                && !self.changes.is_waiting(),
+        }
+    }
+}
+
+impl Drop for PreviewTab {
+    fn drop(&mut self) {
+        self.object.job = None;
+        self.object.complete = None;
+        self.object.refresh = None;
+        self.object.helpers = None;
+        self.object.animation.decoding = None;
+        if let Some(data) = self.object.data.take() {
+            drop_off_thread(data, 0);
+        }
+        if let Some(level) = &mut self.level {
+            level.job = None;
+            if let Some(shown) = level.shown.take() {
+                drop_off_thread(shown, LEVEL_BYTES);
+            }
+            if let Some(previous) = level.switch.take().and_then(|switch| switch.previous) {
+                drop_off_thread(previous, LEVEL_BYTES);
+            }
+        }
+    }
+}
+
+/// What is chosen on an object's page and loaded for it.
+pub(in crate::app) struct ModelPreviewState {
+    /// The object on show, drawn until the next one lands, or why there is none.
+    pub(in crate::app) data: Option<Result<LoadedPreview, String>>,
+    /// The load on its way: the first one, or one with other choices.
+    pub(in crate::app) job: Option<LoadJob<LoadedPreview>>,
+    /// The parts of the object on show that its load left out.
+    pub(in crate::app) complete: Option<LoadJob<Refresh>>,
+    pub(in crate::app::model_preview) completion_failed: bool,
+    /// Tag changes being taken into the object on show.
+    pub(in crate::app::model_preview) refresh: Option<RefreshJob>,
+    /// Its collision, physics and error meshes, once one of them is shown.
+    pub(in crate::app) helpers: Option<LoadJob<Arc<LoadedRenderModel>>>,
+    /// What `helpers` read, once it is done.
+    pub(in crate::app::model_preview) helpers_read: Arc<OnceLock<HelpersRead>>,
+    pub(in crate::app::model_preview) helper_changes: Vec<blam_tags::TagChange>,
+    pub(in crate::app::model_preview) helpers_failed: bool,
+    /// The choices the object on show was loaded with.
+    pub(in crate::app::model_preview) loaded_with: Option<ObjectChoices>,
+    /// The choices of `job`; without a job those that would not load, not tried again as they are.
+    pub(in crate::app::model_preview) asked_with: Option<ObjectChoices>,
+    /// Load again whatever the choices are: a tag changed in a way the object on show cannot take in, or comes from elsewhere now.
+    pub(in crate::app::model_preview) load_again: bool,
+    /// The frame of the app in which the tab's page was last drawn.
+    pub(in crate::app::model_preview) drawn: Option<u64>,
+    /// The open documents that were held for the tab then, by their keys.
+    pub(in crate::app::model_preview) held: BTreeSet<String>,
+    /// What the next object that lands, or the parts still missing of this one, are to show.
+    pub(in crate::app) next_picks: AfterLoad,
+    pub(in crate::app) camera: ViewCamera,
+    pub(in crate::app::model_preview) page: ObjectPageState,
+    /// What the panel has set of the objects' functions, shields, weapons and equipment.
+    pub(in crate::app) inputs: ObjectInputsOfLoad,
     pub(in crate::app) new_variant_name: String,
     pub(in crate::app) selected_variant: Option<usize>,
     pub(in crate::app) region_selections: HashMap<String, ModelRegionSelection>,
@@ -74,61 +201,31 @@ pub(in crate::app) struct ModelPreviewState {
     /// Case-insensitive substring filter on marker names (empty = show all).
     /// Only applied while `show_markers` is on.
     pub(in crate::app) marker_filter: String,
+    /// What the pointer finds in the viewport, and what of it is kept lit.
+    pub(in crate::app) inspect: super::viewport::inspect::InspectState,
     /// Campaign Evolved's settings.
     pub(in crate::app) campaign_evolved: super::campaign_evolved::CampaignEvolvedState,
     /// Bipeds: the weapon held, by path. They start with none.
     pub(in crate::app) weapon: Option<String>,
     /// Halo 2 and later bipeds: what the left hand holds.
     pub(in crate::app) secondary_weapon: Option<String>,
-    /// The settings the cached `data` was built with: any changed, the
-    /// preview reads again.
-    pub(in crate::app) loaded: LoadSettings,
     /// Halo CE's and Halo 2's level of detail picked, lowest first; `None`
     /// for the highest. A view setting: never written to the tag.
     pub(in crate::app) detail_level: Option<usize>,
-    /// The weapon picker opened before the unit's weapons were listed: the
-    /// pane lists them on a worker (`maybe_request_unit_weapons`).
+    /// The weapon picker is open.
     pub(in crate::app) list_weapons: bool,
-    /// Whether that listing is running.
-    pub(in crate::app) weapons_pending: bool,
-    /// What outlives the reload a weapon change or the Game Shaders toggle
-    /// makes: the old geometry's id, for its function inputs, and the region
-    /// selections. A variant pick's reload (a unit holding a weapon) carries
-    /// the id alone ([`Self::carry_inputs_through_variant_reload`]).
-    pub(in crate::app) reload_carry: Option<(u64, HashMap<String, ModelRegionSelection>)>,
-    /// The clip selected before a reload, picked again by name once listed.
-    pub(in crate::app) clip_after_load: Option<String>,
-    /// The variant selected before a reload, or one just created, chosen
-    /// again by name once loaded.
-    pub(in crate::app) variant_after_load: Option<String>,
-    /// The permutations picked by hand before a reload (those that differ
-    /// from what the selected variant gives), picked again by name once
-    /// loaded ([`super::selection::restore_region_picks`]).
-    pub(in crate::app) regions_after_load: Option<HashMap<String, ModelRegionSelection>>,
-    /// `.model` tags only: draw the collision overlay. A draw-time filter,
-    /// not a rebuild — the overlay geometry is built once on a worker when
-    /// the preview loads, so toggling is instant in both directions.
+    /// Draw the collision model.
     pub(in crate::app) show_collision: bool,
-    /// `.model` tags only: draw the physics overlay. Same contract.
+    /// Draw the physics model.
     pub(in crate::app) show_physics: bool,
-    /// A worker is building collision/physics overlays for the geometry with
-    /// this id. Kept as the id, not a flag, so a reply for geometry a reload
-    /// replaced cannot clear the request the reload's own load made.
-    pub(in crate::app) overlays_pending: Option<u64>,
-    /// The overlays are merged into `data` (or were found absent), so no
-    /// further request is needed for this load.
-    pub(in crate::app) overlays_loaded: bool,
-    /// Scenario tags only: which entries of the `structure bsps` block are
-    /// loaded into the composite preview. Empty until the user picks some —
-    /// loading every BSP of a campaign scenario unasked would stall the pane.
-    pub(in crate::app) scenario_bsp_selection: std::collections::BTreeSet<usize>,
-    /// Decorator sets only: the patch their placements fill. Changing it lays
-    /// the patch out again in place, with no load.
-    pub(in crate::app) decorator_layout: super::decorators::Layout,
+    /// Decorator sets only: the patch their placements fill, and how it moves and fades.
+    pub(in crate::app) decorator_layout: blam_sim::decorators::decorator_placement_reach::Layout,
     pub(in crate::app) render_mode: ModelRenderMode,
     pub(in crate::app) show_backfaces: bool,
     /// Draw materials through the game's own passes.
     pub(in crate::app) game_shaders: bool,
+    /// The shading the preferences keep was taken ([`Self::open_with_shading`]).
+    pub(in crate::app::model_preview) shading_opened: bool,
     /// Take the game's no-lightmap path, with its two default lights, instead
     /// of its path for an object in a level.
     pub(in crate::app) default_lights: bool,
@@ -143,50 +240,21 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) visr: bool,
     /// What the panel has set and played of an opened Halo CE object.
     pub(in crate::app) ce: super::ce::panel::CePanelState,
-    /// What the panel has set of a Halo 2 or later object's functions.
-    pub(in crate::app) function_inputs: blam_sim::objects::object_functions::FunctionInputs,
     pub(in crate::app) jeep: Option<super::panel::vehicle::JeepSimulation>,
-    /// The last play of each object's shield effects (by `geometry_id`),
-    /// which runs its shield (`functions::shield`).
-    pub(in crate::app) shield_plays: std::collections::HashMap<u64, blam_sim::objects::object_functions::ShieldPlay>,
-    /// A texture-resolve job is running for the loaded model.
-    pub(in crate::app) textures_pending: bool,
-    /// `.model` overlays only: draw the render model itself. Off leaves just
-    /// the collision/physics layers on screen — a frame-level filter, so
-    /// toggling never rebuilds geometry.
+    /// Draw the render model itself. Off leaves just the collision and
+    /// physics models on screen.
     pub(in crate::app) show_render: bool,
     /// Draw the model's stand-in (Halo 3's and ODST's LOD render model).
     pub(in crate::app) show_lod_model: bool,
     /// Draw the model's imposter (Reach, Halo 2 Anniversary).
     pub(in crate::app) show_imposter: bool,
-    /// Perspective projection (the default) instead of orthographic. A fixed
-    /// 60° lens whose eye dollies toward the orbit point as the zoom grows,
-    /// placed so the focus plane matches the orthographic framing exactly —
-    /// toggling never jumps, and the zoom slider keeps one meaning in both.
-    /// The tag pane keeps it in step with `GuiPrefs::model_preview_perspective`.
-    pub(in crate::app) perspective: bool,
-    /// Animation playback (selection, clock, decoded pose) for `.model`
-    /// previews.
+    /// The play head: the clip picked, its time, and whether it runs.
     pub(in crate::app) animation: PreviewAnimationPlayback,
-    /// Scene sound's world clock and what the clip did since its last step
-    /// (`panel::animation::publish_object_sound`).
-    pub(in crate::app) scene_sound: crate::app::audio::scene::ObjectSoundState,
+    pub(in crate::app) sound: SceneSound,
+    /// Which cards are open, and their order.
+    pub(in crate::app) sidebar: SidebarState,
     /// Draw the world-unit ground grid at z = 0 under the geometry.
     pub(in crate::app) show_grid: bool,
-    /// What the viewport is cleared to. The tag pane keeps it in step with
-    /// `GuiPrefs::model_preview_background`.
-    pub(in crate::app) background: ModelPreviewBackground,
-    /// The footer's About button was pressed; the tag pane opens the Model
-    /// Preview help page and clears it.
-    pub(in crate::app) help_requested: bool,
-    pub(in crate::app) scale: f32,
-    pub(in crate::app) yaw: f32,
-    pub(in crate::app) pitch: f32,
-    /// World-space offset of the orbit point from the geometry's bounds
-    /// center. Panning moves this, so the camera always orbits and zooms
-    /// around what the user framed — screen-space panning made orbiting a
-    /// BSP's far corner swing it offscreen.
-    pub(in crate::app) focus: [f32; 3],
     /// The Material Editor, while the sidebar's Materials card is open: what
     /// it shows and what the pointer is over, which the viewport lights.
     pub(in crate::app) material_editor: Option<super::material_editor::MaterialEditorState>,
@@ -199,94 +267,225 @@ pub(in crate::app) struct ModelPreviewState {
     /// How tall the Material Editor drew last pass: the room the Materials
     /// card leaves it.
     pub(in crate::app) material_content_height: Option<f32>,
-    /// The snapshot's scale over the viewport's size, as the preferences
-    /// keep it.
-    pub(in crate::app) snapshot_scale: f32,
-    /// What the viewport drew last pass, for a snapshot of the frame on
-    /// screen.
-    pub(in crate::app) snapshot_source: Option<super::snapshot::SnapshotSource>,
-    pub(in crate::app) snapshot: super::snapshot::SnapshotPhase,
-    /// What a snapshot has to say, for the status bar.
-    pub(in crate::app) snapshot_message: Option<crate::app::status::Status>,
-    /// The shading the preferences keep has been taken, once, as the
-    /// preview was made.
-    pub(in crate::app) shading_from_prefs: bool,
-    /// A shading was picked from the menu this pass, for the preferences to
-    /// keep. A game's own fallback (Solid where it draws no textures) isn't.
-    pub(in crate::app) shading_picked: bool,
     /// What keeps the materials as the Material Editor's shaders have them.
     pub(in crate::app) material_live: super::material_editor::MaterialLive,
-    pub(in crate::app) material_note_memo: super::panel::MaterialNoteMemo,
     pub(in crate::app) permutation_memo: super::panel::PermutationMemo,
-    /// Mesh identity and availability of its collision and physics layers.
-    pub(in crate::app) overlay_layer_memo: Option<(u64, bool, bool)>,
 }
 
-/// The last loaded model and how its player stood, drawn while the same
-/// model loads again with new settings.
-pub(in crate::app) struct ReloadingPreview {
-    pub(in crate::app) data: ModelPreviewData,
-    pub(in crate::app) animation: blam_sim::animations::animation_playback::PreviewAnimationPlayback,
+/// What a load that is on its way is to show when it lands, by name: names are all that outlives the tags it reads.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::app) struct AfterLoad {
+    /// The variant to select, `""` for none (the base selection).
+    pub(in crate::app) variant: Option<String>,
+    /// Permutations to pick over what the variant gives.
+    pub(in crate::app) regions: Option<HashMap<String, ModelRegionSelection>>,
+    /// The clip to select.
+    pub(in crate::app) clip: Option<String>,
 }
 
-/// A reload's page before it, held until the new model's page is complete.
-pub(in crate::app) struct SettlingPreview {
-    pub(in crate::app) page: ReloadingPreview,
-    /// When the panel first drew it, by the UI clock.
-    pub(in crate::app) since: Option<f64>,
+/// What the user set of the objects of one load. The next load of the same tag takes it over ([`Self::moved`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::app) struct ObjectInputsOfLoad {
+    /// Values set for functions by name; what is not here is as the object is made with.
+    pub(in crate::app) functions: BTreeMap<ObjectIndex, FunctionInputs>,
+    /// The last play of each object's shield effects, which runs its shield.
+    pub(in crate::app) shields: BTreeMap<ObjectIndex, ShieldPlay>,
+    /// Weapons kept firing, by object and trigger: the rate of fire.
+    pub(in crate::app) firing: BTreeMap<(ObjectIndex, usize), f32>,
+    /// Equipment kept in use.
+    pub(in crate::app) equipment: BTreeSet<ObjectIndex>,
 }
 
-/// The longest the old page stands in for the new one, in seconds: what
-/// follows a load can fail, and the page must not stay still for good.
-const MAX_SETTLE_SECONDS: f64 = 3.0;
+/// How long a play of a shield goes on past its stun and recharge before nothing of it shows any more, in seconds.
+const SHIELD_SETTLES: f32 = 1.0;
+
+impl ObjectInputsOfLoad {
+    /// The inputs for `to`, a load of the same tag as `from`, for whose objects these were set: the opened object keeps its own, and
+    /// what hangs on it only if the same tag hangs at the same place again. A shield play that has run out at `time` is let go.
+    pub(in crate::app::model_preview) fn moved(self, from: &LevelObjects, to: &LevelObjects, time: f64) -> Self {
+        let kept = same_objects(from, to);
+        let moved = |object: ObjectIndex| kept.get(&object).copied();
+        let runs = |object: ObjectIndex, play: &ShieldPlay| {
+            to.definition_of(object)
+                .and_then(|definition| definition.shield.as_ref())
+                .is_some_and(|rules| time as f32 - play.at <= rules.stun + rules.recharge + SHIELD_SETTLES)
+        };
+        Self {
+            functions: self.functions.into_iter().filter_map(|(object, inputs)| Some((moved(object)?, inputs))).collect(),
+            shields: self
+                .shields
+                .into_iter()
+                .filter_map(|(object, play)| Some((moved(object)?, play)))
+                .filter(|(object, play)| runs(*object, play))
+                .collect(),
+            firing: self.firing.into_iter().filter_map(|((object, trigger), rate)| Some(((moved(object)?, trigger), rate))).collect(),
+            equipment: self.equipment.into_iter().filter_map(moved).collect(),
+        }
+    }
+}
+
+/// Each object of `from` that `to` has too, and which one it is there.
+fn same_objects(from: &LevelObjects, to: &LevelObjects) -> BTreeMap<ObjectIndex, ObjectIndex> {
+    let mut kept = BTreeMap::new();
+    // A parent comes before what hangs on it.
+    for (index, object) in from.iter() {
+        let Some(parent) = object.parent else {
+            if to.get(index).is_some_and(|other| other.parent.is_none()) {
+                kept.insert(index, index);
+            }
+            continue;
+        };
+        let Some(&parent) = kept.get(&parent) else { continue };
+        let tag = from.definition_of(index).map(|definition| &definition.tag);
+        let same = to.iter().find(|(other, object_there)| {
+            object_there.parent == Some(parent)
+                && object_there.origin == object.origin
+                && to.definition_of(*other).map(|definition| &definition.tag) == tag
+        });
+        if let Some((other, _)) = same {
+            kept.insert(index, other);
+        }
+    }
+    kept
+}
+
+/// The play head over one clip of the opened object. What is posed with it is worked out in the object states.
+pub(in crate::app) struct PreviewAnimationPlayback {
+    /// The clip picked, by its place in [`LoadedObject::entries`].
+    pub(in crate::app) selected: Option<usize>,
+    pub(in crate::app) playing: bool,
+    /// Stopped rather than paused: the model stands in its rest pose.
+    pub(in crate::app) stopped: bool,
+    pub(in crate::app) looped: bool,
+    /// Blend between frames, as the game does. Off, the pose holds each frame whole, which is how an overlay is read frame by frame.
+    pub(in crate::app) interpolate: bool,
+    pub(in crate::app) speed: f32,
+    /// Seconds into the clip.
+    pub(in crate::app) time: f64,
+    /// The picked clip, decoded, with what the weapons held lay over it.
+    pub(in crate::app) clip: Option<ClipPlay>,
+    /// `clip` is from before a load. It plays on until it has been decoded again.
+    pub(in crate::app::model_preview) outdated: bool,
+    /// The decode on its way, and the clip it is of.
+    pub(in crate::app) decoding: Option<(usize, LoadJob<ClipPlay>)>,
+    /// Why the picked clip cannot play. It is not decoded again until another is picked or the object is loaded again.
+    pub(in crate::app) error: Option<String>,
+    /// The next decode is of the clip that played before a load: go on as it was, at its time, not from the top.
+    pub(in crate::app) resume_on_decode: bool,
+}
+
+impl Default for PreviewAnimationPlayback {
+    fn default() -> Self {
+        Self {
+            selected: None,
+            playing: false,
+            stopped: false,
+            looped: true,
+            interpolate: true,
+            speed: 1.0,
+            time: 0.0,
+            clip: None,
+            outdated: false,
+            decoding: None,
+            error: None,
+            resume_on_decode: false,
+        }
+    }
+}
+
+impl PreviewAnimationPlayback {
+    /// The picked clip, if it wants a decode: none is on its way, none has landed for it and none failed.
+    pub(in crate::app::model_preview) fn awaiting_decode(&self) -> Option<usize> {
+        let wanted = self.clip.is_none() || self.outdated;
+        (wanted && self.decoding.is_none() && self.error.is_none()).then_some(self.selected).flatten()
+    }
+
+    /// Pick a clip (`None`: none), which plays from the top once it is decoded.
+    pub(in crate::app) fn pick(&mut self, clip: Option<usize>) {
+        self.selected = clip;
+        self.clip = None;
+        self.outdated = false;
+        self.decoding = None;
+        self.error = None;
+        self.resume_on_decode = false;
+        self.playing &= clip.is_some();
+    }
+
+    /// Decode the picked clip again and go on where it is. The one that was decoded plays until then.
+    pub(in crate::app::model_preview) fn decode_again(&mut self) {
+        self.outdated = self.clip.is_some();
+        self.decoding = None;
+        self.error = None;
+        self.resume_on_decode = self.selected.is_some();
+    }
+
+    /// A decode ended: its clip plays, from the top or on from where it was.
+    pub(in crate::app::model_preview) fn decoded(&mut self, result: Result<ClipPlay, String>) {
+        self.outdated = false;
+        match result {
+            Ok(clip) => {
+                self.clip = Some(clip);
+                if !std::mem::take(&mut self.resume_on_decode) {
+                    self.time = 0.0;
+                    self.playing = true;
+                    self.stopped = false;
+                }
+            }
+            Err(error) => {
+                self.clip = None;
+                self.error = Some(error);
+                self.playing = false;
+                self.resume_on_decode = false;
+            }
+        }
+    }
+}
 
 impl Default for ModelPreviewState {
     fn default() -> Self {
         Self {
-            hud: Default::default(),
-            gpu_owner: Default::default(),
-            loaded_key: None,
-            preview_load_id: None,
-            reloading: None,
-            reads: Default::default(),
-            reads_changed: false,
-            show_unsaved_edits: false,
-            edits_seen: None,
-            edits_checked: None,
-            settling: None,
             data: None,
-            active_tab: ModelTagPanelTab::Fields,
+            job: None,
+            complete: None,
+            completion_failed: false,
+            refresh: None,
+            helpers: None,
+            helpers_read: Arc::default(),
+            helper_changes: Vec::new(),
+            helpers_failed: false,
+            loaded_with: None,
+            asked_with: None,
+            load_again: false,
+            drawn: None,
+            held: BTreeSet::new(),
+            next_picks: AfterLoad::default(),
+            camera: opening_camera(),
+            page: ObjectPageState::default(),
+            inputs: ObjectInputsOfLoad::default(),
             new_variant_name: String::new(),
             selected_variant: None,
             region_selections: HashMap::new(),
             show_markers: false,
             show_errors: false,
             show_non_critical_errors: false,
-            show_armature: false,
             pose: Default::default(),
+            show_armature: false,
             show_bounding_sphere: false,
             bounding_sphere: None,
             marker_filter: String::new(),
+            inspect: Default::default(),
             campaign_evolved: Default::default(),
             weapon: None,
             secondary_weapon: None,
-            loaded: LoadSettings::default(),
             detail_level: None,
             list_weapons: false,
-            weapons_pending: false,
-            reload_carry: None,
-            clip_after_load: None,
-            variant_after_load: None,
-            regions_after_load: None,
             show_collision: false,
             show_physics: false,
-            overlays_pending: None,
-            overlays_loaded: false,
-            scenario_bsp_selection: std::collections::BTreeSet::new(),
             decorator_layout: Default::default(),
             render_mode: ModelRenderMode::Textured,
             show_backfaces: false,
             game_shaders: false,
+            shading_opened: false,
             default_lights: false,
             light_follows_camera: true,
             active_camo: false,
@@ -295,37 +494,20 @@ impl Default for ModelPreviewState {
             prt: true,
             visr: false,
             ce: Default::default(),
-            function_inputs: Default::default(),
             jeep: None,
-            shield_plays: Default::default(),
-            textures_pending: false,
             show_render: true,
             show_lod_model: false,
             show_imposter: false,
-            perspective: true,
             animation: PreviewAnimationPlayback::default(),
-            scene_sound: Default::default(),
+            sound: SceneSound::default(),
+            sidebar: SidebarState::default(),
             show_grid: true,
-            background: ModelPreviewBackground::Theme,
-            help_requested: false,
-            scale: 1.0,
-            yaw: DEFAULT_YAW,
-            pitch: DEFAULT_PITCH,
-            focus: [0.0; 3],
             material_editor: None,
             material_editor_closed: None,
             material_slot: None,
             material_content_height: None,
-            snapshot_scale: 1.0,
-            snapshot_source: None,
-            snapshot: Default::default(),
-            snapshot_message: None,
-            shading_from_prefs: false,
-            shading_picked: false,
             material_live: Default::default(),
-            material_note_memo: Default::default(),
             permutation_memo: Default::default(),
-            overlay_layer_memo: None,
         }
     }
 }
@@ -335,290 +517,231 @@ pub(in crate::app::model_preview) const DEFAULT_YAW: f32 = -0.45;
 /// The camera's pitch a fresh preview, or a reset view, starts at.
 pub(in crate::app::model_preview) const DEFAULT_PITCH: f32 = 0.25;
 
+/// The camera before anything is loaded to look at. Whether it draws in perspective is a preference, asked at each picture.
+fn opening_camera() -> ViewCamera {
+    ViewCamera::Orbit(OrbitingCamera {
+        viewport: RealRectangle2d::default(),
+        center: [0.0; 3],
+        radius: 1.0,
+        depth_radius: 1.0,
+        yaw: DEFAULT_YAW,
+        pitch: DEFAULT_PITCH,
+        scale: 1.0,
+        perspective: true,
+    })
+}
+
 impl ModelPreviewState {
+    /// The object on show.
+    pub(in crate::app) fn shown(&self) -> Option<&LoadedPreview> {
+        self.data.as_ref()?.as_ref().ok()
+    }
+
+    pub(in crate::app::model_preview) fn shown_mut(&mut self) -> Option<&mut LoadedPreview> {
+        self.data.as_mut()?.as_mut().ok()
+    }
+
+    /// The object on show cannot take in what changed: load all of it again, though the choices are the same.
+    pub(in crate::app::model_preview) fn needs_load(&mut self) {
+        self.load_again = true;
+        self.asked_with = None;
+    }
+
+    /// The simulation's side of the object on show; none of a mesh that is no tag.
+    pub(in crate::app) fn loaded_object(&self) -> Option<&Arc<LoadedObject>> {
+        self.shown()?.object.as_ref()
+    }
+
     /// The camera back where a fresh preview starts: its default angle,
-    /// focused on the origin, at scale 1.
-    pub(in crate::app::model_preview) fn reset_view(&mut self) {
-        self.yaw = DEFAULT_YAW;
-        self.pitch = DEFAULT_PITCH;
-        self.focus = [0.0; 3];
-        self.scale = 1.0;
-    }
-
-    /// Forget the loaded preview and any load in flight, so the next frame
-    /// rebuilds from the document as it is now. Dropping the pending load
-    /// matters after an edit: its worker is parsing the bytes from before it.
-    pub(in crate::app) fn invalidate_load(&mut self) {
-        self.remember_selection();
-        self.loaded_key = None;
-        self.data = None;
-        self.reloading = None;
-        self.settling = None;
-        self.preview_load_id = None;
-        // The last frame drawn belongs to the model being replaced: a
-        // snapshot must not copy it, and it holds that model's geometry.
-        self.snapshot_source = None;
-        self.material_note_memo = Default::default();
-        self.permutation_memo = Default::default();
-        self.overlay_layer_memo = None;
-    }
-
-    /// Keep what the panel set of the load of `from` for `data`, which reads
-    /// the same object again: Halo CE's inputs, the later games' by name (a
-    /// name only the old weapon had is carried too, and reads nothing) and
-    /// the vehicle simulation. Each load makes a new geometry id, and all of
-    /// it is keyed by that.
-    pub(in crate::app::model_preview) fn carry_function_inputs(&mut self, from: u64, data: &ModelPreviewData) {
-        self.ce.carry_function_inputs(from, data.geometry_id);
-        self.function_inputs.carry(from, data.geometry_id);
-        super::panel::vehicle::carry_jeep(self, from, data);
-    }
-
-    /// Drop the function inputs of every object but those `live` names (the
-    /// loaded geometry, and the settling page's while it still draws): an
-    /// earlier load's geometry id is never drawn again, so what was set for
-    /// it is read by nothing.
-    pub(in crate::app::model_preview) fn forget_function_inputs_except(&mut self, live: &[u64]) {
-        self.function_inputs.retain_objects(live);
-        if self.jeep.is_some_and(|jeep| !live.contains(&jeep.geometry)) {
-            self.jeep = None;
+    /// with the whole object in the picture.
+    pub(in crate::app) fn reset_view(&mut self) {
+        self.camera = opening_camera();
+        if let Some(bounds) = self.shown().map(|shown| shown.world.assets.bounds) {
+            self.follow_bounds(None, bounds);
         }
-        self.ce.function_inputs.retain(|(geometry_id, _), _| live.contains(geometry_id));
     }
 
-    /// Whether the new model's page, `data`, has what the old one showed:
-    /// its materials (which the Object Functions card reads), its
-    /// collision and physics, its weapons and its clip. At `now`, a page
-    /// held past [`MAX_SETTLE_SECONDS`] counts as settled.
-    pub(in crate::app) fn page_settled(
-        &self,
-        settling: &SettlingPreview,
-        data: &ModelPreviewData,
-        now: f64,
-    ) -> bool {
-        if settling.since.is_some_and(|since| now - since > MAX_SETTLE_SECONDS) {
-            return true;
+    /// Take the shading the preferences keep, once: what was last picked on any page is what a page opens with. Called before the
+    /// page is first drawn or loaded; what is picked on it later is its own.
+    pub(in crate::app) fn open_with_shading(&mut self, shading: ModelShading) {
+        if !std::mem::replace(&mut self.shading_opened, true) && self.data.is_none() {
+            self.set_shading(shading);
         }
-        let had_overlays = settling.page.data.model.batches.iter().any(|batch| {
-            matches!(batch.layer, blam_sim::models::models::RenderModelLayer::Collision | blam_sim::models::models::RenderModelLayer::Physics)
-        });
-        let materials = !self.render_mode.uses_textures()
-            || data.model.materials.is_empty()
-            || data.textures_for(self.game_shaders).is_some();
-        let overlays = !had_overlays || self.overlays_loaded;
-        let weapons = !self.list_weapons && !self.weapons_pending;
-        let clip = !self.animation.resume_on_decode;
-        materials && overlays && weapons && clip
     }
 
-    /// Note the clip, variant and hand-picked permutations selected, by
-    /// name, for the reload to choose again; what is noted already (a
-    /// weapon change's clip, a variant just created) stays. The page's
-    /// function inputs ride the reload too ([`Self::reload_carry`]): a
-    /// refresh of the same model keeps what the user set.
-    pub(in crate::app) fn remember_selection(&mut self) {
-        let Some(Ok(data)) = &self.data else {
+    /// Select a variant (`None`: the base selection), with the permutations it gives. While parts of the object are still missing it
+    /// waits in [`Self::next_picks`], so that nothing appears piece by piece.
+    pub(in crate::app) fn pick_variant(&mut self, variant: Option<usize>) {
+        let Some((object, complete)) = self.shown().and_then(|shown| Some((shown.object.clone()?, shown.complete))) else { return };
+        let offered = Offered::by(&object);
+        if complete {
+            self.selected_variant = variant;
+            self.region_selections = offered.selection(variant);
+            self.next_picks.variant = None;
+        } else {
+            self.next_picks.variant = Some(offered.variant_name(variant).to_owned());
+        }
+        // The variant says what every region shows.
+        self.next_picks.regions = None;
+    }
+
+    /// Show or hide a region, or pick its permutation; waits as [`Self::pick_variant`] does.
+    pub(in crate::app) fn pick_region(&mut self, region: &str, pick: ModelRegionSelection) {
+        if self.shown().is_none_or(|shown| shown.complete) {
+            self.region_selections.insert(region.to_owned(), pick);
+        } else {
+            self.next_picks.regions.get_or_insert_default().insert(region.to_owned(), pick);
+        }
+    }
+
+    /// The parts that were missing are there: show the variant and the permutations that waited for them. A variant this object does not
+    /// have waits on: it was just made, and comes with the next load.
+    pub(in crate::app::model_preview) fn show_waiting_picks(&mut self) {
+        let Some(object) = self.loaded_object().cloned() else { return };
+        let offered = Offered::by(&object);
+        if self.next_picks.variant.as_ref().is_some_and(|name| !name.is_empty() && offered.variant_named(name).is_none()) {
             return;
+        }
+        if let Some(name) = self.next_picks.variant.take() {
+            self.selected_variant = offered.variant_named(&name);
+            self.region_selections = offered.selection(self.selected_variant);
+        }
+        if let Some(picks) = self.next_picks.regions.take() {
+            offered.pick_again(&mut self.region_selections, picks);
+        }
+    }
+
+    /// Whether permutations were picked that the selected variant does not give.
+    pub(in crate::app::model_preview) fn has_region_picks(&self) -> bool {
+        self.loaded_object()
+            .is_some_and(|object| !Offered::by(object).picks_beyond(self.selected_variant, &self.region_selections).is_empty())
+    }
+
+    /// The selection for `object`, which has just been loaded, chosen before it takes the place of the one on show: what
+    /// [`Self::next_picks`] names, else what is selected now, by name; the default variant for the first load. A permutation picked by
+    /// hand stays picked where the model still has it.
+    pub(in crate::app::model_preview) fn choose_selection(&mut self, object: &LoadedObject) {
+        let asked = (self.next_picks.variant.take(), self.next_picks.regions.take());
+        let before = self.loaded_object().map(|before| Offered::by(before));
+        let selected = Offered::by(object).carried_over(before, self.selected_variant, &self.region_selections, asked);
+        (self.selected_variant, self.region_selections) = selected;
+    }
+
+    /// Point the camera at the bounds `now` of an object that takes the place of one with the bounds `before`. The first one comes into
+    /// the picture whole; later the view stays where it was turned, moved and zoomed to, and goes along with the object's middle.
+    pub(in crate::app::model_preview) fn follow_bounds(&mut self, before: Option<Aabb>, now: Aabb) {
+        let Some(now) = Focus::of_boxes([now]) else { return };
+        let before = before.and_then(|bounds| Focus::of_boxes([bounds]));
+        let view = match &self.camera {
+            ViewCamera::Orbit(camera) => before.map(|before| (camera.center, before.center, camera.scale)),
+            ViewCamera::Fly(_) => None,
         };
-        let animations = data.animations.as_deref().map_or(&[][..], Vec::as_slice);
-        let clip = self
-            .animation
-            .selected
-            .and_then(|index| Some(animations.get(index)?.name.clone()));
-        let variant = self
-            .selected_variant
-            .and_then(|index| Some(data.variants.get(index)?.name.clone()));
-        if self.clip_after_load.is_none() {
-            self.clip_after_load = clip;
-        }
-        if self.variant_after_load.is_none() {
-            self.variant_after_load = variant;
-        }
-        if self.regions_after_load.is_none() {
-            self.regions_after_load =
-                Some(super::selection::picks_beyond_variant(data, self.selected_variant, &self.region_selections));
-        }
-        if self.reload_carry.is_none() {
-            self.reload_carry = Some((data.geometry_id, HashMap::new()));
-        }
-    }
-
-    /// The selection on a load of `data` landing: the variant noted before
-    /// a reload, by name, else the canonical one (named `default`, else the
-    /// first); then the permutations picked by hand, by name, where the
-    /// model still has them. Opening a model fresh notes nothing, so it
-    /// starts at its default.
-    pub(in crate::app::model_preview) fn choose_selection_after_load(&mut self, data: &ModelPreviewData) {
-        let remembered = self
-            .variant_after_load
-            .take()
-            .and_then(|name| data.variants.iter().position(|variant| variant.name == name));
-        let variant = remembered.or_else(|| super::selection::default_variant_index(data));
-        super::selection::reset_model_preview_selection(self, data, variant);
-        if let Some(picks) = self.regions_after_load.take() {
-            super::selection::restore_region_picks(data, &mut self.region_selections, picks);
-        }
-    }
-
-    /// Before a load of the same model read with `weapon_variant`
-    /// ([`Self::weapon_variant`]): when that differs from the variant the
-    /// held weapons were last attached under (a variant picked while a unit
-    /// holds a weapon, which reloads it to attach them there again), the
-    /// page's function inputs ride the reload as a weapon change's do
-    /// ([`Self::reload_carry`], read when the load lands: Halo 2's
-    /// `function_inputs` are keyed by the geometry id each load makes new,
-    /// so without the carry the Object Functions card and the sound would
-    /// fall back to rest). No region selections are carried: the pick's own
-    /// stand. A carry already noted (a weapon change, the Game Shaders
-    /// toggle) is kept as it is.
-    pub(in crate::app) fn carry_inputs_through_variant_reload(&mut self, weapon_variant: Option<&str>) {
-        if self.reload_carry.is_some() || self.loaded.weapon_variant.as_deref() == weapon_variant {
-            return;
-        }
-        let Some(Ok(data)) = &self.data else {
-            return;
-        };
-        self.reload_carry = Some((data.geometry_id, HashMap::new()));
-    }
-
-    /// The variant a held weapon is attached under: the picked variant's
-    /// name (`""` for the base selection, which the attach takes as the
-    /// object's default), while a weapon is held; `None` while none is.
-    /// The hand marker is found among that variant's markers, as the sound
-    /// plan finds it for the same pick, so a variant picked after the load
-    /// asks for a load that attaches the weapons there again
-    /// (`ObjectLoad::attach_unit_weapons`). While no loaded page is in
-    /// `data` (a load in flight) the last load's answer stands, so the
-    /// request is not asked for twice.
-    pub(in crate::app) fn weapon_variant(&self) -> Option<String> {
-        if self.weapon.is_none() && self.secondary_weapon.is_none() {
-            return None;
-        }
-        match &self.data {
-            Some(Ok(data)) => Some(self.selected_variant.and_then(|index| Some(data.variants.get(index)?.name.clone())).unwrap_or_default()),
-            _ => self.loaded.weapon_variant.clone(),
-        }
-    }
-
-    /// Whether the cached preview no longer matches what the panel should
-    /// show — a different tag, or a load-affecting setting that changed.
-    /// One predicate for the panel's spinner gate and the loader's early
-    /// return, so the two can never disagree about what needs a rebuild.
-    pub(in crate::app) fn needs_preview_load(&self, entry_key: &str) -> bool {
-        self.data.is_none() || !self.load_settings_match(entry_key)
-    }
-
-    /// Whether the last load asked for was of `entry_key` with every
-    /// setting as it is now. The loader asks this before starting one, so
-    /// a setting that marks the page out of date always starts its load.
-    pub(in crate::app) fn load_settings_match(&self, entry_key: &str) -> bool {
-        self.loaded_key.as_deref() == Some(entry_key)
-            && !self.reads_changed
-            && self.campaign_evolved.loaded_as_set()
-            && self.loaded.is_requested_by(self)
-            && self.ce_marker_picks_match()
-    }
-
-    /// Whether a Halo CE object's markers were found under the permutations
-    /// the panel shows: `object_get_marker_by_name` finds only theirs.
-    fn ce_marker_picks_match(&self) -> bool {
-        match &self.data {
-            Some(Ok(data)) => data.ce.marker_picks.as_ref().is_none_or(|loaded| {
-                blam_sim::objects::object_markers_halo1::picks_match(loaded, &self.region_selections)
-            }),
-            _ => true,
+        self.camera.frame(now);
+        if let (Some((center, middle, scale)), ViewCamera::Orbit(camera)) = (view, &mut self.camera) {
+            camera.center = std::array::from_fn(|axis| center[axis] + now.center[axis] - middle[axis]);
+            // The zoom counts from the object's size, so one that kept its size keeps its picture. Zoomed out, more depth is in it.
+            camera.scale = scale;
+            camera.depth_radius /= scale.max(f32::EPSILON);
         }
     }
 }
 
-/// What a load is read with, of the settings the panel changes: the held
-/// weapons, Game Shaders (`TagReader::game_shaders`), the level of detail and
-/// a scenario's BSPs.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(in crate::app) struct LoadSettings {
-    pub(in crate::app) weapon: Option<String>,
-    pub(in crate::app) secondary_weapon: Option<String>,
-    pub(in crate::app) game_shaders: bool,
-    pub(in crate::app) detail_level: Option<usize>,
-    pub(in crate::app) scenario_selection: std::collections::BTreeSet<usize>,
-    /// The variant the held weapons were attached under
-    /// ([`ModelPreviewState::weapon_variant`]); `None` while none is held.
-    pub(in crate::app) weapon_variant: Option<String>,
-}
-
-impl LoadSettings {
-    /// Whether these are what `state` asks for now.
-    pub(in crate::app) fn is_requested_by(&self, state: &ModelPreviewState) -> bool {
-        self.weapon == state.weapon
-            && self.secondary_weapon == state.secondary_weapon
-            && self.weapon_variant == state.weapon_variant()
-            && self.game_shaders == state.game_shaders
-            && self.detail_level == state.detail_level
-            && self.scenario_selection == state.scenario_bsp_selection
-    }
+/// What a page's viewport is cleared to behind an object. The theme's is the color of the panel around it, dark or light.
+pub(in crate::app) fn backdrop(background: ModelPreviewBackground, visuals: &egui::Visuals) -> egui::Color32 {
+    let theme = visuals.panel_fill;
+    let [red, green, blue] = background.color([theme.r(), theme.g(), theme.b()].map(|value| f32::from(value) / 255.0));
+    let byte = |value: f32| (value * 255.0).round() as u8;
+    egui::Color32::from_rgb(byte(red), byte(green), byte(blue))
 }
 
 #[cfg(test)]
 impl ModelPreviewState {
     /// A state showing an empty preview of `entry_key` as loaded, for a test
-    /// that draws the panel around it.
+    /// that draws the panel around it. It asks for no load.
     pub(in crate::app) fn loaded_empty_for_test(entry_key: &str) -> Self {
         // One region, so the sidebar has its Permutations card.
-        let preview = blam_sim::models::models::LoadedRenderModel {
-            regions: vec![blam_sim::models::render_model_markers::RenderModelPreviewRegion {
-                name: "body".into(),
-                permutations: vec!["base".into()],
-            }],
-            ..Default::default()
-        };
-        let data = crate::app::model_preview::data::model_preview_data(
-            entry_key.to_owned(),
-            entry_key.to_owned(),
-            preview,
-            Vec::new(),
-        );
-        let mut state = Self {
-            active_tab: ModelTagPanelTab::ModelPreview,
-            loaded_key: Some(entry_key.to_owned()),
-            data: Some(Ok(data)),
-            ..Self::default()
-        };
-        state.campaign_evolved.loaded_high_detail = state.campaign_evolved.high_detail;
+        Self::showing_for_test(entry_key, one_region_for_test())
+    }
+
+    fn showing_for_test(entry_key: &str, model: LoadedRenderModel) -> Self {
+        let key = key_for_test(entry_key);
+        let object = LoadedObject::of_mesh(&key, model.clone());
+        let loaded = blam_render::main::preview_load::PreviewLoad::mesh(key, Arc::new(model), &Default::default());
+        let mut loaded = loaded.expect("a mesh of a few regions");
+        loaded.object = Some(Arc::new(object));
+        loaded.complete = true;
+        let mut state = Self::default();
+        state.choose_selection(loaded.object.as_deref().expect("just put there"));
+        state.data = Some(Ok(loaded));
+        state.loaded_with = Some(ObjectChoices::of(&state));
         state
     }
 
     /// The Material Editor open on the first material the preview lists, as
     /// picking it from the dropdown leaves it.
     pub(in crate::app) fn open_material_editor_for_test(&mut self) {
-        let first = match &self.data {
-            Some(Ok(data)) => super::material_editor::editor_materials(&data.model).first().map(|material| material.key.clone()),
-            _ => None,
-        };
+        let first = self.shown().and_then(|shown| super::material_editor::editor_materials_of(shown).first().map(|material| material.key.clone()));
         self.material_editor = Some(super::material_editor::MaterialEditorState { selected: first, ..Default::default() });
     }
 
     /// [`Self::loaded_empty_for_test`], drawing a part with each of
     /// `shaders`, `(group, path)`, under its own region.
     pub(in crate::app) fn loaded_with_shaders_for_test(entry_key: &str, shaders: &[(&[u8; 4], &str)]) -> Self {
-        let mut state = Self::loaded_empty_for_test(entry_key);
-        let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
-        let mut preview = (*data.model).clone();
+        use blam_render::render_methods::material_refresh::MaterialOrigin;
+        use blam_sim::models::models::{RenderModelBatch, RenderModelMaterial, RenderModelVertex};
+        use blam_sim::render_methods::render_method_forms::MethodPlace;
+
+        let mut model = one_region_for_test();
+        // One triangle, drawn once with each shader.
+        let corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        model.vertices = corners.into_iter().map(|position| RenderModelVertex { position, ..Default::default() }).collect();
+        model.indices = Arc::from([0, 1, 2]);
+        model.bounds_max = [1.0, 1.0, 0.0];
         for (index, (group, path)) in shaders.iter().enumerate() {
-            preview.materials.push(blam_sim::models::models::RenderModelMaterial {
+            model.materials.push(RenderModelMaterial {
                 shader_path: (*path).to_owned(),
                 shader_group: u32::from_be_bytes(**group),
                 ..Default::default()
             });
-            preview.batches.push(blam_sim::models::models::RenderModelBatch {
+            model.batches.push(RenderModelBatch {
                 region_name: "body".to_owned(),
                 permutation_name: "base".to_owned(),
                 material_index: index as u16,
+                index_count: 3,
                 ..Default::default()
             });
         }
-        data.model = std::sync::Arc::new(preview);
+        let mut state = Self::showing_for_test(entry_key, model);
+        // The plain look makes a material per slot, in their order.
+        let store = key_for_test(entry_key).store;
+        if let Some(shown) = state.shown_mut() {
+            let assets = Arc::make_mut(&mut shown.world.assets);
+            for (material, (group, path)) in assets.materials.iter_mut().zip(shaders) {
+                let name = blam_tags::TagFileName::new(u32::from_be_bytes(**group), String::from_utf8_lossy(*group).trim_end(), *path);
+                material.origin = Some(MaterialOrigin { shader: blam_tags::TagKey::of(store, &name), place: MethodPlace::Tag });
+            }
+        }
         state
     }
+}
+
+#[cfg(test)]
+fn one_region_for_test() -> LoadedRenderModel {
+    LoadedRenderModel {
+        regions: vec![blam_sim::models::render_model_markers::RenderModelPreviewRegion {
+            name: "body".into(),
+            permutations: vec!["base".into()],
+        }],
+        ..Default::default()
+    }
+}
+
+/// A name for the mesh of `entry_key`, in a store of its own, which has no files.
+#[cfg(test)]
+fn key_for_test(entry_key: &str) -> blam_tags::TagKey {
+    let store = blam_tags::StoreId::of(std::path::Path::new("no kit"), None, None);
+    let name = entry_key.rsplit_once('.').map_or(entry_key, |(name, _)| name);
+    blam_tags::TagKey::of(store, &blam_tags::TagFileName::new(u32::from_be_bytes(*b"hlmt"), "model", name))
 }
 
 /// A menu's choices from one list: `ALL` in menu order and each one's
@@ -686,9 +809,8 @@ pub(in crate::app) enum ModelRenderMode {
     TexturedWireframe,
 }
 
-impl From<ModelRenderMode> for blam_render::render::render::RenderMode {
+impl From<ModelRenderMode> for RenderMode {
     fn from(mode: ModelRenderMode) -> Self {
-        use blam_render::render::render::RenderMode;
         match mode {
             ModelRenderMode::Solid => RenderMode::Solid,
             ModelRenderMode::Wireframe => RenderMode::Wireframe,
@@ -810,70 +932,67 @@ impl ModelPreviewState {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) enum ModelTagPanelTab {
+    #[default]
     Fields,
     ModelPreview,
     /// A weapon, vehicle or biped's HUD.
     HudPreview,
 }
 
-use blam_sim::models::render_model_markers::ModelRegionSelection;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_render::render::render_debug::{background_is_dark, grid_line_color};
 
-    /// A Halo CE object's markers are found under the permutations shown,
-    /// so a pick in a region it found them under loads it again; one
-    /// elsewhere does not.
     #[test]
-    fn a_pick_that_moves_a_ce_marker_asks_for_a_load() {
-        let mut state = ModelPreviewState::loaded_empty_for_test("x.vehicle");
-        let pick = |permutation: &str| ModelRegionSelection {
-            enabled: true,
-            permutation: permutation.to_owned(),
-        };
-        state.region_selections.insert("body".into(), pick("base"));
-        state.region_selections.insert("arm".into(), pick("base"));
-        if let Some(Ok(data)) = &mut state.data {
-            data.ce.marker_picks = Some(vec![("body".into(), Some("base".into()))]);
+    fn the_theme_s_backdrop_is_the_panel_s_and_grid_lines_stay_visible_on_it() {
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let backdrop = backdrop(ModelPreviewBackground::Theme, &visuals);
+            assert_eq!(backdrop, visuals.panel_fill);
+            let backdrop = [backdrop.r(), backdrop.g(), backdrop.b()].map(|value| f32::from(value) / 255.0);
+            assert_eq!(background_is_dark(backdrop), visuals.dark_mode);
+            let line = grid_line_color(backdrop);
+            assert!((line[0] - backdrop[0]).abs() > 0.05);
+            assert_eq!(line[0] > backdrop[0], visuals.dark_mode);
         }
-        assert!(state.load_settings_match("x.vehicle"));
-        state.region_selections.insert("arm".into(), pick("other"));
-        assert!(
-            state.load_settings_match("x.vehicle"),
-            "the arm moves no marker"
-        );
-        state
-            .region_selections
-            .insert("body".into(), pick("damaged"));
-        assert!(!state.load_settings_match("x.vehicle"));
     }
 
-    /// A snapshot source is the frame of the geometry it was drawn from: a
-    /// reload's frame is not it, and a reload drops it.
+    /// The first object comes into the picture whole. One that takes its place while the user has turned, moved and zoomed the view
+    /// is seen from the same side and as large, its middle where the other's was.
     #[test]
-    fn a_reload_retires_the_snapshot_source_of_the_model_it_replaces() {
-        let frame_of = |state: &ModelPreviewState| {
-            let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
-            let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(64.0, 64.0));
-            crate::app::model_preview::frame::build_frame(data, state, rect, 0.0, [0.0; 3], &[])
-        };
-        let mut state = ModelPreviewState::loaded_empty_for_test("x.vehicle");
-        let old = frame_of(&state);
-        let source = crate::app::model_preview::snapshot::SnapshotSource {
-            frame: std::sync::Arc::new(old.clone()),
-            points: eframe::egui::vec2(64.0, 64.0),
-            pixels_per_point: 1.0,
-            helpers: Vec::new(),
-        };
-        assert!(source.shows(old.geometry_id, old.textures_id));
-        let reloaded = frame_of(&ModelPreviewState::loaded_empty_for_test("x.vehicle"));
-        assert!(!source.shows(reloaded.geometry_id, reloaded.textures_id));
-        state.snapshot_source = Some(source);
-        state.invalidate_load();
-        assert!(state.snapshot_source.is_none());
+    fn a_reload_keeps_the_view() {
+        let bounds = |middle: f32, half: f32| Aabb { min: [middle - half; 3], max: [middle + half; 3] };
+        let mut state = ModelPreviewState::default();
+        state.follow_bounds(None, bounds(0.0, 1.0));
+        let ViewCamera::Orbit(first) = state.camera.clone() else { panic!("an object is orbited") };
+        assert_eq!((first.center, first.scale), ([0.0; 3], 1.0));
+
+        let moved = OrbitingCamera { center: [0.5, 0.0, 0.0], yaw: 1.0, scale: 4.0, ..first };
+        state.camera = ViewCamera::Orbit(moved);
+        state.follow_bounds(Some(bounds(0.0, 1.0)), bounds(2.0, 1.0));
+        let ViewCamera::Orbit(now) = state.camera.clone() else { panic!("an object is orbited") };
+        assert_eq!((now.yaw, now.pitch, now.scale, now.radius), (1.0, first.pitch, 4.0, first.radius));
+        assert_eq!(now.center, [2.5, 2.0, 2.0]);
+        assert!((now.depth_radius - first.depth_radius / 4.0).abs() < 1e-6);
+    }
+
+    /// A clip that was picked plays from the top; one that is decoded again after a load goes on where it was; one that would not
+    /// decode is not tried again.
+    #[test]
+    fn a_clip_decoded_again_goes_on_where_it_was() {
+        let mut playback = PreviewAnimationPlayback::default();
+        assert_eq!(playback.awaiting_decode(), None);
+        playback.pick(Some(3));
+        assert_eq!(playback.awaiting_decode(), Some(3));
+        playback.time = 1.5;
+        playback.decode_again();
+        assert!(playback.resume_on_decode);
+        assert_eq!((playback.awaiting_decode(), playback.time), (Some(3), 1.5));
+        playback.decoded(Err("no such clip".to_owned()));
+        assert_eq!(playback.awaiting_decode(), None);
+        assert!(!playback.playing);
     }
 
     #[test]
@@ -909,7 +1028,6 @@ mod tests {
 
     #[test]
     fn model_render_modes_select_expected_passes() {
-        use blam_render::render::render::RenderMode;
         // Non-critical import errors are opt-in.
         assert!(!ModelPreviewState::default().show_non_critical_errors);
         assert!(RenderMode::from(ModelRenderMode::Solid).draws_shading());
@@ -947,112 +1065,5 @@ mod tests {
             ModelRenderMode::Wireframe.without_textures(),
             ModelRenderMode::Wireframe
         );
-    }
-
-    /// A model with a `body` region of `permutations` and an `arm` region,
-    /// and `variants` (name, the `arm` permutation each picks), as a load
-    /// of it gives.
-    fn model_of(permutations: &[&str], variants: &[(&str, &str)]) -> ModelPreviewData {
-        use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-        let region = |name: &str, permutations: &[&str]| RenderModelPreviewRegion {
-            name: name.to_owned(),
-            permutations: permutations.iter().map(|permutation| (*permutation).to_owned()).collect(),
-        };
-        let preview = blam_sim::models::models::LoadedRenderModel {
-            regions: vec![region("body", permutations), region("arm", &["base", "other"])],
-            ..Default::default()
-        };
-        let variant = |name: &str, arm: &str| blam_sim::models::models::ModelVariant {
-            name: name.to_owned(),
-            regions: [("arm".to_owned(), arm.to_owned())].into_iter().collect(),
-            hidden_regions: Default::default(),
-            muted_nodes: Vec::new(),
-        };
-        crate::app::model_preview::data::model_preview_data(
-            "x.model".to_owned(),
-            "x.render_model".to_owned(),
-            preview,
-            variants.iter().map(|(name, arm)| variant(name, arm)).collect(),
-        )
-    }
-
-    fn two_region_model(permutations: &[&str]) -> ModelPreviewData {
-        model_of(permutations, &[("default", "base"), ("mp", "other")])
-    }
-
-    /// Pick `variant` as the Permutations card does.
-    fn pick_variant(state: &mut ModelPreviewState, variant: usize) {
-        let data = match &state.data {
-            Some(Ok(data)) => data.clone(),
-            _ => unreachable!(),
-        };
-        crate::app::model_preview::selection::reset_model_preview_selection(state, &data, Some(variant));
-    }
-
-    /// `x.model` loaded as `data`, its selection chosen as a load landing
-    /// chooses it.
-    fn loaded(data: ModelPreviewData) -> ModelPreviewState {
-        let mut state = ModelPreviewState { loaded_key: Some("x.model".to_owned()), ..Default::default() };
-        state.choose_selection_after_load(&data);
-        state.data = Some(Ok(data));
-        state
-    }
-
-    /// The same model reloaded (a bitmap it reads recompiled, Refresh):
-    /// `data`, its selection chosen as the load landing chooses it.
-    fn reload(state: &mut ModelPreviewState, data: ModelPreviewData) {
-        state.invalidate_load();
-        state.choose_selection_after_load(&data);
-        state.data = Some(Ok(data));
-    }
-
-    fn variant_name(state: &ModelPreviewState) -> Option<String> {
-        let Some(Ok(data)) = &state.data else { unreachable!() };
-        state.selected_variant.map(|index| data.variants[index].name.clone())
-    }
-
-    /// A reload of the same model keeps the variant and the permutations
-    /// picked by hand, by name, though the reload lists them in another
-    /// order; the function inputs ride it too.
-    #[test]
-    fn a_reload_keeps_the_picked_variant_and_permutations_by_name() {
-        let mut state = loaded(two_region_model(&["base", "damaged"]));
-        assert_eq!(variant_name(&state).as_deref(), Some("default"), "a fresh model starts at its default");
-        assert!(state.regions_after_load.is_none() && state.variant_after_load.is_none(), "nothing noted for a fresh model");
-        assert_eq!(state.region_selections["body"].permutation, "base");
-        // Pick `mp`, then `body`'s `damaged` by hand.
-        let Some(Ok(data)) = &state.data else { unreachable!() };
-        let geometry_id = data.geometry_id;
-        pick_variant(&mut state, 1);
-        state.region_selections.get_mut("body").unwrap().permutation = "damaged".to_owned();
-
-        // The reload lists `body`'s permutations, and the variants, anew.
-        reload(&mut state, model_of(&["base", "burnt", "damaged"], &[("mp", "other"), ("default", "base")]));
-        assert_eq!(variant_name(&state).as_deref(), Some("mp"));
-        assert_eq!(state.region_selections["arm"].permutation, "other", "the variant's own pick");
-        assert_eq!(state.region_selections["body"].permutation, "damaged", "the hand pick");
-        assert!(state.region_selections.values().all(|selection| selection.enabled));
-        assert_eq!(state.reload_carry.as_ref().map(|(id, _)| *id), Some(geometry_id), "the old geometry's function inputs ride the reload");
-    }
-
-    /// A permutation picked by hand that the reload no longer has (renamed
-    /// or removed) falls back to what the variant gives; a region hidden by
-    /// hand stays hidden; a region gone is dropped.
-    #[test]
-    fn a_reload_drops_a_pick_the_model_no_longer_has() {
-        let mut state = loaded(two_region_model(&["base", "damaged"]));
-        state.region_selections.get_mut("body").unwrap().permutation = "damaged".to_owned();
-        state.region_selections.get_mut("arm").unwrap().enabled = false;
-        reload(&mut state, two_region_model(&["base", "broken"]));
-        assert_eq!(variant_name(&state).as_deref(), Some("default"));
-        assert_eq!(state.region_selections["body"], ModelRegionSelection { enabled: true, permutation: "base".to_owned() }, "the default permutation");
-        assert!(!state.region_selections["arm"].enabled, "hidden by hand");
-
-        // A variant the reload no longer has: the default.
-        let mut state = loaded(two_region_model(&["base"]));
-        pick_variant(&mut state, 1);
-        reload(&mut state, model_of(&["base"], &[("default", "base"), ("multiplayer", "other")]));
-        assert_eq!(variant_name(&state).as_deref(), Some("default"));
-        assert_eq!(state.region_selections["arm"].permutation, "base", "the mp variant's pick is not the user's");
     }
 }

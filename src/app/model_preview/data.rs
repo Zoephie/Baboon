@@ -1,255 +1,399 @@
-//! The preview data a load produces: the renderer-facing geometry, its
-//! materials, markers and nodes, and the resolved variants beside it.
+//! What the page works out from an opened object: what of it can be chosen and what a choice shows ([`Offered`]), which of its clips
+//! are for what a unit holds, and what its load has to say.
 
-use blam_render::render_methods::render_method_submit::ResolvedMaterial;
+use std::collections::{BTreeSet, HashMap};
+
+use blam_render::main::preview_load::LoadedPreview;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
-use blam_sim::models::models::{LoadedObject, LoadedRenderModel, ModelVariant};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use blam_sim::models::models::{LoadedObject, ModelVariant, VariantRoll};
+use blam_sim::models::render_model_markers::{ModelRegionSelection, RenderModelPreviewRegion};
+use blam_sim::objects::object_definitions::ObjectModel;
+use blam_sim::objects::object_placement::ObjectIndex;
+use blam_sim::units::units::{Equippable, UnitHolds};
 
-pub(super) static NEXT_MODEL_GEOMETRY_ID: AtomicU64 = AtomicU64::new(1);
+use super::panel::notes::{Note, NoteLevel};
 
-pub(super) fn model_preview_data(
-    source_key: String,
-    render_model_path: String,
-    preview: LoadedRenderModel,
-    variants: Vec<ModelVariant>,
-) -> ModelPreviewData {
-    ModelPreviewData::of(source_key, LoadedObject::new(render_model_path, preview, variants))
+/// What an opened object offers to choose from: its variants, and the permutations of each region of its model.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct Offered<'a> {
+    regions: Regions<'a>,
+    variants: &'a [ModelVariant],
+    default_variant: Option<usize>,
 }
 
-#[derive(Clone)]
-/// One open tag's preview: the engine's load result ([`LoadedObject`], which
-/// it derefs to) and what the preview keeps beside it: the document it was
-/// loaded for, the GPU slots' identities, the resolved textures, what its
-/// worker read since, and the UI's memos.
-pub(in crate::app) struct ModelPreviewData {
-    /// What the load produced.
-    pub(in crate::app) object: LoadedObject,
-    pub(in crate::app) source_key: String,
-    /// Monotonic identity of this load of the preview: what the GL slot,
-    /// the running effects and the function inputs belong to. Unlike a
-    /// pointer, it cannot be accidentally reused after a preview reload. Kept
-    /// when collision/physics overlays merge in, so they reset nothing.
-    pub(in crate::app) geometry_id: u64,
-    /// Identity of the vertices and indices: `geometry_id` when loaded, new
-    /// each time overlays merge in, so the slot re-uploads its buffers.
-    pub(in crate::app) mesh_id: u64,
-    /// Identity of the material list `textures` is resolved against. Set when
-    /// the preview loads and kept when collision/physics overlays merge in:
-    /// the merge only appends flat-coloured materials after the model's own,
-    /// so textures resolved for it (or still resolving) stay right. Keyed to
-    /// `geometry_id` instead, every merge threw away a resolve in flight and
-    /// re-uploaded textures already on the GPU.
-    pub(in crate::app) textures_id: u64,
-    /// One entry per `LoadedRenderModel::materials`, once the worker has
-    /// resolved them. `None` while that job is still running — the panel shows
-    /// its spinner rather than drawing the model untextured, so a model never
-    /// appears half-shaded and then changes under the cursor.
-    pub(in crate::app) textures: Option<std::sync::Arc<Vec<ResolvedMaterial>>>,
-    /// Whether `textures` were resolved with what only Game Shaders draws
-    /// (see `resolve_model_textures`). Plain ones stay drawn with Game Shaders
-    /// off; turned on, they are resolved again.
-    pub(in crate::app) textures_game_shaders: bool,
-    /// An opened Halo CE object's Effects buttons' names, made once as it
-    /// loads (its functions, what it brings and what it can hold are the
-    /// load's: `LoadedObject::ce`).
-    pub(in crate::app) ce_effect_labels: super::ce::panel::CeEffectLabels,
-    /// The loaded vehicle's engine limits, independent of this tab's inputs.
-    pub(super) halo2_jeep: Option<blam_sim::objects::function_exports_halo2::Halo2JeepEngine>,
-    pub(super) gen3_jeep: Option<blam_sim::units::vehicle_type_human_jeep::JeepEngine>,
-    /// `.model` tags only: the linked animation graph's animation list, once
-    /// the worker has read it. `None` elsewhere and before it lands.
-    pub(in crate::app) animations: Option<std::sync::Arc<Vec<PreviewAnimationEntry>>>,
-    /// The names each object's shaders, lights and effects read
-    /// (`frame::shader_input_names`), worked out once for the preview and
-    /// textures they were read from rather than on every paint.
-    pub(in crate::app::model_preview) shader_inputs: PreviewMemo<Arc<[String]>>,
-    /// The Material Editor's list of the preview's shaders, which it and the
-    /// frame's highlight ask for on every paint.
-    pub(in crate::app::model_preview) editor_materials:
-        PreviewMemo<Arc<[super::material_editor::EditorMaterial]>>,
-    /// The passes the preview's lights and flares draw through, compiled
-    /// once the load has read them (`passes::compile_object_passes`).
-    pub(in crate::app::model_preview) passes: Arc<blam_render::render_methods::render_method_submit::ObjectPasses>,
+#[derive(Clone, Copy)]
+enum Regions<'a> {
+    Model(&'a ObjectModel),
+    /// Of a mesh no render model tag gave (Campaign Evolved's Unreal meshes, a mesh without a tag).
+    Mesh(&'a [RenderModelPreviewRegion]),
 }
 
-impl std::ops::Deref for ModelPreviewData {
-    type Target = LoadedObject;
-
-    fn deref(&self) -> &LoadedObject {
-        &self.object
-    }
-}
-
-impl std::ops::DerefMut for ModelPreviewData {
-    fn deref_mut(&mut self) -> &mut LoadedObject {
-        &mut self.object
-    }
-}
-
-impl ModelPreviewData {
-    /// The preview of `object`, loaded for the document `source_key`:
-    /// nothing resolved or read beside it yet, under a new identity.
-    pub(in crate::app) fn of(source_key: String, object: LoadedObject) -> Self {
-        let geometry_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
+impl<'a> Offered<'a> {
+    pub(in crate::app::model_preview) fn by(object: &'a LoadedObject) -> Self {
+        let root = ObjectIndex(0);
+        let model = object.objects.model_of(root).filter(|model| !model.regions.is_empty());
+        let definition = object.objects.definition_of(root);
         Self {
-            object,
-            source_key,
-            geometry_id,
-            mesh_id: geometry_id,
-            textures_id: geometry_id,
-            textures: None,
-            textures_game_shaders: false,
-            ce_effect_labels: Default::default(),
-            halo2_jeep: None,
-            gen3_jeep: None,
-            animations: None,
-            shader_inputs: Default::default(),
-            editor_materials: Default::default(),
-            passes: Default::default(),
+            regions: match model {
+                Some(model) => Regions::Model(model),
+                None => Regions::Mesh(object.mesh.as_ref().map_or(&[][..], |mesh| &mesh.regions)),
+            },
+            variants: definition.map_or(&[][..], |definition| &definition.variants),
+            // With no name asked for: the object's `default model variant`, else the model's first.
+            default_variant: definition.and_then(|definition| definition.variant_index("")),
         }
     }
-}
 
-/// What was worked out from one preview and one set of textures, by object:
-/// `frame::shader_input_names`' lists, the Material Editor's materials. Those
-/// are immutable behind their `Arc`s, so what was found for them stays right
-/// until either is replaced. The memo holds them weakly: that frees nothing
-/// it should not keep, yet keeps their allocations from being reused, so a
-/// replacement can never pass for what it replaced. A clone of the data
-/// shares the memo, and the key keeps one clone from reading another's.
-pub(in crate::app::model_preview) struct PreviewMemo<T>(Arc<std::sync::Mutex<Option<PreviewMemoEntries<T>>>>);
-
-impl<T> Clone for PreviewMemo<T> {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
+    /// The name of the variant at `index`; `""` for the base selection.
+    pub(in crate::app::model_preview) fn variant_name(&self, index: Option<usize>) -> &'a str {
+        index.and_then(|index| self.variants.get(index)).map_or("", |variant| &variant.name)
     }
-}
 
-impl<T> Default for PreviewMemo<T> {
-    fn default() -> Self {
-        Self(Arc::default())
+    pub(in crate::app::model_preview) fn variant_named(&self, name: &str) -> Option<usize> {
+        self.variants.iter().position(|variant| variant.name == name)
     }
-}
 
-/// The preview and textures the entries were found for, and the entries by
-/// object.
-struct PreviewMemoEntries<T> {
-    preview: std::sync::Weak<LoadedRenderModel>,
-    textures: Option<std::sync::Weak<Vec<ResolvedMaterial>>>,
-    entries: Vec<(u8, T)>,
-}
-
-impl<T> PreviewMemoEntries<T> {
-    fn found_for(&self, data: &ModelPreviewData) -> bool {
-        std::ptr::eq(self.preview.as_ptr(), Arc::as_ptr(&data.model))
-            && match (&self.textures, &data.textures) {
-                (None, None) => true,
-                (Some(held), Some(textures)) => std::ptr::eq(held.as_ptr(), Arc::as_ptr(textures)),
-                _ => false,
+    /// The region selection (shown or not, and the permutation, by region name) that selecting `variant` gives; `None` is the base
+    /// selection. A region that draws nothing keeps the permutation it would draw first, for when it is shown by hand.
+    pub(in crate::app::model_preview) fn selection(&self, variant: Option<usize>) -> HashMap<String, ModelRegionSelection> {
+        match self.regions {
+            Regions::Model(model) => {
+                let variant = variant.and_then(|index| self.variants.get(index));
+                let drawn = model.region_permutations(variant, VariantRoll::Likeliest);
+                let choices = model.regions.iter().zip(drawn.iter().copied().chain(std::iter::repeat(None)));
+                choices
+                    .map(|(region, drawn)| {
+                        let drawn = drawn.and_then(|index| region.permutations.get(usize::from(index)));
+                        let permutation = match drawn {
+                            Some(permutation) => permutation.name.clone(),
+                            None => first_permutation(region.permutations.iter().map(|permutation| permutation.name.as_str())),
+                        };
+                        (region.name.clone(), ModelRegionSelection { enabled: drawn.is_some(), permutation })
+                    })
+                    .collect()
             }
-    }
-}
-
-impl<T: Clone> PreviewMemo<T> {
-    /// The entry for `object` of `data`, found by `find` the first time it is
-    /// asked for this preview and these textures.
-    pub(in crate::app::model_preview) fn get_or_find(
-        &self,
-        data: &ModelPreviewData,
-        object: u8,
-        find: impl FnOnce() -> T,
-    ) -> T {
-        // A poisoned lock only means another paint panicked mid-insert; a
-        // stale or partial memo is rebuilt below.
-        let mut memo = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !memo.as_ref().is_some_and(|memo| memo.found_for(data)) {
-            *memo = Some(PreviewMemoEntries {
-                preview: Arc::downgrade(&data.model),
-                textures: data.textures.as_ref().map(Arc::downgrade),
-                entries: Vec::new(),
-            });
+            Regions::Mesh(regions) => regions
+                .iter()
+                .map(|region| {
+                    let permutation = first_permutation(region.permutations.iter().map(String::as_str));
+                    (region.name.clone(), ModelRegionSelection { enabled: true, permutation })
+                })
+                .collect(),
         }
-        let Some(memo) = memo.as_mut() else {
-            return find();
+    }
+
+    /// The picks in `selections` that differ from what selecting `variant` gives: what the user changed by hand.
+    pub(in crate::app::model_preview) fn picks_beyond(
+        &self,
+        variant: Option<usize>,
+        selections: &HashMap<String, ModelRegionSelection>,
+    ) -> HashMap<String, ModelRegionSelection> {
+        let given = self.selection(variant);
+        selections
+            .iter()
+            .filter(|(region, selection)| given.get(*region) != Some(*selection))
+            .map(|(region, selection)| (region.clone(), selection.clone()))
+            .collect()
+    }
+
+    /// Pick `picks` over `selections`, by name: a region the model does not have is left out, and a permutation it does not have
+    /// leaves the region as its variant gives it (only a region hidden by hand stays hidden).
+    pub(in crate::app::model_preview) fn pick_again(&self, selections: &mut HashMap<String, ModelRegionSelection>, picks: HashMap<String, ModelRegionSelection>) {
+        for (region, pick) in picks {
+            let Some(kept) = selections.get_mut(&region) else { continue };
+            if self.has_permutation(&region, &pick.permutation) {
+                *kept = pick;
+            } else if !pick.enabled {
+                kept.enabled = false;
+            }
+        }
+    }
+
+    fn has_permutation(&self, region: &str, permutation: &str) -> bool {
+        match self.regions {
+            Regions::Model(model) => model
+                .regions
+                .iter()
+                .any(|other| other.name == region && other.permutations.iter().any(|other| other.name == permutation)),
+            Regions::Mesh(regions) => regions
+                .iter()
+                .any(|other| other.name == region && other.permutations.iter().any(|other| other == permutation)),
+        }
+    }
+
+    /// What to select of this load, `before` being the one it takes the place of, of which `selected` and `selections` are what is
+    /// selected. `asked` names a variant (`""` for the base selection) and permutations picked over it, which go first; what is
+    /// selected stays selected by name; and a first load starts at the default variant.
+    pub(in crate::app::model_preview) fn carried_over(
+        &self,
+        before: Option<Offered<'_>>,
+        selected: Option<usize>,
+        selections: &HashMap<String, ModelRegionSelection>,
+        asked: (Option<String>, Option<HashMap<String, ModelRegionSelection>>),
+    ) -> (Option<usize>, HashMap<String, ModelRegionSelection>) {
+        let (asked, asked_picks) = asked;
+        let (name, picks) = match (asked, before) {
+            (Some(name), _) => (Some(name), HashMap::new()),
+            (None, Some(before)) => before.selected_by_name(self, selected, selections),
+            (None, None) => (None, HashMap::new()),
         };
-        if let Some((_, found)) = memo.entries.iter().find(|(owner, _)| *owner == object) {
-            return found.clone();
+        let variant = match name {
+            Some(name) if name.is_empty() => None,
+            Some(name) => self.variant_named(&name).or(self.default_variant),
+            None => self.default_variant,
+        };
+        let mut chosen = self.selection(variant);
+        self.pick_again(&mut chosen, picks);
+        self.pick_again(&mut chosen, asked_picks.unwrap_or_default());
+        (variant, chosen)
+    }
+
+    /// What is selected here, by name, for `now`, a later load of the same tag: the variant whose permutations are the ones shown (the
+    /// selected one first), else the selected one and the permutations picked over it.
+    ///
+    /// Nothing is selected of a variant that was deleted, and what is still shown is what it gave: the user picked none of that, so the
+    /// object starts at its default.
+    fn selected_by_name(
+        &self,
+        now: &Offered<'_>,
+        selected: Option<usize>,
+        selections: &HashMap<String, ModelRegionSelection>,
+    ) -> (Option<String>, HashMap<String, ModelRegionSelection>) {
+        let choices = [selected, None].into_iter().chain((0..self.variants.len()).map(Some));
+        for choice in choices {
+            if self.selection(choice) == *selections {
+                return (Some(self.variant_name(choice).to_owned()), HashMap::new());
+            }
         }
-        let found = find();
-        memo.entries.push((object, found.clone()));
-        found
+        if selected.is_none() && self.variants.iter().any(|variant| now.variant_named(&variant.name).is_none()) {
+            return (None, HashMap::new());
+        }
+        (Some(self.variant_name(selected).to_owned()), self.picks_beyond(selected, selections))
     }
 }
 
-impl ModelPreviewData {
-    /// The textures, if they were resolved for a preview with `game_shaders`
-    /// as it is: ones resolved for Game Shaders serve it off as well.
-    pub(in crate::app) fn textures_for(
-        &self,
-        game_shaders: bool,
-    ) -> Option<&std::sync::Arc<Vec<ResolvedMaterial>>> {
-        self.textures
-            .as_ref()
-            .filter(|_| self.textures_game_shaders || !game_shaders)
-    }
+/// What the game's choosing of a first permutation falls back on: an ordinary one, as a name starting `~` keeps one out of it.
+fn first_permutation<'a>(names: impl Iterator<Item = &'a str> + Clone) -> String {
+    names.clone().find(|name| !name.starts_with('~')).or_else(|| names.clone().next()).unwrap_or_default().to_owned()
+}
 
-    /// Take `textures`, resolved for `game_shaders`, unless it holds ones
-    /// for Game Shaders and these are plain: off, those draw as plain ones.
-    /// Whether it took them. Replacing what the GPU holds under
-    /// `textures_id`, they take a new one, so the renderer uploads them.
-    pub(in crate::app) fn set_textures(
-        &mut self,
-        textures: Vec<ResolvedMaterial>,
-        game_shaders: bool,
-    ) -> bool {
-        if self.textures_game_shaders && !game_shaders {
+/// Clips with empty hands are of this class, and those with a weapon in each hand of the other.
+const UNARMED: &str = "unarmed";
+const DUAL: &str = "dual";
+/// A word of a clip's name that stands for every one.
+const ANY: &str = "any";
+
+/// What a unit's clips are named by for what it holds: the class (`unarmed` with empty hands, `dual` with both full) and the kind of
+/// each weapon.
+struct HeldWords<'a> {
+    class: &'a str,
+    kinds: Vec<&'a str>,
+}
+
+impl<'a> HeldWords<'a> {
+    fn of(holds: &'a UnitHolds, primary: Option<&str>, secondary: Option<&str>) -> Self {
+        let at = |path: &str, all: Vec<&'a Equippable>| all.into_iter().find(|held| held.option.path.eq_ignore_ascii_case(path));
+        let first = primary.and_then(|path| at(path, holds.primaries()));
+        let second = first.zip(secondary).and_then(|(first, path)| at(path, holds.secondaries(first)));
+        match (first, second) {
+            (Some(first), Some(second)) => Self { class: DUAL, kinds: vec![first.kind.as_str(), second.kind.as_str()] },
+            (Some(first), None) => Self { class: &first.class, kinds: vec![first.kind.as_str()] },
+            (None, _) => Self { class: UNARMED, kinds: Vec::new() },
+        }
+    }
+}
+
+/// The clips of an opened unit that are for something else than it holds, by their places in [`LoadedObject::entries`]. None with
+/// empty hands, and none for an object that holds nothing.
+pub(in crate::app::model_preview) fn hidden_clips(object: &LoadedObject, primary: Option<&str>, secondary: Option<&str>) -> BTreeSet<usize> {
+    let Some(holds) = &object.holds else { return BTreeSet::new() };
+    let known = holds.primaries();
+    let classes = known.iter().map(|weapon| weapon.class.as_str()).chain([UNARMED, DUAL]).collect();
+    let kinds = known.iter().map(|weapon| weapon.kind.as_str()).filter(|kind| !kind.is_empty()).collect();
+    clips_not_for(&object.entries, &HeldWords::of(holds, primary, secondary), &classes, &kinds)
+}
+
+/// A clip is named `mode:class:kind:action`, without the kind where it is for all of them; Halo CE's is `seat class action`. A mode
+/// without clips for the class held keeps all of its own, and what is under `any` is for anything, as the game's search falls through
+/// to it.
+fn clips_not_for(clips: &[PreviewAnimationEntry], held: &HeldWords<'_>, classes: &BTreeSet<&str>, kinds: &BTreeSet<&str>) -> BTreeSet<usize> {
+    if held.class == UNARMED {
+        return BTreeSet::new();
+    }
+    let words: Vec<Vec<&str>> = clips.iter().map(|clip| clip.name.split([':', ' ']).collect()).collect();
+    let modes: BTreeSet<&str> = words
+        .iter()
+        .filter_map(|words| match words[..] {
+            [mode, class, _, ..] if class == held.class => Some(mode),
+            _ => None,
+        })
+        .collect();
+    let is_for_another = |words: &[&str]| {
+        let [mode, class, rest @ ..] = words else { return false };
+        if !modes.contains(mode) {
             return false;
         }
-        if self.textures.is_some() {
-            self.textures_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
-        }
-        self.textures = Some(Arc::new(textures));
-        self.textures_game_shaders = game_shaders;
-        true
+        let other_class = *class != held.class && classes.contains(class);
+        let other_kind = match rest {
+            [kind, _, ..] => kinds.contains(kind) && *kind != ANY && !held.kinds.contains(kind),
+            _ => false,
+        };
+        other_class || (other_kind && (*class == held.class || *class == ANY))
+    };
+    (0..clips.len()).filter(|index| is_for_another(&words[*index])).collect()
+}
+
+/// Where the clip called `clip` is among those of `object`, a new load. A unit that holds something else now takes the same clip of
+/// another number (`idle%0`), else the idle of what it holds, in the same seat.
+pub(in crate::app::model_preview) fn clip_after_load(object: &LoadedObject, clip: &str, primary: Option<&str>, secondary: Option<&str>) -> Option<usize> {
+    let hidden = hidden_clips(object, primary, secondary);
+    let shown = |is_it: &dyn Fn(&str) -> bool| {
+        let mut clips = object.entries.iter().enumerate();
+        clips.find(|(index, entry)| is_it(&entry.name) && !hidden.contains(index)).map(|(index, _)| index)
+    };
+    if let Some(same) = shown(&|name| name == clip) {
+        return Some(same);
     }
+    let class = HeldWords::of(object.holds.as_deref()?, primary, secondary).class;
+    let stem = without_number(clip);
+    let idle = match stem.split_once([':', ' ']) {
+        Some((seat, _)) if stem.contains(':') => format!("{seat}:{class}:idle"),
+        Some((seat, _)) => format!("{seat} {class} idle"),
+        None => return shown(&|name| without_number(name) == stem),
+    };
+    shown(&|name| without_number(name) == stem).or_else(|| shown(&|name| without_number(name) == idle))
+}
+
+/// A clip with variations is listed by each: `idle%0`, `idle%1`.
+fn without_number(clip: &str) -> &str {
+    clip.split('%').next().unwrap_or(clip)
+}
+
+/// What a load has to say. All of it is of an object or a level that is drawn, so of parts that are not.
+pub(in crate::app::model_preview) fn load_notes(loaded: &LoadedPreview) -> impl Iterator<Item = Note> + '_ {
+    loaded.notes.iter().map(|text| Note { level: NoteLevel::Partial, text: text.clone() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::models::models::{VariantChoice, VariantRegion};
+    use blam_sim::objects::object_definitions::{ModelPermutation, ModelRegion};
 
-    fn resolved(count: usize) -> Vec<ResolvedMaterial> {
-        (0..count).map(|_| ResolvedMaterial::default()).collect()
+    type Selections = HashMap<String, ModelRegionSelection>;
+
+    fn model_of(permutations: &[&str]) -> ObjectModel {
+        let region = |name: &str, permutations: &[&str]| ModelRegion {
+            name: name.to_owned(),
+            permutations: permutations.iter().map(|name| ModelPermutation { name: (*name).to_owned(), sections: vec![0] }).collect(),
+        };
+        ObjectModel { regions: vec![region("body", permutations), region("arm", &["base", "other"])], ..Default::default() }
     }
 
-    /// Plain textures serve the preview only with Game Shaders off; ones for
-    /// Game Shaders replace them under a new `textures_id`, so the renderer
-    /// uploads them, and plain ones never replace those.
+    /// Variants by name, each with the permutation it gives the `arm`.
+    fn variants_of(variants: &[(&str, &str)]) -> Vec<ModelVariant> {
+        let arm = |permutation: &str| VariantRegion {
+            name: "arm".to_owned(),
+            choices: vec![VariantChoice { permutation: Some(permutation.to_owned()), probability: 1.0, states: Vec::new() }],
+            sort: 0.0,
+        };
+        variants.iter().map(|(name, permutation)| ModelVariant { name: (*name).to_owned(), regions: vec![arm(permutation)], ..Default::default() }).collect()
+    }
+
+    fn offered<'a>(model: &'a ObjectModel, variants: &'a [ModelVariant]) -> Offered<'a> {
+        Offered { regions: Regions::Model(model), variants, default_variant: (!variants.is_empty()).then_some(0) }
+    }
+
+    fn first_load(now: Offered<'_>) -> (Option<usize>, Selections) {
+        now.carried_over(None, None, &Selections::new(), (None, None))
+    }
+
+    /// A reload of the same model keeps the variant and the permutations
+    /// picked by hand, by name, though the reload lists them in another
+    /// order.
     #[test]
-    fn textures_for_game_shaders_replace_plain_ones_and_are_kept_over_them() {
-        let mut data = model_preview_data(
-            "a.model".to_owned(),
-            "a".to_owned(),
-            LoadedRenderModel::default(),
-            Vec::new(),
-        );
-        assert!(data.textures_for(false).is_none(), "nothing resolved yet");
-        let first = data.textures_id;
-        assert!(data.set_textures(resolved(1), false));
-        assert_eq!(data.textures_id, first, "the first resolve keeps the load's id");
-        assert!(data.textures_for(false).is_some());
-        assert!(data.textures_for(true).is_none(), "Game Shaders wait for their own");
+    fn a_reload_keeps_the_picked_variant_and_permutations_by_name() {
+        let (model, variants) = (model_of(&["base", "damaged"]), variants_of(&[("default", "base"), ("mp", "other")]));
+        let before = offered(&model, &variants);
+        let (selected, selections) = first_load(before);
+        assert_eq!(before.variant_name(selected), "default", "a fresh model starts at its default");
+        assert_eq!(selections["body"].permutation, "base");
 
-        assert!(data.set_textures(resolved(2), true));
-        assert_ne!(data.textures_id, first, "replaced, so uploaded again");
-        assert_eq!(data.textures_for(true).map(|t| t.len()), Some(2));
-        assert_eq!(data.textures_for(false).map(|t| t.len()), Some(2), "and serve off too");
+        // Pick `mp`, then `body`'s `damaged` by hand.
+        let mut selections = before.selection(Some(1));
+        selections.get_mut("body").unwrap().permutation = "damaged".to_owned();
 
-        let kept = data.textures_id;
-        assert!(!data.set_textures(resolved(3), false), "plain ones are dropped");
-        assert_eq!(data.textures_id, kept);
-        assert_eq!(data.textures_for(true).map(|t| t.len()), Some(2));
+        let (model, variants) = (model_of(&["base", "burnt", "damaged"]), variants_of(&[("mp", "other"), ("default", "base")]));
+        let now = offered(&model, &variants);
+        let (selected, selections) = now.carried_over(Some(before), Some(1), &selections, (None, None));
+        assert_eq!(now.variant_name(selected), "mp");
+        assert_eq!(selections["arm"].permutation, "other", "the variant's own pick");
+        assert_eq!(selections["body"].permutation, "damaged", "the hand pick");
+        assert!(selections.values().all(|selection| selection.enabled));
+    }
+
+    /// A permutation picked by hand that the reload no longer has (renamed
+    /// or removed) falls back to what the variant gives; a region hidden by
+    /// hand stays hidden; and a variant it no longer has gives the default.
+    #[test]
+    fn a_reload_drops_a_pick_the_model_no_longer_has() {
+        let (model, variants) = (model_of(&["base", "damaged"]), variants_of(&[("default", "base"), ("mp", "other")]));
+        let before = offered(&model, &variants);
+        let (selected, mut selections) = first_load(before);
+        selections.get_mut("body").unwrap().permutation = "damaged".to_owned();
+        selections.get_mut("arm").unwrap().enabled = false;
+        let broken = model_of(&["base", "broken"]);
+        let now = offered(&broken, &variants);
+        let (selected, selections) = now.carried_over(Some(before), selected, &selections, (None, None));
+        assert_eq!(now.variant_name(selected), "default");
+        assert_eq!(selections["body"], ModelRegionSelection { enabled: true, permutation: "base".to_owned() }, "the default permutation");
+        assert!(!selections["arm"].enabled, "hidden by hand");
+
+        let renamed = variants_of(&[("default", "base"), ("multiplayer", "other")]);
+        let now = offered(&model, &renamed);
+        let (selected, selections) = now.carried_over(Some(before), Some(1), &before.selection(Some(1)), (None, None));
+        assert_eq!(now.variant_name(selected), "default");
+        assert_eq!(selections["arm"].permutation, "base", "the mp variant's pick is not the user's");
+    }
+
+    /// After the variant shown was deleted nothing is selected, and the permutations it gave, with one picked over them, are still
+    /// shown: the object starts at its default. The base selection with the same pick stays what it is.
+    #[test]
+    fn a_deleted_variant_leaves_no_picks_behind() {
+        let (model, variants) = (model_of(&["base", "damaged"]), variants_of(&[("default", "base"), ("mp", "other")]));
+        let before = offered(&model, &variants);
+        let mut shown = before.selection(Some(1));
+        shown.get_mut("body").unwrap().permutation = "damaged".to_owned();
+        let left = variants_of(&[("default", "base")]);
+        let (selected, selections) = offered(&model, &left).carried_over(Some(before), None, &shown, (None, None));
+        assert_eq!(selected, Some(0));
+        assert_eq!(selections["body"].permutation, "base");
+
+        let (selected, selections) = before.carried_over(Some(before), None, &shown, (None, None));
+        assert_eq!(selected, None);
+        assert_eq!(selections["body"].permutation, "damaged");
+    }
+
+    /// With a rifle held its clips and those for anything are listed; a seat without any for it keeps all of its own.
+    #[test]
+    fn clips_of_what_is_not_held_are_hidden() {
+        let names = [
+            "combat:rifle:idle",
+            "combat:rifle:pr:idle",
+            "combat:rifle:br:idle",
+            "combat:pistol:idle",
+            "combat:any:airborne",
+            "warthog_d:unarmed:idle",
+            "berserk",
+        ];
+        let clip = |name: &&str| PreviewAnimationEntry { name: (*name).to_owned(), frame_count: 1, kind: "JMM", playable: true };
+        let clips: Vec<_> = names.iter().map(clip).collect();
+        let hidden = |class, kinds: &[&'static str]| {
+            let held = HeldWords { class, kinds: kinds.to_vec() };
+            let hidden = clips_not_for(&clips, &held, &BTreeSet::from(["rifle", "pistol", UNARMED, DUAL]), &BTreeSet::from(["pr", "br"]));
+            hidden.into_iter().map(|index| names[index]).collect::<Vec<_>>()
+        };
+        assert_eq!(hidden("rifle", &["br"]), ["combat:rifle:pr:idle", "combat:pistol:idle"]);
+        assert!(hidden(UNARMED, &[]).is_empty());
     }
 }
