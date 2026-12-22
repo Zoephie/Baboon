@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::TagSource;
 use crate::core::test_kits::{kit_tags, kit_var, skip_missing};
 
 struct WeaponFixture {
@@ -31,45 +32,40 @@ fn check_biped(fixture: &BipedFixture) {
         game: Some(game),
         definitions_root: crate::core::bundled::locate_definitions_root(),
     };
-    let reader = TagReader::new(&source);
-    let kind = HudKind::of(Some(game));
-    let biped = reader.load(fixture.path, "biped", *b"bipd").expect("load the player biped");
-    let mut state = HudPreviewState::default();
-    assert!(
-        has_object_huds(&mut state, &biped, &page, true, &source, DrawRevision::default()),
-        "{game:?}: {page} should have a HUD Preview"
-    );
-    assert_eq!(state.unit.as_deref(), Some(page.as_str()));
-    let (_, choices) = state.choices.as_ref().expect("read HUD choices for the biped page");
-    let choice = &choices[state.choice];
+    let kit = crate::core::source::store::tag_kit(&source, crate::core::bundled::definitions_root());
+    let tags = kit.tags();
+    let kind = HudKind::of(Some(game)).expect("a supported HUD game");
+    let page = PageTag { store: kit.store().id(), group: BIPED, path: fixture.path.to_owned() };
+    let choices = object_page_huds(&tags, &page);
+    let choice = choices.first().expect("the biped page's HUD");
     let label = if game == GameId::HaloReach { "Player HUD" } else { "HUD" };
     assert_eq!(choice.label, label, "{game:?}: the page's default HUD choice");
     assert_eq!(tag_path_key(&choice.path), tag_path_key(fixture.hud), "{game:?}: the page's default HUD");
     assert!(
-        load_hud(&reader, &choice.path, kind, ScreenMode::FullscreenWide).is_some(),
+        kind.load(&tags, &choice.path, ScreenMode::FullscreenWide).is_ok(),
         "{game:?}: cannot load {}",
         choice.path
     );
 
-    let listed = list_hud_weapons(&reader, &biped);
+    let listed = list_hud_weapons(&kit.tags(), &page);
     eprintln!("{game:?}: {} Primary/Backpack choices, {} Secondary",
         listed.len(), if dual_wields(Some(game)) { offered_weapons(&listed, Layer::Secondary).len() } else { 0 });
     for (layer, weapon) in [(Layer::Held, &fixture.primary), (Layer::Backpacked, &fixture.backpack)] {
         let option = offered_weapons(&listed, layer)
             .into_iter()
+            .map(|held| &held.option)
             .find(|option| tag_path_key(&option.path) == tag_path_key(weapon.path))
             .unwrap_or_else(|| panic!("{game:?}: {layer:?} does not offer {}", weapon.path));
-        assert_eq!(option.name, weapon.path.rsplit('/').next().unwrap(), "{game:?}: name for {}", option.path);
-        let tag = reader.load(&option.path, "weapon", *b"weap").expect("load the offered weapon");
+        let tag = tags.tag(option).expect("load the offered weapon");
         let hud = weapon_hud(&tag, game).expect("the offered weapon should reference a HUD");
         assert_eq!(tag_path_key(&hud), tag_path_key(weapon.hud), "{game:?}: HUD for {}", option.path);
-        assert!(load_hud(&reader, &hud, kind, ScreenMode::FullscreenWide).is_some(), "{game:?}: cannot load {hud}");
+        assert!(kind.load(&tags, &hud, ScreenMode::FullscreenWide).is_ok(), "{game:?}: cannot load {hud}");
     }
 
     assert_eq!(dual_wields(Some(game)), fixture.secondary.is_some(), "{game:?}: Secondary row");
     if let Some(backpack_is_dual) = fixture.secondary {
         let secondary = offered_weapons(&listed, Layer::Secondary);
-        let offered = |path| secondary.iter().any(|option| tag_path_key(&option.path) == tag_path_key(path));
+        let offered = |path| secondary.iter().any(|held| tag_path_key(&held.option.path) == tag_path_key(path));
         assert!(!offered(fixture.primary.path), "{game:?}: the rifle must not be offered for Secondary");
         assert_eq!(
             offered(fixture.backpack.path),
@@ -83,30 +79,31 @@ fn check_biped(fixture: &BipedFixture) {
     match game {
         GameId::HaloCe => {
             let flag_path = "weapons/flag/flag";
-            let flag = reader.load(flag_path, "weapon", *b"weap").expect("load the flag weapon");
+            let flag = tags.tag((WEAPON, flag_path)).expect("load the flag weapon");
             assert_eq!(weapon_hud(&flag, game), None);
             assert!(!is_listed(flag_path), "the flag has no HUD and must not be offered");
         }
         GameId::Halo3Odst => {
             // Recon can hold the ordinary SMG, but the stock kit only ships the silenced SMG's HUD.
             let smg_path = "objects/weapons/rifle/smg/smg";
-            let smg = reader.load(smg_path, "weapon", *b"weap").expect("load the ordinary SMG");
+            let smg = tags.tag((WEAPON, smg_path)).expect("load the ordinary SMG");
             let hud = weapon_hud(&smg, game).expect("the ordinary SMG still references a HUD");
             assert_eq!(tag_path_key(&hud), tag_path_key("ui/chud/smg"));
             assert!(
-                load_hud(&reader, &hud, kind, ScreenMode::FullscreenWide).is_none(),
+                kind.load(&tags, &hud, ScreenMode::FullscreenWide).is_err(),
                 "the stock ODST kit should lack the ordinary SMG's HUD"
             );
             assert!(!is_listed(smg_path), "the ordinary SMG's missing HUD excludes it");
 
             // A working HUD alone does not let Recon hold a vehicle-mounted gun.
             let gun_path = "objects/vehicles/banshee/weapon/banshee_gun";
-            let gun = reader.load(gun_path, "weapon", *b"weap").expect("load the Banshee gun");
+            let gun = tags.tag((WEAPON, gun_path)).expect("load the Banshee gun");
             let hud = weapon_hud(&gun, game).expect("the Banshee gun should reference a HUD");
-            assert!(load_hud(&reader, &hud, kind, ScreenMode::FullscreenWide).is_some());
+            assert!(kind.load(&tags, &hud, ScreenMode::FullscreenWide).is_ok());
             assert!(!is_listed(gun_path), "Recon cannot hold the Banshee gun");
         }
-        _ => {}
+        GameId::Halo2 | GameId::Halo2Amp | GameId::Halo3 | GameId::HaloReach
+        | GameId::Halo4 | GameId::Halo5 | GameId::CampaignEvolved => {}
     }
 }
 

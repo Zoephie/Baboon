@@ -1,63 +1,231 @@
 use super::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::app::model_preview::ModelShading;
+use crate::app::model_preview::state::{ModelPreviewState, ModelTagPanelTab, PreviewTab};
 #[cfg(any(target_os = "macos", windows))]
-use crate::app::tests::shots::install_kit_subtree;
-#[cfg(any(target_os = "macos", windows))]
-use crate::app::tests::shots::open_model_page;
+use crate::app::tests::shots::{install_kit_subtree, open_model_page};
+use crate::app::tests::shots::wgpu_render_state;
 use crate::app::tests::typed_edits::press_key;
+#[cfg(any(target_os = "macos", windows))]
+use blam_tags::{TagKey, TagVersion};
+
+/// An app whose previews draw, on a graphics device of the test's own: every
+/// window of it is painted as eframe does, one inside the frame of the first.
+pub(super) struct Drawn {
+    pub(super) h: Harness,
+    render_state: eframe::egui_wgpu::RenderState,
+    other_windows: Rc<RefCell<Vec<OtherWindow>>>,
+}
+
+/// What a window but the first has drawn in an app frame.
+struct OtherWindow {
+    shapes: Vec<egui::epaint::ClippedShape>,
+    textures: Vec<(egui::TextureId, egui::epaint::ImageDelta)>,
+}
+
+/// A tab's preview page: its kit and tag.
+#[derive(Clone, Debug)]
+pub(super) struct PageOf {
+    pub(super) kit: KitId,
+    pub(super) key: String,
+}
+
+impl PageOf {
+    pub(super) fn of<'a>(&self, h: &'a Harness) -> &'a PreviewTab {
+        &h.app.views[self.kit].caches.model_previews[&self.key]
+    }
+
+    pub(super) fn of_mut<'a>(&self, h: &'a mut Harness) -> &'a mut PreviewTab {
+        h.app.views[self.kit].caches.model_previews.get_mut(&self.key).expect("the tag's preview page")
+    }
+
+    /// Which load is on show: another one after every load.
+    fn load(&self, h: &Harness) -> Option<u64> {
+        self.of(h).shown().map(|shown| shown.world.id.get())
+    }
+}
+
+impl Drawn {
+    /// `None`, said, on a machine without a graphics device.
+    pub(super) fn new() -> Option<Self> {
+        let Some(render_state) = wgpu_render_state() else {
+            eprintln!("skipping: no graphics device");
+            return None;
+        };
+        let h = Harness::recording();
+        crate::app::model_preview::next::host::install(&h.ctx, &render_state);
+        let other_windows = keep_other_windows(&h.ctx);
+        Some(Self { h, render_state, other_windows })
+    }
+
+    /// The page of the active kit's tag, which is the only one with a preview.
+    fn only_page(&self) -> PageOf {
+        let kit = self.h.app.model.kits[self.h.app.model.active].id;
+        let mut keys = self.h.app.views[kit].caches.model_previews.keys();
+        let key = keys.next().expect("a preview page").clone();
+        assert_eq!(keys.next(), None, "one preview page");
+        PageOf { kit, key }
+    }
+
+    /// One app frame without input, painted: the renderer draws only then,
+    /// and what it says of its picture is there at the next.
+    pub(super) fn frame(&mut self) {
+        let uploaded = self.recording().textures.len();
+        self.h.frame(Vec::new());
+        let (mut shapes, mut textures) = (Vec::new(), Vec::new());
+        for window in self.other_windows.take() {
+            shapes.push(window.shapes);
+            textures.extend(window.textures);
+        }
+        // Their passes end before the first window's, so what they upload
+        // comes before what that one does.
+        drop(self.recording().textures.splice(uploaded..uploaded, textures));
+        self.h.shoot_wgpu(&self.render_state);
+        for shapes in shapes {
+            let first = std::mem::replace(&mut self.recording().shapes, shapes);
+            self.h.shoot_wgpu(&self.render_state);
+            self.recording().shapes = first;
+        }
+    }
+
+    fn recording(&mut self) -> &mut super::harness::Recording {
+        self.h.recording.as_mut().expect("a recording harness")
+    }
+
+    /// Painted frames until `done`, or a panic naming `what`.
+    pub(super) fn until(&mut self, what: &str, done: impl Fn(&Harness) -> bool) {
+        let started = Instant::now();
+        while !done(&self.h) {
+            assert!(started.elapsed() < WORKER_WAIT, "timed out waiting for {what}; status: {}", self.h.app.model.status);
+            self.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Painted frames until `page` shows a whole picture and nothing it was
+    /// loaded without is missing.
+    pub(super) fn settle(&mut self, page: &PageOf, what: &str) {
+        let waited = format!("{what} to show a whole picture");
+        let whole = |h: &Harness| {
+            let page = page.of(h);
+            let loading = match &page.level {
+                Some(level) => {
+                    assert_eq!(level.failed, None, "{what} did not load");
+                    level.job.is_some()
+                }
+                None => page.object.job.is_some() || page.object.complete.is_some(),
+            };
+            !loading && page.shown().is_some_and(|shown| shown.complete) && page.views.settled()
+        };
+        self.until(&waited, whole);
+        // A pane that is given another size draws at the old one for up to a
+        // quarter of a second.
+        for _ in 0..16 {
+            self.frame();
+        }
+        self.until(&waited, whole);
+    }
+
+    /// Ten app frames without input keep the frame whose draw counters
+    /// were reported. Blitting the retained picture needs no world draws.
+    pub(super) fn assert_rests(&mut self, page: &PageOf, what: &str) {
+        let last = |h: &Harness| {
+            let views = &page.of(h).views;
+            let pane = views.last_pane().expect("a pane");
+            let drawn = Arc::clone(views.frame(pane).expect("the page has drawn"));
+            let calls = views.report(pane, |report| (report.stats.passes, report.stats.draws, report.stats.bytes_uploaded))
+                .expect("the renderer's counts");
+            (drawn, calls)
+        };
+        let (drawn, calls) = last(&self.h);
+        for frame in 1..=10 {
+            self.frame();
+            let (current, current_calls) = last(&self.h);
+            assert!(Arc::ptr_eq(&drawn, &current), "{what} drew again in app frame {frame} at rest");
+            assert_eq!(current_calls, calls, "{what}: draw counts changed in app frame {frame} at rest");
+            assert!(page.of(&self.h).views.settled(), "{what}: whole at rest, app frame {frame}");
+        }
+    }
+}
+
+/// Lets `ctx` open windows beside the first, which a headless context does
+/// not: each is run inside the first one's pass, and what it drew is kept for
+/// [`Drawn::frame`].
+fn keep_other_windows(ctx: &egui::Context) -> Rc<RefCell<Vec<OtherWindow>>> {
+    ctx.set_embed_viewports(false);
+    let windows: Rc<RefCell<Vec<OtherWindow>>> = Rc::default();
+    let kept = Rc::clone(&windows);
+    egui::Context::set_immediate_viewport_renderer(move |ctx, window| {
+        let egui::ImmediateViewport { ids, mut viewport_ui_cb, .. } = window;
+        let mut input = egui::RawInput {
+            viewport_id: ids.this,
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+            time: Some(ctx.input(|input| input.time)),
+            ..Default::default()
+        };
+        let info = input.viewports.entry(ids.this).or_default();
+        info.parent = Some(ids.parent);
+        info.native_pixels_per_point = Some(1.0);
+        let mut output = ctx.run_ui(input, |ui| {
+            viewport_ui_cb(ui);
+        });
+        let mut textures = Vec::new();
+        for (id, deltas) in output.textures_delta.set.drain() {
+            textures.extend(deltas.into_iter().map(|delta| (id, delta)));
+        }
+        output.textures_delta.clear();
+        kept.borrow_mut().push(OtherWindow { shapes: std::mem::take(&mut output.shapes), textures });
+    });
+    windows
+}
 
 /// The preview's snapshot: a camera right of the View menu, then its
-/// scale menu. Pressed, it asks for the frame on screen at the scale's
+/// scale menu. Pressed, it draws the picture on screen again at the scale's
 /// size; once drawn, the image goes to the clipboard and the status bar
 /// says so.
 #[test]
 fn the_camera_copies_the_frame_on_screen_at_its_scale() {
-    use crate::app::model_preview::snapshot::{SnapshotImage, SnapshotPhase, TEST_CLIPBOARD};
-    let mut h = Harness::new();
-    let _kit = model_preview_pane(&mut h);
-    h.idle(4);
+    use crate::app::model_preview::snapshot::{SnapshotPhase, TEST_CLIPBOARD, picture_size, snapshot_size};
+    let Some(mut drawn) = Drawn::new() else { return };
+    let _kit = model_preview_pane(&mut drawn.h);
+    let page = drawn.only_page();
+    drawn.settle(&page, "the model");
     let rect = |h: &Harness, needle: &str| {
         h.painted_rects.iter().find(|(text, _)| text.trim() == needle).map(|(_, rect)| *rect)
     };
-    let view = rect(&h, "View").expect("the View menu");
-    let scale = rect(&h, "1×").expect("the camera, with its scale");
-    let chevron = h.ctx.data(|data| data.get_temp::<egui::Rect>(crate::app::model_preview::snapshot_chevron_id())).expect("its chevron");
+    let view = rect(&drawn.h, "View").expect("the View menu");
+    let scale = rect(&drawn.h, "1×").expect("the camera, with its scale");
+    let chevron = drawn.h.ctx.data(|data| data.get_temp::<egui::Rect>(crate::app::model_preview::snapshot_chevron_id())).expect("its chevron");
     assert!(scale.left() > view.right() + 16.0, "the camera right of View: {view:?} {scale:?}");
     assert!(chevron.left() >= scale.right() && chevron.left() - scale.right() < 16.0, "one button: the chevron joined on its right");
-    let id = h.app.model.kits[0].id;
-    let key = h.app.views[id].caches.model_previews.keys().next().unwrap().clone();
-    fn preview<'a>(h: &'a Harness, id: crate::app::kits::KitId, key: &str) -> &'a crate::app::model_preview::state::ModelPreviewState {
-        &h.app.views[id].caches.model_previews[key]
-    }
-    let points = preview(&h, id, &key).snapshot_source.as_ref().expect("the frame on screen kept").points;
+    let picture = picture_size(&page.of(&drawn.h).views).expect("the picture on screen");
 
     // The camera half: the icon and its scale.
-    h.click_at(scale.center());
-    let SnapshotPhase::Drawing(request) = &preview(&h, id, &key).snapshot else {
-        panic!("asked for a snapshot")
-    };
-    let ppp = h.ctx.pixels_per_point();
-    assert_eq!(request.size, [points.x, points.y].map(|edge| (edge * ppp).round() as i32), "the viewport's size at 1×");
-    // The paint draws it (no GL here): as it leaves its result.
-    request.set_result(Ok(SnapshotImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 0, 0], finish: None }));
-    frames_until(&mut h, "the copy", |h| matches!(preview(h, id, &key).snapshot, SnapshotPhase::Idle));
-    h.idle(4);
+    drawn.h.click_at(scale.center());
+    let [width, height] = picture;
+    let said = format!("Copied the preview to the clipboard ({width} × {height})");
+    drawn.until("the copy", |h| h.painted_contains(&said));
     let copied = TEST_CLIPBOARD.lock().unwrap().take().expect("written to the clipboard");
-    assert_eq!((copied.width, copied.height), (2, 1));
-    assert!(h.painted_contains("Copied the preview to the clipboard (2 × 1)"), "{:?}", h.painted);
+    assert_eq!([copied.width, copied.height], picture.map(|side| side as usize), "the viewport's size at 1×");
+    assert_eq!(copied.rgba.len(), copied.width * copied.height * 4);
+    assert!(matches!(page.of(&drawn.h).snapshot, SnapshotPhase::Idle));
 
     // Past a gigabyte of image, the first press asks; the second copies.
-    h.app.model.prefs.model_preview_snapshot_scale = 25.0;
-    h.idle(4);
-    let scale = rect(&h, "25×").expect("the camera at 25×");
-    h.click_at(scale.center());
-    h.idle(4);
-    assert!(matches!(preview(&h, id, &key).snapshot, SnapshotPhase::Confirming(_)), "asks first");
-    assert!(h.painted.iter().any(|text| text.contains("press the camera again")), "{:?}", h.painted);
-    h.click_at(scale.center());
-    let SnapshotPhase::Drawing(request) = &preview(&h, id, &key).snapshot else {
-        panic!("the second press copies")
-    };
-    assert_eq!(request.size, [points.x, points.y].map(|edge| (edge * ppp * 25.0).round() as i32));
+    drawn.h.app.model.prefs.viewport.snapshot_scale = 25.0;
+    drawn.h.idle(4);
+    let scale = rect(&drawn.h, "25×").expect("the camera at 25×");
+    drawn.h.click_at(scale.center());
+    drawn.h.idle(4);
+    let asked = snapshot_size(picture, 25.0);
+    assert!(matches!(page.of(&drawn.h).snapshot, SnapshotPhase::Confirming(size) if size == asked), "asks first");
+    assert!(drawn.h.painted.iter().any(|text| text.contains("press the camera again")), "{:?}", drawn.h.painted);
+    drawn.h.click_at(scale.center());
+    assert!(matches!(page.of(&drawn.h).snapshot, SnapshotPhase::Drawing { .. }), "the second press copies");
+    // Given up, as its menu's Cancel does: the image is not wanted.
+    page.of_mut(&mut drawn.h).snapshot = SnapshotPhase::Idle;
 }
 
 /// The scale menu: a typed scale past the slider's reach is taken and
@@ -65,13 +233,13 @@ fn the_camera_copies_the_frame_on_screen_at_its_scale() {
 /// text are refused, the scale kept as it was.
 #[test]
 fn the_snapshot_scale_menu_takes_any_scale_above_zero() {
-    let mut h = Harness::new();
-    let _kit = model_preview_pane(&mut h);
-    h.idle(4);
-    let id = h.app.model.kits[0].id;
-    let key = h.app.views[id].caches.model_previews.keys().next().unwrap().clone();
-    let points = h.app.views[id].caches.model_previews[&key].snapshot_source.as_ref().unwrap().points;
-    let ppp = h.ctx.pixels_per_point();
+    use crate::app::model_preview::snapshot::{picture_size, snapshot_size};
+    let Some(mut drawn) = Drawn::new() else { return };
+    let _kit = model_preview_pane(&mut drawn.h);
+    let page = drawn.only_page();
+    drawn.settle(&page, "the model");
+    let picture = picture_size(&page.of(&drawn.h).views).expect("the picture on screen");
+    let mut h = drawn.h;
     let open_menu = |h: &mut Harness| {
         let chevron = h.ctx.data(|data| data.get_temp::<egui::Rect>(crate::app::model_preview::snapshot_chevron_id())).expect("the chevron");
         h.click_at(chevron.center());
@@ -79,13 +247,11 @@ fn the_snapshot_scale_menu_takes_any_scale_above_zero() {
     };
     open_menu(&mut h);
     assert!(h.painted_contains("Snapshot scale"), "{:?}", h.painted);
-    let id_preview = h.app.views[id].caches.model_previews[&key].snapshot.busy();
-    assert!(!id_preview, "the chevron opens the menu; it copies nothing");
-    let size = |scale: f32| [points.x, points.y].map(|edge| (edge * ppp * scale).round() as i32);
-    let shows = |h: &Harness, [width, height]: [i32; 2]| {
-        [width, height].iter().all(|edge| h.painted.iter().any(|text| text.trim() == edge.to_string()))
+    assert!(!page.of(&h).snapshot.busy(), "the chevron opens the menu; it copies nothing");
+    let shows = |h: &Harness, size: [u32; 2]| {
+        size.iter().all(|edge| h.painted.iter().any(|text| text.trim() == edge.to_string()))
     };
-    assert!(shows(&h, size(1.0)), "the size at 1×: {:?}", h.painted);
+    assert!(shows(&h, picture), "the size at 1×: {:?}", h.painted);
     let typed = |h: &mut Harness, text: &str| {
         let label = h.painted_rects.iter().find(|(painted, _)| painted.trim() == "Scale").map(|(_, rect)| *rect).unwrap();
         h.click_at(egui::pos2(label.right() + 40.0, label.center().y));
@@ -95,11 +261,11 @@ fn the_snapshot_scale_menu_takes_any_scale_above_zero() {
         h.idle(4);
     };
     typed(&mut h, "25");
-    assert_eq!(h.app.model.prefs.model_preview_snapshot_scale, 25.0, "past the slider, kept");
+    assert_eq!(h.app.model.prefs.viewport.snapshot_scale, 25.0, "past the slider, kept");
     if !h.painted_contains("Snapshot scale") {
         open_menu(&mut h);
     }
-    assert!(shows(&h, size(25.0)), "the size at 25×: {:?}", h.painted);
+    assert!(shows(&h, snapshot_size(picture, 25.0)), "the size at 25×: {:?}", h.painted);
     // The size boxes: a width typed sets the scale, the height following
     // at the viewport's ratio; a height typed, the width.
     let in_box = |h: &mut Harness, nth: usize, text: &str| {
@@ -115,29 +281,28 @@ fn the_snapshot_scale_menu_takes_any_scale_above_zero() {
         press_key(h, egui::Key::Enter, egui::Modifiers::NONE);
         h.idle(4);
     };
-    let viewport = [points.x * ppp, points.y * ppp];
     in_box(&mut h, 0, "2000");
-    let scale = h.app.model.prefs.model_preview_snapshot_scale;
-    assert!((scale - 2000.0 / viewport[0]).abs() < 1e-4, "the width sets the scale: {scale}");
-    assert!(h.painted.iter().any(|text| text.trim() == ((viewport[1] * scale).round() as i32).to_string()), "the height follows: {:?}", h.painted);
+    let scale = h.app.model.prefs.viewport.snapshot_scale;
+    assert!((scale - 2000.0 / picture[0] as f32).abs() < 1e-4, "the width sets the scale: {scale}");
+    assert!(shows(&h, snapshot_size(picture, scale)), "the height follows: {:?}", h.painted);
     in_box(&mut h, 1, "500");
-    let scale = h.app.model.prefs.model_preview_snapshot_scale;
-    assert!((scale - 500.0 / viewport[1]).abs() < 1e-4, "the height sets the scale: {scale}");
-    assert!(h.painted.iter().any(|text| text.trim() == ((viewport[0] * scale).round() as i32).to_string()), "the width follows: {:?}", h.painted);
+    let scale = h.app.model.prefs.viewport.snapshot_scale;
+    assert!((scale - 500.0 / picture[1] as f32).abs() < 1e-4, "the height sets the scale: {scale}");
+    assert!(shows(&h, snapshot_size(picture, scale)), "the width follows: {:?}", h.painted);
     in_box(&mut h, 0, "12.5");
     assert!(
-        (h.app.model.prefs.model_preview_snapshot_scale - scale).abs() < 1e-6,
+        (h.app.model.prefs.viewport.snapshot_scale - scale).abs() < 1e-6,
         "a fraction of a pixel refused: {} was {scale}",
-        h.app.model.prefs.model_preview_snapshot_scale
+        h.app.model.prefs.viewport.snapshot_scale
     );
-    h.app.model.prefs.model_preview_snapshot_scale = 25.0;
+    h.app.model.prefs.viewport.snapshot_scale = 25.0;
     h.idle(4);
     for refused in ["0", "-2", "abc"] {
         if !h.painted_contains("Snapshot scale") {
             open_menu(&mut h);
         }
         typed(&mut h, refused);
-        assert_eq!(h.app.model.prefs.model_preview_snapshot_scale, 25.0, "{refused:?} refused");
+        assert_eq!(h.app.model.prefs.viewport.snapshot_scale, 25.0, "{refused:?} refused");
     }
 }
 
@@ -147,41 +312,38 @@ fn the_snapshot_scale_menu_takes_any_scale_above_zero() {
 /// Solid because its game draws no textures doesn't change it.
 #[test]
 fn the_preview_opens_on_the_shading_last_picked() {
-    use crate::app::model_preview::ModelShading;
     let mut h = Harness::new();
     let _kit = model_preview_pane(&mut h);
     h.idle(4);
-    assert_eq!(h.app.model.prefs.model_preview_shading, ModelShading::Textured, "Textured to begin with");
+    assert_eq!(h.app.model.prefs.viewport.shading, ModelShading::Textured, "Textured to begin with");
     // The menu's button pads its label.
     let menu = h.painted_rects.iter().find(|(text, _)| text.trim() == "Textured").map(|(_, rect)| *rect).expect("the Shading menu");
     h.click_at(menu.center());
     h.idle(4);
     h.click("Game Shaders", 0);
     h.idle(4);
-    assert_eq!(h.app.model.prefs.model_preview_shading, ModelShading::GameShaders, "the pick kept");
+    assert_eq!(h.app.model.prefs.viewport.shading, ModelShading::GameShaders, "the pick kept");
 
     // A preview made afresh (as for another tag) opens on it.
     let id = h.app.model.kits[0].id;
     let key = h.app.views[id].caches.model_previews.keys().next().unwrap().clone();
-    h.app.views[id].caches.model_previews.insert(
-        key.clone(),
-        crate::app::model_preview::state::ModelPreviewState::loaded_empty_for_test(&key),
-    );
+    let previews = &mut h.app.views[id].caches.model_previews;
+    previews.remove(&key);
+    previews.entry(key.clone()).or_default().active_tab = ModelTagPanelTab::ModelPreview;
+    let page = PageOf { kit: id, key };
     h.idle(4);
-    assert_eq!(h.app.views[id].caches.model_previews[&key].shading(), ModelShading::GameShaders, "opens on it");
+    assert_eq!(page.of(&h).object.shading(), ModelShading::GameShaders, "opens on it");
 
     // A game's own fallback isn't a pick.
-    if let Some(state) = h.app.views[id].caches.model_previews.get_mut(&key) {
-        state.set_shading(ModelShading::Solid);
-    }
+    page.of_mut(&mut h).object.set_shading(ModelShading::Solid);
     h.idle(4);
-    assert_eq!(h.app.model.prefs.model_preview_shading, ModelShading::GameShaders, "kept as picked");
+    assert_eq!(h.app.model.prefs.viewport.shading, ModelShading::GameShaders, "kept as picked");
 }
 
 /// Refresh Model sits in the viewport's header, left of the Shading
-/// menu, not in the sidebar, and pressing it loads the preview again.
+/// menu, not in the sidebar.
 #[test]
-fn refresh_model_is_in_the_viewport_header_and_reloads() {
+fn refresh_model_is_in_the_viewport_header() {
     let mut h = Harness::new();
     let _kit = model_preview_pane(&mut h);
     let rect_of = |h: &Harness, needle: &str| {
@@ -217,7 +379,7 @@ fn refresh_model_is_in_the_viewport_header_and_reloads() {
     // Reset. The sidebar starts 36 points left of the card's title (8 of
     // padding, a 24-point toggle and a 4-point gap), and the panel's
     // border and padding before that.
-    let sidebar_right = setup.left() - 36.0 - inset + h.app.model.prefs.model_setup_width;
+    let sidebar_right = setup.left() - 36.0 - inset + h.app.model.prefs.viewport.setup_width;
     let reset = h.ctx.viewport(|viewport| {
         viewport
             .prev_pass
@@ -239,91 +401,176 @@ fn refresh_model_is_in_the_viewport_header_and_reloads() {
         "Reset {reset:?} in the padding of a sidebar ending at {sidebar_right}"
     );
     assert!((refresh.center().y - title.center().y).abs() < 4.0, "not on the header row");
-    let id = h.app.model.kits[h.app.model.active].id;
-    // The geometry the page shows, once loaded: every load gets a new
-    // id. A small model can load again within the click's frames, so
-    // the check is that it's not the same load, not that it's loading.
-    let loaded = |h: &Harness| {
-        let previews = &h.app.views[id].caches.model_previews;
-        let (key, state) = previews.iter().next().unwrap();
-        let data = state.data.as_ref().and_then(|data| data.as_ref().ok());
-        data.filter(|_| !state.needs_preview_load(key)).map(|data| data.geometry_id)
-    };
-    let before = loaded(&h);
-    assert!(before.is_some());
-    h.click("Refresh Model", 0);
-    assert_ne!(loaded(&h), before, "Refresh Model left the same load in place");
 }
 
-/// Switching Game Shaders loads the model again, and only the viewport
-/// waits on it: the header keeps its buttons rather than the bare title,
-/// and the sidebar keeps its cards, every pass until the load lands.
+/// Refresh Model loads a model again that is loaded as it was asked for.
+#[test]
+fn refresh_model_loads_the_model_again() {
+    let Some(mut drawn) = Drawn::new() else { return };
+    let _kit = model_preview_pane(&mut drawn.h);
+    let page = drawn.only_page();
+    drawn.settle(&page, "the model");
+    let initial = page.load(&drawn.h);
+    let refresh = drawn.h.painted_rects.iter().find(|(text, _)| text.trim() == "Refresh Model").map(|(_, rect)| rect.center());
+    let refresh = refresh.unwrap_or_else(|| panic!("no Refresh Model: {:?}", drawn.h.painted));
+    // Looked at after every frame: a small model is loaded again in a few.
+    let mut asked = false;
+    for events in [
+        vec![pointer_at(refresh - egui::vec2(4.0, 0.0))],
+        vec![pointer_at(refresh)],
+        vec![primary(refresh, true)],
+        vec![primary(refresh, false)],
+        Vec::new(),
+    ] {
+        drawn.h.frame(events);
+        asked |= page.of(&drawn.h).object.job.is_some();
+    }
+    assert!(asked, "Refresh Model left the same load in place");
+    drawn.until("the refreshed model", |h| page.load(h).is_some_and(|load| Some(load) != initial));
+    drawn.settle(&page, "the refreshed model");
+}
+
+/// Switching Game Shaders loads the model again, and nothing on the page
+/// waits for it: the header keeps its buttons rather than the bare title,
+/// the sidebar keeps its cards and the viewport the old model, every frame
+/// until the load lands.
 #[test]
 fn a_game_shaders_switch_keeps_the_page_while_the_model_reloads() {
-    let mut h = Harness::new();
-    let _kit = model_preview_pane(&mut h);
-    fn state(h: &mut Harness) -> &mut crate::app::model_preview::state::ModelPreviewState {
-        let id = h.app.model.kits[h.app.model.active].id;
-        h.app.views[id]
-            .caches
-            .model_previews
-            .values_mut()
-            .next()
-            .unwrap()
-    }
+    let Some(mut drawn) = Drawn::new() else { return };
+    let _kit = model_preview_pane(&mut drawn.h);
+    let page = drawn.only_page();
+    drawn.settle(&page, "the model");
+    let before = page.load(&drawn.h);
     let painted = |h: &Harness, needle: &str| h.painted.iter().any(|text| text.trim() == needle);
-    assert!(painted(&h, "Refresh Model") && painted(&h, "Permutations"));
-    state(&mut h).game_shaders = true;
-    // The pass that asks for the load, then passes with it out: its
-    // answer is held off by taking it for a superseded one.
-    for pass in 0..4 {
-        h.frame(Vec::new());
-        assert!(painted(&h, "Refresh Model"), "the header lost its buttons: {:?}", h.painted);
-        assert!(painted(&h, "Permutations"), "the sidebar lost its cards: {:?}", h.painted);
-        if pass == 0 {
-            assert!(state(&mut h).reloading.is_some(), "the old model was not held aside");
-            state(&mut h).preview_load_id = Some(u64::MAX);
-        }
-    }
-    // Asked for again, it lands, and the old model goes.
-    state(&mut h).preview_load_id = None;
-    for _ in 0..400 {
-        h.frame(Vec::new());
-        let key = state(&mut h).loaded_key.clone().unwrap();
-        if !state(&mut h).needs_preview_load(&key) {
+    assert!(painted(&drawn.h, "Refresh Model") && painted(&drawn.h, "Permutations"));
+    page.of_mut(&mut drawn.h).object.set_shading(ModelShading::GameShaders);
+    let started = Instant::now();
+    let mut asked = false;
+    loop {
+        drawn.frame();
+        let loading = page.of(&drawn.h).object.job.is_some();
+        if asked && !loading {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        asked |= loading;
+        assert!(painted(&drawn.h, "Refresh Model"), "the header lost its buttons: {:?}", drawn.h.painted);
+        assert!(painted(&drawn.h, "Permutations"), "the sidebar lost its cards: {:?}", drawn.h.painted);
+        assert_eq!(page.load(&drawn.h), before, "the old model stays until the new one is there");
+        assert!(started.elapsed() < WORKER_WAIT, "asked for another load: {asked}, which never landed");
+        std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(state(&mut h).reloading.is_none(), "the old model was kept past its load");
 }
 
-/// A loaded model's viewport draws it: the page holds the model's data
-/// out of its state while it draws, and asked of the state then, the
-/// viewport took itself for reloading and showed loading rings forever.
-/// Drawn, the viewport queues the wgpu object view's paint callback once
-/// the view's draws have built; the control, the same page with no
-/// renderer installed, queues none, so the callback is the view's. Skipped
-/// with no wgpu adapter.
+/// A loaded model's viewport draws it, and once its picture is whole draws
+/// nothing until something changes. The control, the same page with no
+/// renderer installed, adds no paint callback, so the callback is the
+/// view's. Skipped with no wgpu adapter.
 #[test]
-fn a_loaded_models_viewport_draws_instead_of_waiting() {
-    let painted = |h: &Harness| {
-        h.recording.as_ref().unwrap().shapes.iter().any(|clipped| matches!(clipped.shape, egui::Shape::Callback(_)))
-    };
+fn a_loaded_models_viewport_draws_and_then_rests() {
     let mut bare = Harness::recording();
     let _bare_kit = model_preview_pane(&mut bare);
     bare.frame(Vec::new());
-    assert!(!painted(&bare), "control: no renderer installed, no view painted");
+    assert!(bare.paint_callback_rects().is_empty(), "control: no renderer installed, no view painted");
 
-    let Some(render_state) = crate::app::tests::shots::wgpu_render_state() else {
-        eprintln!("skip: no wgpu adapter");
-        return;
+    let Some(mut drawn) = Drawn::new() else { return };
+    let _kit = model_preview_pane(&mut drawn.h);
+    let page = drawn.only_page();
+    let object = ModelPreviewState::loaded_with_shaders_for_test(&page.key, &[(b"rmsh", "shaders\\smoke")]);
+    show_object_page(&mut drawn.h, &page.key, object);
+    drawn.settle(&page, "the model");
+    assert_eq!(drawn.h.paint_callback_rects().len(), 1, "one callback for the viewport");
+    drawn.assert_rests(&page, "the model");
+}
+
+/// A preview's tab moved to another place of the layout, to a window of its
+/// own and back goes on as the view it was: what its camera led to stays, and
+/// nothing is loaded again.
+#[test]
+fn a_moved_tab_keeps_its_view() {
+    let Some(mut drawn) = Drawn::new() else { return };
+    let kit = crate::app::loose_fixture::LooseKit::new("moved_preview", "halo3_mcc");
+    kit.write_mcc("objects\\smoke", "render_model", |_| {});
+    kit.write_mcc("objects\\other", "biped", |_| {});
+    kit.install(&mut drawn.h.app);
+    drawn.h.frame(Vec::new());
+    kit.open(&mut drawn.h.app, "objects\\other.biped");
+    let key = kit.open(&mut drawn.h.app, "objects\\smoke.render_model");
+    show_object_page(&mut drawn.h, &key, ModelPreviewState::loaded_empty_for_test(&key));
+    let active = drawn.h.app.model.active;
+    let page = PageOf { kit: drawn.h.app.model.kits[active].id, key };
+    drawn.settle(&page, "the model");
+    let load = page.load(&drawn.h);
+    let view = page.of(&drawn.h).views.last_pane().expect("a view");
+    let place = |h: &Harness| h.app.views[page.kit].tag_trees.tile_for_key(&page.key).expect("the tab is open");
+    let mut stands = place(&drawn.h);
+    let mut moved = |drawn: &mut Drawn, to: &str| {
+        let now = place(&drawn.h);
+        assert_ne!(now, stands, "moved {to}");
+        stands = now;
+        // Which view a pane is shows once the frame of the move is over.
+        for _ in 0..3 {
+            drawn.frame();
+        }
+        drawn.settle(&page, to);
+        assert_eq!(page.of(&drawn.h).views.last_pane(), Some(view), "the same view {to}");
+        assert_eq!(page.load(&drawn.h), load, "not loaded again {to}");
+        drawn.assert_rests(&page, to);
     };
-    let mut h = Harness::recording();
-    crate::app::model_preview::next::host::install(&h.ctx, Some(&render_state));
-    let _kit = model_preview_pane(&mut h);
-    // The view's draws build in the background, then it paints.
-    frames_until(&mut h, "the viewport to paint the model", painted);
+
+    drawn.h.app.kit_and_view(active).close_tag_pane(&page.key);
+    drawn.h.app.kit_and_view(active).open_tag_pane_beside(&page.key);
+    moved(&mut drawn, "in a split beside the other tab");
+    let first = drawn.h.app.windows.active_id();
+    drawn.h.app.move_tab_to_window(page.kit, &page.key, None);
+    moved(&mut drawn, "in a second window");
+    drawn.h.app.move_tab_to_window(page.kit, &page.key, Some(first));
+    moved(&mut drawn, "back in the first window");
+}
+
+/// A level in a second window, opened long after the first window drew its
+/// own preview: both get whole pictures and keep them. Neither window's
+/// frames count for what the renderer keeps of the other's view.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_level_in_a_second_window_and_a_model_in_the_first_both_rest() {
+    let root = crate::core::test_kits::kit_tags(GameId::Halo3);
+    let scenario = root.join("levels/multi/guardian/guardian.scenario");
+    if !scenario.exists() {
+        return crate::core::test_kits::skip_missing_kit_file(GameId::Halo3.as_str(), &scenario);
+    }
+    let Some(mut drawn) = Drawn::new() else { return };
+    let _kit = model_preview_pane(&mut drawn.h);
+    let model = drawn.only_page();
+    drawn.settle(&model, "the model");
+    drawn.h.idle(130);
+
+    drawn.h.app.add_kit();
+    let entries = install_kit_subtree(&mut drawn.h, &root, GameId::Halo3, "levels/multi/guardian");
+    let key = entries.iter().find(|entry| entry.display_path.ends_with("guardian.scenario")).expect("the level").key.clone();
+    let level = PageOf { kit: drawn.h.app.model.active_kit_id(), key };
+    drawn.h.app.select_entry(level.key.clone(), &drawn.h.ctx.clone());
+    drawn.until("the scenario to open", |h| h.app.model.kits[h.app.model.active].parsed_tags.contains_key(&level.key));
+    let tab = drawn.h.app.views[level.kit].caches.model_previews.entry(level.key.clone()).or_default();
+    tab.active_tab = ModelTagPanelTab::ModelPreview;
+    drawn.settle(&level, "the level alone in front");
+    // Hold the clock after the load has selected the game's timing rules.
+    level.of_mut(&mut drawn.h).clock.set_paused(true);
+    drawn.frame();
+    drawn.settle(&level, "the paused level");
+    drawn.assert_rests(&level, "the paused level");
+
+    let view = level.of(&drawn.h).views.last_pane();
+    let first = drawn.h.app.windows.active_id();
+    let second = drawn.h.app.windows.open_child();
+    drawn.h.app.move_kit_to_window(level.kit, first, second);
+    for _ in 0..3 {
+        drawn.frame();
+    }
+    drawn.settle(&level, "the level in the second window");
+    drawn.settle(&model, "the model in the first window");
+    assert_eq!(level.of(&drawn.h).views.last_pane(), view, "the level's view went along");
+    drawn.assert_rests(&level, "the level in the second window");
+    drawn.assert_rests(&model, "the model in the first window");
 }
 
 /// The sidebar's left edge drags its width, which is saved and kept
@@ -340,27 +587,27 @@ fn dragging_the_model_setup_edge_sets_and_saves_its_width() {
             .map(|(_, rect)| *rect)
             .expect("the sidebar's first card's title")
     };
-    assert_eq!(h.app.model.prefs.model_setup_width, DEFAULT_MODEL_SETUP_WIDTH);
+    assert_eq!(h.app.model.prefs.viewport.setup_width, DEFAULT_MODEL_SETUP_WIDTH);
     // Inside the sidebar's header: nothing changes.
     let title = setup_title(&h);
     h.drag(title.center(), egui::vec2(-100.0, 0.0));
-    assert_eq!(h.app.model.prefs.model_setup_width, DEFAULT_MODEL_SETUP_WIDTH);
+    assert_eq!(h.app.model.prefs.viewport.setup_width, DEFAULT_MODEL_SETUP_WIDTH);
     // The gap left of the card (the title sits past 8 points of header
     // padding and a 24-point toggle with its 8-point gap; then the
     // 8-point gap): wider by what it moved.
     let edge = egui::pos2(title.left() - 44.0, title.center().y + 100.0);
     h.drag(edge, egui::vec2(-100.0, 0.0));
-    let widened = h.app.model.prefs.model_setup_width;
+    let widened = h.app.model.prefs.viewport.setup_width;
     assert!((widened - (DEFAULT_MODEL_SETUP_WIDTH + 100.0)).abs() < 1.0, "{widened}");
     assert!((setup_title(&h).left() - (title.left() - 100.0)).abs() < 1.0);
     // Far to the right: no narrower than its least.
     let edge = egui::pos2(setup_title(&h).left() - 44.0, edge.y);
     h.drag(edge, egui::vec2(2_000.0, 0.0));
-    assert_eq!(h.app.model.prefs.model_setup_width, MIN_MODEL_SETUP_WIDTH);
+    assert_eq!(h.app.model.prefs.viewport.setup_width, MIN_MODEL_SETUP_WIDTH);
     // Far to the left: the viewport keeps its least width.
     let edge = egui::pos2(setup_title(&h).left() - 44.0, edge.y);
     h.drag(edge, egui::vec2(-3_000.0, 0.0));
-    let widest = h.app.model.prefs.model_setup_width;
+    let widest = h.app.model.prefs.viewport.setup_width;
     assert!(widest > DEFAULT_MODEL_SETUP_WIDTH + 400.0, "{widest}");
     assert!(widest < SCREEN.x - 320.0, "{widest}");
 }
@@ -403,99 +650,125 @@ fn the_model_preview_tab_fills_the_pane_without_scrolling() {
     assert_eq!(after, Some(before), "a short pane scrolled");
 }
 
-/// A real model's preview notes every tag file its jobs read, its
-/// shaders and bitmaps among them: what a save or the folder watch checks
-/// to reload it. Reads the kit only. With `BLAM_TEST_H3EK` naming the
+#[cfg(any(target_os = "macos", windows))]
+const RENDER_METHOD: u32 = u32::from_be_bytes(*b"rmsh");
+
+/// The kit named by the environment variable `var`, with the kit's own
+/// separators, as a folder load names its tags.
+#[cfg(any(target_os = "macos", windows))]
+fn kit_from(var: &str) -> Option<std::path::PathBuf> {
+    let Ok(root) = std::env::var(var) else {
+        eprintln!("skipping: {var} is not set");
+        return None;
+    };
+    Some(std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR)))
+}
+
+/// Halo 3's butterfly on its Model Preview tab, loaded and drawn by the
+/// game's shaders, and the tags beside it. With `BLAM_TEST_H3EK` naming the
 /// kit's tags.
+#[cfg(any(target_os = "macos", windows))]
+fn butterfly() -> Option<(Drawn, Vec<TagEntry>, PageOf)> {
+    let root = kit_from("BLAM_TEST_H3EK")?;
+    let mut drawn = Drawn::new()?;
+    drawn.h.frame(Vec::new());
+    drawn.h.app.model.prefs.viewport.shading = ModelShading::GameShaders;
+    let entries = install_kit_subtree(&mut drawn.h, &root, GameId::Halo3, "objects/characters/ambient_life");
+    let key = open_model_page(&mut drawn.h, &entries, "butterfly_b/butterfly_b.render_model");
+    let page = PageOf { kit: drawn.h.app.model.active_kit_id(), key };
+    Some((drawn, entries, page))
+}
+
+/// The first tag of `group` that `page` was made from, and the version it
+/// was read at.
+#[cfg(any(target_os = "macos", windows))]
+fn read_of(h: &Harness, page: &PageOf, group: u32) -> Option<(TagKey, TagVersion)> {
+    let reads = page.of(h).reads()?;
+    let mut read = reads.iter().filter(|(tag, version)| tag.group == group && !matches!(version, TagVersion::Missing));
+    read.next().map(|(tag, version)| (tag.clone(), version.clone()))
+}
+
+/// Whether `page` shows `tag` as `version` has it, and waits for no load.
+#[cfg(any(target_os = "macos", windows))]
+fn shows_version(h: &Harness, page: &PageOf, tag: &TagKey, version: &TagVersion) -> bool {
+    let page = page.of(h);
+    page.object.job.is_none() && page.reads().and_then(|reads| reads.get(tag)).is_some_and(|read| read.same(version))
+}
+
+/// Changes nothing in the open tag `key` of the active kit, as an edit of its
+/// own, and returns the version it then has.
+#[cfg(any(target_os = "macos", windows))]
+fn edit_in_memory(h: &mut Harness, key: &str) -> TagVersion {
+    let active = h.app.model.active;
+    let document = h.app.model.kits[active].parsed_tags.get_mut(key).expect("the tag is open");
+    let committed = document.test_edit(|_| {});
+    let version = document.version();
+    h.app.commit_documents(active, vec![(key.to_owned(), committed)]);
+    version
+}
+
+/// A real model's preview notes every tag its jobs read, its shaders and
+/// bitmaps among them: what a save or the folder watch checks to load it
+/// again. Reads the kit only.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn model_preview_reads_note_a_real_models_shaders_and_bitmaps() {
-    let Ok(root) = std::env::var("BLAM_TEST_H3EK") else {
-        eprintln!("skipping: BLAM_TEST_H3EK is not set");
-        return;
-    };
-    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
-    let mut h = Harness::recording();
-    h.frame(Vec::new());
-    let folder = "objects/characters/ambient_life/butterfly_b";
-    let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, folder);
-    let key = open_model_page(&mut h, &entries, &format!("{folder}/butterfly_b.render_model"));
-    let id = h.app.model.kits[h.app.model.active].id;
-    let read = |h: &Harness, extension: &str| {
-        h.app.views[id].caches.model_previews[&key].reads.contains_extension(extension)
-    };
-    let started = Instant::now();
-    while !(read(&h, "shader") && read(&h, "bitmap")) {
-        assert!(started.elapsed() < WORKER_WAIT, "the preview never read its shaders and bitmaps");
-        h.frame(Vec::new());
-        std::thread::sleep(Duration::from_millis(10));
+    let Some((drawn, _, page)) = butterfly() else { return };
+    for group in [b"mode", b"rmsh", b"bitm"] {
+        let name = String::from_utf8_lossy(group);
+        let read = read_of(&drawn.h, &page, u32::from_be_bytes(*group));
+        assert!(matches!(read, Some((_, TagVersion::File(_)))), "no {name} noted: {read:?}");
     }
-    assert!(read(&h, "render_model"));
 }
 
 /// With View > Show Unsaved Edits on, a real preview draws its shader's
-/// unsaved edits: an edit made in memory loads the model again, reading
-/// the shader from the document; closing the shader without saving loads
-/// it from the file again. Nothing is written to the kit. With
-/// `BLAM_TEST_H3EK` naming the kit's tags.
+/// unsaved edits: an edit made in memory reads the shader from the document;
+/// closing the shader without saving reads it from the file again. Nothing is
+/// written to the kit.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_real_preview_draws_and_drops_a_shaders_unsaved_edits() {
-    use crate::core::source::reads::{ReadAs, file_key};
-    let Ok(root) = std::env::var("BLAM_TEST_H3EK") else {
-        eprintln!("skipping: BLAM_TEST_H3EK is not set");
-        return;
-    };
-    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
-    let mut h = Harness::recording();
-    h.frame(Vec::new());
-    h.app.model.prefs.model_preview_unsaved_edits = true;
-    let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, "objects/characters/ambient_life");
-    let key = open_model_page(&mut h, &entries, "butterfly_b/butterfly_b.render_model");
-    let id = h.app.model.kits[h.app.model.active].id;
-    let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
-        let started = Instant::now();
-        while !done(h) {
-            assert!(started.elapsed() < WORKER_WAIT, "timed out waiting for {what}");
-            h.frame(Vec::new());
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    };
-    wait(&mut h, "the shader to be read", &|h| {
-        h.app.views[id].caches.model_previews[&key].reads.contains_extension("shader")
-    });
-    let shader_file = h.app.views[id].caches.model_previews[&key]
-        .reads
-        .keys()
-        .into_iter()
-        .find(|file| file.ends_with(".shader"))
-        .unwrap();
+    let Some((mut drawn, entries, page)) = butterfly() else { return };
+    drawn.h.app.model.prefs.viewport.unsaved_edits = true;
+    let (tag, file) = read_of(&drawn.h, &page, RENDER_METHOD).expect("its shader was read");
+    let active = drawn.h.app.model.active;
+    let tags = drawn.h.app.model.kits[active].source.as_ref().expect("the kit").tags.clone();
     let shader = entries
         .iter()
-        .find(|entry| matches!(&entry.location, TagEntryLocation::LooseFile(path) if file_key(path) == shader_file))
+        .find(|entry| crate::core::source::store::tag_key(&tags, entry) == tag)
         .expect("the shader is in the kit")
         .key
         .clone();
-    let shader_path = std::path::PathBuf::from(&shader_file);
-    let active = h.app.model.active;
     // Beside the preview, as when tuning a shader while watching it.
-    h.app.kit_and_view(active).open_tag_pane_beside(&shader);
-    h.app.load_tag_in(active, shader.clone(), &h.ctx.clone(), false);
-    wait(&mut h, "the shader to open", &|h| h.app.model.kits[active].parsed_tags.contains_key(&shader));
+    drawn.h.app.kit_and_view(active).open_tag_pane_beside(&shader);
+    drawn.h.app.load_tag_in(active, shader.clone(), &drawn.h.ctx.clone(), false);
+    frames_until(&mut drawn.h, "the shader to open", |h| h.app.model.kits[active].parsed_tags.contains_key(&shader));
 
-    h.app.model.kits[active].parsed_tags.get_mut(&shader).unwrap().dirty.touch();
-    let stamp = h.app.model.kits[active].parsed_tags[&shader].content_stamp();
-    wait(&mut h, "the preview to draw the edits", &|h| {
-        let state = &h.app.views[id].caches.model_previews[&key];
-        state.reads.read_as(&shader_path) == Some(ReadAs::Edits(stamp)) && !state.needs_preview_load(&key)
-    });
+    let edited = edit_in_memory(&mut drawn.h, &shader);
+    drawn.until("the preview to draw the edits", |h| shows_version(h, &page, &tag, &edited));
 
     // Closed without saving.
-    h.app.kit_and_view(active).drop_document(&shader);
-    wait(&mut h, "the preview to draw the file again", &|h| {
-        let state = &h.app.views[id].caches.model_previews[&key];
-        matches!(state.reads.read_as(&shader_path), Some(ReadAs::Disk(_))) && !state.needs_preview_load(&key)
-    });
+    drawn.h.app.kit_and_view(active).drop_document(&shader);
+    drawn.until("the preview to draw the file again", |h| shows_version(h, &page, &tag, &file));
+}
+
+/// A tag edited while its preview loads is not lost, whichever of the two
+/// contents the load has read: the page ends up made from the edited one.
+/// Nothing is written to the kit.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_tag_edited_while_its_preview_loads_is_loaded_again() {
+    let Some((mut drawn, entries, page)) = butterfly() else { return };
+    let active = drawn.h.app.model.active;
+    let tags = drawn.h.app.model.kits[active].source.as_ref().expect("the kit").tags.clone();
+    let entry = entries.iter().find(|entry| entry.key == page.key).expect("the model's entry");
+    let tag = crate::core::source::store::tag_key(&tags, entry);
+    page.of_mut(&mut drawn.h).object.set_shading(ModelShading::Textured);
+    drawn.until("another load to start", |h| page.of(h).object.job.is_some());
+    let edited = edit_in_memory(&mut drawn.h, &page.key);
+    drawn.until("the preview to be made from the edited tag", |h| shows_version(h, &page, &tag, &edited));
+    drawn.settle(&page, "the edited model");
+    assert_eq!(page.of(&drawn.h).object.shading(), ModelShading::Textured, "with the choice the load was for");
 }
 
 /// Refresh Bitmap reads the tag from disk again: a bitmap reimported
@@ -527,7 +800,7 @@ fn refresh_bitmap_shows_the_bitmap_changed_on_disk() {
     let decoded = |h: &Harness| {
         h.app.views[id].caches.bitmap_previews.get(&key).and_then(|preview| {
             preview.decoded.as_ref().and_then(|data| data.as_ref().ok()).map(|data| {
-                (data.width, data.height, data.rgba.clone())
+                (data.width, data.height, data.rgba())
             })
         })
     };
@@ -566,12 +839,7 @@ fn refresh_bitmap_shows_the_bitmap_changed_on_disk() {
     assert_eq!(h.app.model.status, "Bitmap refreshed from disk");
 
     // Unsaved edits grey it out rather than drop them.
-    h.app.model.kits[h.app.model.active]
-        .parsed_tags
-        .get_mut(&key)
-        .unwrap()
-        .dirty
-        .touch();
+    h.app.model.kits[h.app.model.active].parsed_tags.get_mut(&key).unwrap().test_touch();
     h.idle(3);
     assert_eq!(
         h.app.views[id].caches.bitmap_previews[&key].refresh,
@@ -582,33 +850,27 @@ fn refresh_bitmap_shows_the_bitmap_changed_on_disk() {
 
 /// Halo 2's brute biped, Game Shaders on and a clip playing, switched to
 /// its lowest level of detail: only the viewport changes. The sidebar's
-/// cards and the player stay as they were, frame by frame, while the
-/// model loads and while its materials, collision and physics, weapons
-/// and clip follow. With `BLAM_TEST_H2EK` naming the kit's tags.
+/// cards and the player stay as they were, frame by frame, until the model
+/// with its materials, weapons and clip is there. With `BLAM_TEST_H2EK`
+/// naming the kit's tags.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_level_of_detail_switch_keeps_the_page_steady() {
-    let Ok(root) = std::env::var("BLAM_TEST_H2EK") else {
-        eprintln!("skipping: BLAM_TEST_H2EK is not set");
-        return;
-    };
-    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
-    let mut h = Harness::recording();
+    let Some(root) = kit_from("BLAM_TEST_H2EK") else { return };
+    let Some(mut drawn) = Drawn::new() else { return };
     // Tall enough for every card it watches, the Materials card's header
     // among them.
-    h.screen = egui::vec2(SCREEN.x, SCREEN.y + 200.0);
-    h.frame(Vec::new());
+    drawn.h.screen = egui::vec2(SCREEN.x, SCREEN.y + 200.0);
+    drawn.h.frame(Vec::new());
+    drawn.h.app.model.prefs.viewport.shading = ModelShading::GameShaders;
     // Kits lay the brute out either way.
     let folder = ["objects/characters/brute", "objects/characters/covenant/brute"]
         .into_iter()
         .find(|folder| folder.split('/').fold(root.clone(), |path, name| path.join(name)).is_dir())
         .expect("the kit's brute");
-    let entries = install_kit_subtree(&mut h, &root, GameId::Halo2, folder);
-    let key = open_model_page(&mut h, &entries, &format!("{folder}/brute.biped"));
-    let id = h.app.model.kits[h.app.model.active].id;
-    let state = h.app.views[id].caches.model_previews.get_mut(&key).unwrap();
-    state.set_shading(crate::app::model_preview::ModelShading::GameShaders);
-    let started = Instant::now();
+    let entries = install_kit_subtree(&mut drawn.h, &root, GameId::Halo2, folder);
+    let key = open_model_page(&mut drawn.h, &entries, &format!("{folder}/brute.biped"));
+    let page = PageOf { kit: drawn.h.app.model.active_kit_id(), key };
     let watch = [
         "Permutations", "Weapons", "Effects", "Object Functions", "Primary", "body",
         "Animation Player", "combat:rifle:idle", "physics",
@@ -620,48 +882,37 @@ fn a_level_of_detail_switch_keeps_the_page_steady() {
             .filter(|label| h.painted.iter().any(|text| text.contains(label)))
             .collect()
     };
+    let clips = page.of(&drawn.h).object.loaded_object().expect("the brute is loaded").entries.clone();
+    let clip = clips.iter().position(|clip| clip.name.contains("rifle:idle"));
+    assert!(clip.is_some(), "the brute has an idle with a rifle");
+    page.of_mut(&mut drawn.h).object.animation.pick(clip);
     // Settled: Game Shaders' cards drawn and the clip playing.
-    let mut picked = false;
-    loop {
-        h.frame(Vec::new());
-        let state = h.app.views[id].caches.model_previews.get_mut(&key).unwrap();
-        if !picked
-            && !state.needs_preview_load(&key)
-            && let Some(Ok(data)) = &state.data
-            && let Some(animations) = &data.animations
-        {
-            state.animation.selected =
-                animations.iter().position(|entry| entry.name.contains("rifle:idle"));
-            picked = true;
-        }
-        let now = shown(&h);
-        if now.contains(&"Object Functions") && now.contains(&"combat:rifle:idle") {
-            break;
-        }
-        assert!(started.elapsed().as_secs() < 120, "never settled: {now:?}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    h.idle(30);
-    let before = shown(&h);
+    drawn.until("the cards and the clip", |h| {
+        let now = shown(h);
+        let object = &page.of(h).object;
+        now.contains(&"Object Functions") && now.contains(&"combat:rifle:idle") && object.animation.clip.is_some()
+    });
+    drawn.settle(&page, "the brute");
+    let before = shown(&drawn.h);
     assert!(!before.contains(&"physics"), "the physics overlay is no region: {before:?}");
-    h.app.views[id].caches.model_previews.get_mut(&key).unwrap().detail_level = Some(0);
+    let load = page.load(&drawn.h);
+    page.of_mut(&mut drawn.h).object.detail_level = Some(0);
     let started = Instant::now();
     let mut frame = 0;
     loop {
-        h.frame(Vec::new());
-        assert_eq!(shown(&h), before, "frame {frame} of the switch");
-        let state = &h.app.views[id].caches.model_previews[&key];
-        if !state.needs_preview_load(&key) && state.settling.is_none() {
+        drawn.frame();
+        assert_eq!(shown(&drawn.h), before, "frame {frame} of the switch");
+        let now = page.load(&drawn.h);
+        assert!(now.is_some(), "frame {frame} of the switch: the old model stays until the new one is there");
+        let object = &page.of(&drawn.h).object;
+        if now != load && object.job.is_none() && object.animation.clip.is_some() {
             break;
         }
-        assert!(started.elapsed().as_secs() < 120, "the switch never settled");
+        assert!(started.elapsed() < WORKER_WAIT, "the switch never settled");
         frame += 1;
         std::thread::sleep(Duration::from_millis(5));
     }
-    // The page drawn live again is the page it held.
-    h.idle(30);
-    assert_eq!(shown(&h), before, "after the switch");
-    let state = &h.app.views[id].caches.model_previews[&key];
-    assert_eq!(state.loaded.detail_level, Some(0));
-    assert!(frame > 0, "the switch loaded nothing");
+    drawn.settle(&page, "the brute at its lowest level of detail");
+    assert_eq!(shown(&drawn.h), before, "after the switch");
+    assert_eq!(page.of(&drawn.h).object.detail_level, Some(0));
 }

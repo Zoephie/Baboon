@@ -2,12 +2,13 @@
 //! Run this ignored test in its own process under an external timeout: a
 //! blocked UI frame cannot reach an assertion in the test loop.
 
-use super::{Frame, GameId, Harness, ModelShading, PlaybackKey, SETUP_TIMEOUT, ViewportResources, Window};
-use super::{entry_ending_with, frames_until, install_kit_subtree, last_view_settled, preview};
+use super::{Frame, GameId, Harness, ModelShading, PlaybackKey, SETUP_TIMEOUT, Window};
+use super::{check_picture, entry_ending_with, frames_until, install_kit_subtree, preview};
 use crate::app::loose_fixture::{edit_field, real_of};
-use crate::core::source::reads::ReadAs;
 use crate::core::source::TagEntryLocation;
+use crate::core::source::store::tag_key;
 use crate::core::test_kits::{guarded_temp_dir, h2ek_tags};
+use blam_tags::TagVersion;
 use blam_tags::tag_files::tag_fields::TagFieldData;
 use blam_tags::tag_files::tag_files_sync::TagFileCheck;
 use eframe::egui;
@@ -112,27 +113,23 @@ fn rewrite_bitmap(path: &Path) {
         .set_modified(modified + Duration::from_secs(120)).unwrap();
 }
 
-/// Return the base load ID only while this frame is drawing settled Game
-/// Shaders for a current load. Overlay arrival alone never changes this ID.
-fn drawn_load(window: &Window, frame: &Frame, h: &Harness, object: &PlaybackKey) -> Option<u64> {
-    let state = h.app.views[object.kit].caches.model_previews.get(&object.key)?;
-    let data = match state.data.as_ref()? {
-        Ok(data) => data,
+/// Return the world ID when the pane shows a whole Game Shaders picture.
+/// A changed bitmap may update that world without replacing it.
+fn drawn_load(frame: &Frame, h: &Harness, object: &PlaybackKey) -> Option<u64> {
+    let page = h.app.views[object.kit].caches.model_previews.get(&object.key)?;
+    let shown = match page.object.data.as_ref()? {
+        Ok(shown) => shown,
         Err(error) => panic!("Jackal preview: {error}"),
     };
-    if state.needs_preview_load(&object.key) || state.textures_pending
-        || frame.viewport.is_none() || frame.building || !last_view_settled(&h.ctx)
-    {
+    check_picture(page);
+    if page.object.job.is_some() || frame.viewport.is_none() || !page.views.settled() {
         return None;
     }
-    let textures = data.textures_for(true)?;
-    assert!(state.game_shaders);
-    assert!(textures.iter().any(|material| material.dx9_layers.iter().any(|passes| !passes.is_empty())),
-        "the copied kit must resolve Jackal's Halo 2 shader passes");
-    let renderer = window.state.renderer.read();
-    let resources = renderer.callback_resources.get::<ViewportResources>().expect("installed viewport renderer");
-    assert!(resources.failure().is_none(), "{:?}", resources.failure());
-    (resources.view_count() == 1 && resources.pipelines_idle()).then_some(data.geometry_id)
+    assert!(page.object.game_shaders);
+    let views = &page.views;
+    let draws = views.last_pane().and_then(|pane| views.report(pane, |report| report.stats.draws));
+    assert!(draws.is_some_and(|draws| draws > 0), "the copied kit must draw Jackal with Game Shaders");
+    Some(shown.world.id.get())
 }
 
 #[test]
@@ -146,14 +143,14 @@ fn jackal_preview_refreshes_after_an_external_bitmap_rewrite() {
     let relative_biped = format!("{jackal}/jackal.biped");
 
     let mut h = Harness::shooting();
-    h.app.model.prefs.model_preview_shading = ModelShading::GameShaders;
+    h.app.model.prefs.viewport.shading = ModelShading::GameShaders;
     let entries = install_kit_subtree(&mut h, &tags, GameId::Halo2, jackal);
     let entry = entry_ending_with(&entries, &relative_biped);
     let TagEntryLocation::LooseFile(biped) = &entry.location else { panic!("expected a copied loose biped") };
     let original = fs::read(biped).unwrap();
     let active = h.app.model.active;
     let kit = h.app.model.kits[active].id;
-    assert!(h.app.model.kits[active].disk.folder.is_some(), "expected a real folder watch");
+    frames_until(&mut h, "the folder watch to start", |h| h.app.model.kits[active].disk.folder.is_some());
     let object = PlaybackKey { kit, key: entry.key.clone() };
     h.app.select_entry(object.key.clone(), &h.ctx.clone());
     let tab = crate::app::model_preview::preview_panel_title(entry.group_tag);
@@ -177,26 +174,24 @@ fn jackal_preview_refreshes_after_an_external_bitmap_rewrite() {
     h.click(tab, 0);
     let window = Window::new(&mut h);
     let started = Instant::now();
-    let (original_load, bitmap, old_stamp) = loop {
+    let (original_load, bitmap, bitmap_key, old_stamp) = loop {
         let frame = window.frame(&mut h, Vec::new());
-        if let Some(load) = drawn_load(&window, &frame, &h, &object) {
-            let reads = &preview(&h, &object).reads;
+        if let Some(load) = drawn_load(&frame, &h, &object) {
+            let reads = preview(&h, &object).reads().expect("the Jackal read list");
+            let source = &h.app.model.kits[active].source.as_ref().expect("the copied kit").tags;
             // Pick a real, present Jackal bitmap the preview opened. Prefer
             // the torso, but account for kit variants and suppressed maps.
-            let mut bitmaps: Vec<_> = fs::read_dir(tags.join(jackal).join("bitmaps")).unwrap()
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("bitmap")))
+            let mut bitmaps: Vec<_> = entries.iter()
+                .filter(|entry| entry.group_tag == u32::from_be_bytes(*b"bitm"))
                 .collect();
-            bitmaps.sort();
-            let torso = tags.join(jackal).join("bitmaps/torso.bitmap");
-            if let Some(index) = bitmaps.iter().position(|path| *path == torso) {
-                bitmaps.swap(0, index);
-            }
-            let (bitmap, stamp) = bitmaps.into_iter().find_map(|path| match reads.read_as(&path) {
-                Some(ReadAs::Disk(Some(stamp))) => Some((path, stamp)),
-                _ => None,
+            bitmaps.sort_by_key(|&entry| (!entry.display_path.ends_with("torso.bitmap"), entry.display_path.as_str()));
+            let (bitmap, key, stamp) = bitmaps.into_iter().find_map(|entry| {
+                let TagEntryLocation::LooseFile(path) = &entry.location else { return None };
+                let key = tag_key(source, entry);
+                let TagVersion::File(stamp) = reads.get(&key)? else { return None };
+                Some((path.clone(), key, *stamp))
             }).expect("the shaded preview must read a copied Jackal bitmap");
-            break (load, bitmap, stamp);
+            break (load, bitmap, key, stamp);
         }
         assert!(started.elapsed() < SETUP_TIMEOUT, "the initial Jackal preview never settled");
         std::thread::sleep(Duration::from_millis(10));
@@ -215,7 +210,6 @@ fn jackal_preview_refreshes_after_an_external_bitmap_rewrite() {
     // it, as with the application covered by Tool.
     std::thread::sleep(Duration::from_secs(10).saturating_sub(away_at.elapsed()));
     let interrupt = std::env::var_os(INTERRUPT).is_some();
-    let previous_reads = preview(&h, &object).reads.clone();
 
     // Resume through the app's normal focus/watch logic.
     assert!(h.app.model.kits[active].disk.trusted(), "the native watch did not hear the bitmap rewrite");
@@ -227,9 +221,12 @@ fn jackal_preview_refreshes_after_an_external_bitmap_rewrite() {
     let mut frames = 1;
     let fresh_load = loop {
         check_document(&h);
-        if interrupt && !previous_reads.same_recording(&preview(&h, &object).reads) {
-            // The replacement load has started. The external runner kills
-            // only this child and examines the disposable directory.
+        let page = preview(&h, &object);
+        let changed = matches!(page.reads().and_then(|reads| reads.get(&bitmap_key)),
+            Some(TagVersion::File(stamp)) if !stamp.same_content(&old_stamp) && stamp.check(&bitmap) == TagFileCheck::Same);
+        if interrupt && (page.object.job.is_some() || changed) {
+            // The app is taking in the rewrite. The external runner kills
+            // this child and examines the disposable directory.
             fs::write(scratch_path.join("jackal.before"), &original).unwrap();
             let ready = scratch_path.join("ready");
             crate::core::fs_atomic::write_atomic(&ready, format!(
@@ -240,10 +237,7 @@ fn jackal_preview_refreshes_after_an_external_bitmap_rewrite() {
             std::thread::park_timeout(Duration::from_secs(30));
             panic!("interrupt requested but the test runner did not terminate the child");
         }
-        if let Some(id) = drawn_load(&window, &frame, &h, &object)
-            && id != original_load
-            && matches!(preview(&h, &object).reads.read_as(&bitmap),
-                Some(ReadAs::Disk(Some(stamp))) if stamp != old_stamp && stamp.check(&bitmap) == TagFileCheck::Same)
+        if changed && let Some(id) = drawn_load(&frame, &h, &object)
         {
             break id;
         }
@@ -255,7 +249,7 @@ fn jackal_preview_refreshes_after_an_external_bitmap_rewrite() {
     };
     for _ in 0..3 {
         let frame = window.frame(&mut h, Vec::new());
-        assert_eq!(drawn_load(&window, &frame, &h, &object), Some(fresh_load));
+        assert_eq!(drawn_load(&frame, &h, &object), Some(fresh_load));
         check_document(&h);
     }
     assert!(fs::read(biped).unwrap() == original, "the on-disk biped bytes changed");

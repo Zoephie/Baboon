@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::app::loose_fixture::LooseKit;
-use crate::app::model_preview::state::ModelTagPanelTab;
+use crate::app::model_preview::state::{ModelPreviewState, ModelTagPanelTab};
 use blam_tags::{TagFieldData, TagReferenceData, TagStructMut};
 
 /// A weapon whose HUD holds one bitmap widget, in one game.
@@ -207,6 +207,40 @@ fn a_held_huds_field_edit_is_drawn() {
     }
 }
 
+/// A worker that read the first nudge must not replace the second nudge's
+/// offset when its answer lands.
+#[test]
+fn nudges_survive_a_hud_build_that_is_already_under_way() {
+    let mut page = Page::open(&REACH);
+    page.pick(&REACH);
+    let [x, y] = page.preview().picked_offset_for_test().expect("the widget has a placement");
+    page.preview().nudge_for_test([3.0, 5.0]);
+    let (kit, key) = (page.id, page.weapon.clone());
+    frames_until(&mut page.h, "the HUD build after the first nudge", |h| {
+        h.app.views[kit].caches.model_previews[&key].hud.reading_for_test()
+    });
+    page.preview().nudge_for_test([1.0, 2.0]);
+    page.h.idle(1);
+    assert_eq!(page.preview().picked_offset_for_test(), Some([x + 4.0, y + 7.0]));
+    page.settle();
+    assert_eq!(page.stored(&REACH), [x + 4.0, y + 7.0]);
+    assert_eq!(page.preview().picked_offset_for_test(), Some([x + 4.0, y + 7.0]));
+}
+
+#[test]
+fn a_hud_build_lands_with_tag_fields_in_front() {
+    let mut page = Page::open(&REACH);
+    page.pick(&REACH);
+    page.preview().nudge_for_test([3.0, 5.0]);
+    let (kit, key) = (page.id, page.weapon.clone());
+    frames_until(&mut page.h, "the HUD rebuild to start", |h| {
+        h.app.views[kit].caches.model_previews[&key].hud.reading_for_test()
+    });
+    page.h.app.views[kit].caches.model_previews.get_mut(&key).unwrap().active_tab = ModelTagPanelTab::Fields;
+    page.settle();
+    assert_eq!(page.preview().picked_offset_for_test(), Some([3.0, 5.0]));
+}
+
 /// Nothing picked, the page lets go of a HUD tag left as it was, and keeps
 /// one with unsaved edits, which closing the page asks about.
 #[test]
@@ -257,14 +291,8 @@ fn clicking_the_sidebars_strip_changes_folds_and_opens_it() {
 fn the_materials_card_leaves_a_held_hud_alone() {
     let mut page = Page::open(&REACH);
     page.pick(&REACH);
-    let mut loaded = crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test(
-        &page.weapon,
-        &[(b"rmsh", "shaders\\smoke")],
-    );
-    let previews = &mut page.h.app.views[page.id].caches.model_previews;
-    loaded.hud = previews.remove(&page.weapon).unwrap().hud;
-    loaded.active_tab = ModelTagPanelTab::ModelPreview;
-    previews.insert(page.weapon.clone(), loaded);
+    let object = ModelPreviewState::loaded_with_shaders_for_test(&page.weapon, &[(b"rmsh", "shaders\\smoke")]);
+    show_object_page(&mut page.h, &page.weapon, object);
     page.h.idle(4);
     page.h.toggle("Materials");
     page.h.idle(4);
@@ -312,17 +340,55 @@ fn a_hud_at_rest_keeps_its_scene_until_something_changes() {
     assert!(!std::sync::Arc::ptr_eq(&zoomed, &scene(&mut page)), "a move");
 }
 
-/// A HUD read again without the widget picked lets it go. Another screen
-/// mode reads Halo 2's again, here from a file that has lost its widgets.
+/// A HUD read again without the widget picked lets it go.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_picked_widget_gone_from_its_hud_is_let_go() {
     let mut page = Page::open(&HALO_2);
     page.pick(&HALO_2);
-    let (hud, group) = HALO_2.hud.rsplit_once('.').unwrap();
-    page.kit.write_mcc(hud, group, |_| {});
-    page.preview().mode_for_shot(2);
+    let committed = page.h.app.model.kits[0].parsed_tags.get_mut(&page.hud).unwrap().test_edit(|tag| {
+        let mut root = tag.root_mut();
+        root.field_path_mut("bitmap widgets").unwrap().as_block_mut().unwrap().clear();
+    });
+    page.h.app.commit_documents(0, vec![(page.hud.clone(), committed)]);
     page.settle();
     page.h.idle(3);
     assert!(page.preview().details_target().is_none(), "nothing picked");
+}
+
+/// A real HUD whose picture is whole draws nothing new: ten app frames
+/// without input show the very scene it was made of, and the page asks for no
+/// more of them. Reads the Reach kit only.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_drawn_hud_rests() {
+    use crate::app::tests::model_preview::{Drawn, PageOf};
+    let root = crate::core::test_kits::kit_tags(GameId::HaloReach);
+    if !root.is_dir() {
+        return crate::core::test_kits::skip_missing_kit_file(GameId::HaloReach.as_str(), &root);
+    }
+    let Some(mut drawn) = Drawn::new() else { return };
+    drawn.h.frame(Vec::new());
+    let entries = shots::install_kit_subtree(&mut drawn.h, &root, GameId::HaloReach, "ui/chud");
+    let key = entries.iter().find(|entry| entry.display_path.ends_with("assault_rifle.chud_definition")).expect("the rifle's HUD").key.clone();
+    drawn.h.app.select_entry(key.clone(), &drawn.h.ctx.clone());
+    frames_until(&mut drawn.h, "the HUD Preview tab", |h| h.painted.iter().any(|text| text == "HUD Preview"));
+    let page = PageOf { kit: drawn.h.app.model.active_kit_id(), key };
+    let tab = drawn.h.app.views[page.kit].caches.model_previews.entry(page.key.clone()).or_default();
+    tab.active_tab = ModelTagPanelTab::HudPreview;
+    tab.hud.open = true;
+    drawn.until("the HUD read", |h| page.of(h).hud.is_read_for_shot());
+    page.of_mut(&mut drawn.h).hud.settle_clock_for_shot();
+    drawn.frame();
+    drawn.until("the HUD to be whole", |h| page.of(h).views.settled());
+    let scene = |h: &Harness| page.of(h).hud.scene_for_test().expect("a scene");
+    let rest = scene(&drawn.h);
+    let mut asks = 0;
+    for frame in 1..=10 {
+        drawn.frame();
+        assert!(std::sync::Arc::ptr_eq(&rest, &scene(&drawn.h)), "app frame {frame} made another scene");
+        assert!(page.of(&drawn.h).views.settled(), "whole at rest, app frame {frame}");
+        asks += u32::from(drawn.h.repaint_delay.is_zero());
+    }
+    assert!(asks < 10, "asked for a frame after every frame");
 }

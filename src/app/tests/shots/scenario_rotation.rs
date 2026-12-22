@@ -9,18 +9,52 @@
 //! or hold its picture once the view has settled. Audio checks cover the active level world, planned owners
 //! and offline mixer progress; they do not verify audibility, Wwise voice
 //! starts or physical output.
+//!
+//! `BABOON_ROTATION_PROFILE` takes six turns a camera and prints every frame,
+//! `BABOON_ROTATION_SUSTAIN` with it 24. `BABOON_ROTATION_STAGES` measures the
+//! GPU time of each stage, which costs time itself.
 use super::*;
-use crate::app::model_preview::next::host::{panel::LevelView, state::with_tab_state};
-use blam_render::render::views::render_view::ViewportResources;
+use std::sync::Arc;
+
+use crate::app::model_preview::next::camera::ViewCamera;
+use crate::app::model_preview::next::host::state::host;
+use crate::app::tests::model_preview::PageOf;
+use blam_render::rasterizer::Gpu;
+use blam_render::render::views::render_view_frame::{ViewFrame, ViewReport};
+use blam_sim::camera::flying_camera::FlyingCamera;
 use eframe::egui_wgpu::{RenderState, ScreenDescriptor};
 
-#[cfg(target_os = "macos")]
-fn thread_time_us() -> u64 {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: t is writable for the duration of this synchronous clock read.
-    let result = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
-    assert_eq!(result, 0);
-    t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1_000
+/// The frame the level's view drew last, with the camera it drew from.
+fn drawn<'a>(h: &'a Harness, page: &PageOf) -> Option<&'a Arc<ViewFrame>> {
+    let views = &h.app.views[page.kit].caches.model_previews.get(&page.key)?.views;
+    views.frame(views.last_pane()?)
+}
+
+/// What the renderer said of that frame.
+fn report<R>(h: &Harness, page: &PageOf, read: impl FnOnce(&ViewReport) -> R) -> R {
+    let views = &page.of(h).views;
+    views.last_pane().and_then(|pane| views.report(pane, read)).expect("the level has drawn")
+}
+
+/// Whether the last frame left nothing out and is on screen. Not
+/// `ViewHost::settled`: a level whose clock runs always wants another frame.
+fn is_whole(report: &ViewReport) -> bool {
+    report.gate.shown
+        && report.problem.is_none()
+        && report.stats.pipelines_pending == 0
+        && !report.stats.picture_held
+        && report.stats.draws_waiting == 0
+}
+
+fn camera<'a>(h: &'a mut Harness, page: &PageOf) -> &'a mut FlyingCamera {
+    match page.of_mut(h).level.as_mut().and_then(|level| level.camera.as_mut()) {
+        Some(ViewCamera::Fly(camera)) => camera,
+        other => panic!("a level's camera flies: {other:?}"),
+    }
+}
+
+fn stand(camera: &mut FlyingCamera, pose: [f32; 5]) {
+    [camera.position.x, camera.position.y, camera.position.z, camera.yaw, camera.pitch] = pose;
 }
 
 struct Window {
@@ -28,6 +62,7 @@ struct Window {
     /// inside the sample so its results are ready at the next retrieval.
     completed: bool,
     state: RenderState,
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     size: [u32; 2],
     previous: Option<wgpu::SubmissionIndex>,
@@ -44,14 +79,14 @@ impl Window {
         let texture = state.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("scenario movement"), size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-            format: state.target_format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+            format: state.target_format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
         });
         let mut renderer = state.renderer.write();
         for (id, delta) in h.recording.as_mut().unwrap().textures.drain(..) {
             renderer.update_texture(&state.device, &state.queue, id, &delta);
         }
         drop(renderer);
-        Self { state, size: [width, height], view: texture.create_view(&Default::default()), previous: None,
+        Self { state, size: [width, height], view: texture.create_view(&Default::default()), texture, previous: None,
             realtime: std::env::var_os("BABOON_ROTATION_REALTIME").map(|_| Instant::now()),
             completed: std::env::var_os("BABOON_ROTATION_COMPLETED").is_some() }
     }
@@ -186,25 +221,8 @@ fn scenario_rotation_frame_cost() {
             ),
             other => panic!("unknown BABOON_ROTATION {other:?}; use b30, monaco, h2, voi, h3, odst, m10, m10_walk, m020, h4 or h2amp"),
         };
-    let trace = std::env::var_os("BABOON_TRACE_SUBMISSION").is_some();
     let profile = std::env::var_os("BABOON_ROTATION_PROFILE").is_some();
-    let stages = match std::env::var("BABOON_ROTATION_STAGES").as_deref() {
-        Ok("split") => 2,
-        Ok("prepare") => 1,
-        _ => 0,
-    };
-    // Compare in the same scene and process. Counterbalance the order so
-    // first-turn uploads and gradual load changes do not always hit one side.
-    let compare = profile && std::env::var_os("BABOON_ROTATION_COMPARE").is_some();
-    let comparison = match std::env::var("BABOON_ROTATION_COMPARE").as_deref() {
-        Ok("stages") => "reach_stages",
-        Ok("occlusion") => "occlusion",
-        Ok("latency") => "query_latency",
-        Ok("finish") => "uniform_last",
-        Ok("campaign") => "campaign",
-        _ => "reach_draws",
-    };
-    let whole_turn = matches!(comparison, "occlusion" | "query_latency" | "uniform_last" | "campaign");
+    let stages = std::env::var_os("BABOON_ROTATION_STAGES").is_some();
     let sustained = profile && std::env::var_os("BABOON_ROTATION_SUSTAIN").is_some();
     let mut h = Harness::shooting();
     h.app.audio.start_benchmark_output();
@@ -214,49 +232,47 @@ fn scenario_rotation_frame_cost() {
     h.frame(Vec::new());
     let entries = install_kit_subtree(&mut h, &crate::core::test_kits::kit_tags(game), game, subtree);
     let entry = entry_ending_with(&entries, leaf);
-    let key = entry.key.clone();
+    let page = PageOf { kit: h.app.model.active_kit_id(), key: entry.key.clone() };
     let tab = crate::app::model_preview::preview_panel_title(entry.group_tag);
-    h.app.select_entry(key.clone(), &h.ctx.clone());
+    h.app.select_entry(page.key.clone(), &h.ctx.clone());
     let started = Instant::now();
-    let view = loop {
+    let mut opened = false;
+    while drawn(&h, &page).is_none() {
         h.frame(Vec::new());
-        let view = with_tab_state::<LevelView, _>(&h.ctx, &key, |v| v.clone());
-        let inner = view.0.lock().unwrap();
-        assert!(inner.error.is_none(), "{:?}", inner.error);
-        if inner.visible.is_some() {
-            drop(inner);
-            break view;
-        }
-        let started_load = inner.started;
-        drop(inner);
-        if !started_load && h.painted.iter().any(|s| s == tab) {
+        if !opened && h.painted.iter().any(|s| s == tab) {
             h.click(tab, 0);
+            opened = true;
         }
+        let level = h.app.views[page.kit].caches.model_previews.get(&page.key).and_then(|page| page.level.as_ref());
+        assert_eq!(level.and_then(|level| level.failed.as_ref()), None, "{leaf}");
         assert!(started.elapsed().as_secs() < 180, "{leaf} failed to open");
         std::thread::yield_now();
-    };
-    let size = || view.0.lock().unwrap().visible.as_ref().unwrap().0.size;
+    }
+    let size = |h: &Harness| drawn(h, &page).expect("the level has drawn").view.size;
     for _ in 0..4 {
-        let [w, hgt] = size();
+        let [w, hgt] = size(&h);
         if [w, hgt] == [2460, 1568] { break; }
         h.screen += egui::vec2(2460.0 - w as f32, 1568.0 - hgt as f32) / h.ctx.pixels_per_point();
-        h.frame(Vec::new());
+        // A view that is being resized draws at its old size for a moment.
+        h.idle(20);
     }
-    let center = h.paint_callback_rects()[0].center();
+    let area = h.paint_callback_rects()[0];
+    let center = area.center();
     let mut window = Window::new(&mut h);
+    if stages {
+        host(&h.ctx).and_then(|host| host.with_viewport_mut(|viewport| viewport.measure_stages(true))).expect("the renderer");
+    }
+    let start = *camera(&mut h, &page);
     for &(name, pose) in cameras {
-        let (position, yaw) = {
-            let mut inner = view.0.lock().unwrap();
-            let loaded = inner.loaded.as_ref().unwrap();
-            let mut camera = loaded.start_camera();
-            if let Some(pose) = pose {
-                [camera.position.x, camera.position.y, camera.position.z, camera.yaw, camera.pitch] = pose;
-            }
-            inner.camera = Some((loaded.id, camera));
-            inner.colour = blam_render::render::render_debug_structure::DebugColour::Game;
-            inner.paused = false;
-            ([camera.position.x, camera.position.y, camera.position.z], camera.yaw)
-        };
+        let opened = page.of_mut(&mut h);
+        opened.clock.set_paused(false);
+        opened.level.as_mut().expect("the level's page").picture.color = None;
+        let at = camera(&mut h, &page);
+        *at = start;
+        if let Some(pose) = pose {
+            stand(at, pose);
+        }
+        let from = *at;
         let press = |pressed| egui::Event::PointerButton {
             pos: center, button: egui::PointerButton::Middle, pressed, modifiers: Default::default(),
         };
@@ -264,141 +280,61 @@ fn scenario_rotation_frame_cost() {
         let warm = Instant::now();
         loop {
             window.frame(&mut h, vec![]);
-            let renderer = window.state.renderer.read();
-            let ready = renderer.callback_resources.get::<ViewportResources>().is_some_and(ViewportResources::level_settled);
+            let ready = report(&h, &page, is_whole);
             let audio = h.app.audio.benchmark_audio();
             if ready && audio.0 > 0 && audio.1 > 0 && audio.2 > 0 { break; }
-            assert!(warm.elapsed().as_secs() < 150, "{name}: GPU {ready}, audio {audio:?}, gate {:?}", view.0.lock().unwrap().gate_report());
+            assert!(warm.elapsed().as_secs() < 150, "{name}: picture {ready}, audio {audio:?}, {}",
+                report(&h, &page, |report| format!("{:?} {:?}", report.gate, report.problem)));
         }
-        assert_eq!(size(), [2460, 1568]);
-        assert!(view.0.lock().unwrap().gate_report().unwrap().shown);
+        assert_eq!(size(&h), [2460, 1568]);
         if rotation == "m10_walk" {
-            blam_render::render::render::TRACE_SUBMISSION.set(trace);
-            m10_walk(&mut h, &mut window, &view);
-            blam_render::render::render::TRACE_SUBMISSION.set(false);
+            m10_walk(&mut h, &mut window, &page, area);
             return;
         }
         window.frame(&mut h, vec![press(true)]);
         let offset = |k: usize| 44.0 * (std::f32::consts::TAU * k as f32 / 60.0).sin();
-        if compare && matches!(comparison, "uniform_last" | "campaign") {
-            // Each layout has its own pipelines. Exercise both over the same
-            // headings before comparing steady-state command encoding.
-            for layout in [Some(comparison), None] {
-                blam_render::render::render::FRAME_PART_OFF.set(layout);
-                for k in 1..=60 {
-                    window.frame(&mut h, vec![egui::Event::PointerMoved(center + egui::vec2(offset(k), 0.0))]);
-                }
-                let start = Instant::now();
-                loop {
-                    window.frame(&mut h, vec![]);
-                    if window.state.renderer.read().callback_resources.get::<ViewportResources>()
-                        .is_some_and(ViewportResources::level_settled) { break; }
-                    assert!(start.elapsed().as_secs() < 150, "{name}: layout warmup {layout:?}");
-                }
-                window.finish();
-                println!("warmup {name} one turn off={layout:?}");
-            }
-        }
         let cycles = if sustained { 24 } else if profile { 6 } else { 2 };
         for cycle in 0..cycles {
-            blam_render::render::render::TRACE_SUBMISSION.set(trace);
-            blam_render::render::render::PROFILE_STAGES.set(stages);
-            #[cfg(target_os = "macos")]
-            if stages != 0 || profile {
-                blam_render::render::render::PROFILE_CPU_CLOCK.set(Some(thread_time_us));
-            }
             let mut costs = Vec::new();
             let before = h.app.audio.benchmark_audio();
             let mut samples = Vec::new();
             let mut phases = Vec::with_capacity(60);
             let mut pending = 0;
             let mut held = 0;
-            let mut waits = [0u64; 5];
-            let mut queries = [0u64; 3];
-            let mut clipped = 0u64;
-            let mut layout_draws = 0u64;
-            let mut timing = [0u64; 4];
+            let mut waits = [0u64; 4];
             let mut worst = (0.0, 0);
             for k in 1..=60 {
-                if compare {
-                    // Pair adjacent frames, flipping the side at each new
-                    // cycle so every heading gets three samples of each.
-                    // Interleave whole turns for rolling queries and layouts.
-                    let control = if whole_turn {
-                        matches!(cycle % 6, 0 | 3 | 4) ^ (cycle / 6 % 2 == 1)
-                    } else { (cycle + k) % 2 == 1 };
-                    blam_render::render::render::FRAME_PART_OFF.set(control.then_some(comparison));
-                }
+                let last = Arc::clone(drawn(&h, &page).expect("the level has drawn"));
                 let dx = offset(k);
                 let times = window.frame(&mut h, vec![egui::Event::PointerMoved(center + egui::vec2(dx, 0.0))]);
                 if times[3] > worst.0 { worst = (times[3], k); }
                 samples.push(times);
-                let inner = view.0.lock().unwrap();
-                let camera = inner.visible.as_ref().unwrap().0.camera;
-                assert!(((camera.yaw - yaw + dx * 0.005) * 0.5).sin().abs() < 0.0005, "{name} step {k}: yaw {}", camera.yaw);
-                assert_eq!([camera.position.x, camera.position.y, camera.position.z], position);
-                let renderer = window.state.renderer.read();
-                let stats = renderer.callback_resources.get::<ViewportResources>().unwrap().last_stats().unwrap();
-                if stages != 0 {
-                    costs.push(stats.stage_costs.clone());
+                let at = *camera(&mut h, &page);
+                assert!(((at.yaw - from.yaw + dx * 0.005) * 0.5).sin().abs() < 0.0005, "{name} step {k}: yaw {}", at.yaw);
+                assert_eq!(at.position, from.position);
+                assert!(!Arc::ptr_eq(&last, drawn(&h, &page).expect("the level has drawn")), "{name} step {k} was not drawn");
+                let stats = report(&h, &page, |report| report.stats.clone());
+                if stages {
+                    costs.push(stats.stages.clone());
                 }
                 if profile {
-                    layout_draws += u64::from(stats.uniform_last_draws);
-                    phases.push((stats.plan_us, stats.prepare_us, stats.record_us, stats.draws, stats.uniform_bytes,
-                        stats.viewport_finish_us, stats.viewport_submit_us, stats.reused_bindings, stats.submissions));
-                }
-                if trace {
-                    eprintln!("turn {name} {cycle}:{k} plan={} prepare={} record={} encode={} total={} draws={} uniforms={}",
-                        stats.plan_us, stats.prepare_us, stats.record_us, (times[1]*1000.0) as u64, (times[3]*1000.0) as u64, stats.draws, stats.uniform_bytes);
+                    phases.push((stats.plan_us, stats.prepare_us, stats.record_us, stats.draws, stats.passes, stats.bytes_uploaded, stats.blocks_written, stats.blocks_kept));
                 }
                 assert!(stats.errors.is_empty(), "{:?}", stats.errors);
-                for (total, count) in queries.iter_mut().zip([stats.occlusion_issued, stats.occlusion_returned, stats.occlusion_rejected]) {
-                    *total += u64::from(count);
-                }
-                for (total, count) in timing.iter_mut().zip(stats.query_timing) { *total += count; }
-                clipped += u64::from(stats.occlusion_clipped);
                 pending += usize::from(stats.draws_waiting != 0);
                 held += usize::from(stats.picture_held);
-                for (sum, n) in waits.iter_mut().zip([u64::from(stats.waiting_pipelines), u64::from(stats.waiting_screens),
-                    u64::from(stats.waiting_textures), stats.texture_uploads, stats.mesh_uploads]) {
-                    *sum += n;
+                for (sum, n) in waits.iter_mut().zip([stats.waiting_pipelines, stats.waiting_screens, stats.waiting_textures, stats.waiting_meshes]) {
+                    *sum += u64::from(n);
                 }
-            }
-            blam_render::render::render::TRACE_SUBMISSION.set(false);
-            blam_render::render::render::PROFILE_STAGES.set(0);
-            blam_render::render::render::PROFILE_CPU_CLOCK.set(None);
-            if compare {
-                blam_render::render::render::FRAME_PART_OFF.set(None);
-                let assignment = if whole_turn { "cycles-0-3-4-invert-every-six" } else { "even-cycle-plus-zero-based-step" };
-                println!("comparison {name} {cycle} control={assignment} off={comparison} completed={}", window.completed);
-                println!("layout {name} {cycle} draws={layout_draws}");
             }
             window.finish();
-            if game == GameId::HaloReach {
-                println!("occlusion {name} {cycle} issued={} returned={} rejected={}", queries[0], queries[1], queries[2]);
-                println!("latency {name} {cycle} batches={} elapsed_us={} gpu_ns={} fresh={} clipped={clipped}", timing[0], timing[1], timing[2], timing[3]);
-            }
             for (k, stages) in costs.iter().enumerate() {
-                for stage in stages {
-                    if stage.draws != 0 || stage.prepare_us >= 100 {
-                        println!("cost {name} {cycle} {k} {} {} {} {} {} {}", stage.prepare_us,
-                            stage.finish_us.map_or(-1, i64::from), stage.draws, stage.groups, stage.pipelines, stage.name);
-                        if let Some(cpu) = stage.prepare_cpu_us {
-                            println!("cpu {name} {cycle} {k} {cpu} {} {} {} {}", stage.finish_cpu_us.map_or(-1, |us| us as i64),
-                                stage.storage, stage.empty_storage, stage.name);
-                            if stage.finish_us.is_some() {
-                                println!("preceding {name} {cycle} {k} {} {} {}", stage.preceding_us, stage.preceding_cpu_us, stage.name);
-                            }
-                        }
-                    }
+                for (stage, ns) in stages {
+                    println!("cost {name} {cycle} {k} {ns} {}", stage.name());
                 }
             }
-            for (k, ((plan, prepare, record, draws, bytes, finish, submit, reused, submissions), times)) in phases.iter().zip(&samples).enumerate() {
-                for (label, [finish_wall, submit_wall, finish_cpu, submit_cpu]) in ["prefix", "albedo", "tail"].into_iter().zip(submissions) {
-                    println!("submission {name} {cycle} {k} {label} {finish_wall} {submit_wall} {finish_cpu} {submit_cpu}");
-                }
-                println!("viewport {name} {cycle} {k} {finish} {submit} {reused}");
-                println!("phase {name} {cycle} {k} {plan} {prepare} {record} {draws} {bytes} {:.3} {:.3} {:.3} {:.3} {:.3} {:.3}",
+            for (k, ((plan, prepare, record, draws, passes, bytes, written, kept), times)) in phases.iter().zip(&samples).enumerate() {
+                println!("phase {name} {cycle} {k} {plan} {prepare} {record} {draws} {passes} {bytes} {written} {kept} {:.3} {:.3} {:.3} {:.3} {:.3} {:.3}",
                     times[0], times[4], times[5], times[6], times[2], times[3]);
             }
             let audio = h.app.audio.benchmark_audio();
@@ -409,64 +345,71 @@ fn scenario_rotation_frame_cost() {
                 format!("{:.2}/{:.2}/{:.2}", values[29], values[56], values[59])
             };
             println!("{name} cycle={cycle} size={:?} audio={audio:?} consumed={} ms median/p95/max ui+audio={} encode+submit={} wait={} total={} worst_step={} pending={pending} held={held} resources={waits:?} over33={}",
-                size(), audio.2-before.2, summary(0), summary(1), summary(2), summary(3), worst.1, samples.iter().filter(|s| s[3] > 33.33).count());
+                size(&h), audio.2-before.2, summary(0), summary(1), summary(2), summary(3), worst.1, samples.iter().filter(|s| s[3] > 33.33).count());
             // The view settled at its first heading. What a turn brings into
             // view must be warm too: a draw still waiting holds the picture.
             assert_eq!((pending, held), (0, 0),
-                "{name} cycle {cycle}: (pending, held) frames; pipelines, screens, textures, texture and mesh uploads: {waits:?}");
+                "{name} cycle {cycle}: (pending, held) frames; waited for pipelines, screens, textures, meshes: {waits:?}");
         }
         window.frame(&mut h, vec![press(false)]);
     }
     window.finish();
 }
 
-/// Read the actual panel target before any retry at the same pose. A still
-/// that waits for the pipelines would miss the brief flash on the first
-/// approach to the stump. A held picture must keep the previous LDR bytes.
-fn m10_walk(h: &mut Harness, window: &mut Window, view: &LevelView) {
-    let gpu = blam_render::rasterizer::Gpu::from_host(
-        window.state.device.clone(), window.state.queue.clone(), &window.state.adapter,
-    );
-    let mut previous = Vec::new();
-    let mut capture = |name: &str, pose: [f32; 5], [left, top, right, bottom]: [usize; 4], settle: bool| {
-        {
-            let mut inner = view.0.lock().unwrap();
-            let (_, camera) = inner.camera.as_mut().unwrap();
-            [camera.position.x, camera.position.y, camera.position.z, camera.yaw, camera.pitch] = pose;
-        }
+/// Read the window itself before any retry at the same pose. A still that
+/// waits for the pipelines would miss the brief flash on the first approach to
+/// the stump. A held picture must stay as it was, looked at where the app
+/// draws nothing over it.
+fn m10_walk(h: &mut Harness, window: &mut Window, page: &PageOf, view: egui::Rect) {
+    let gpu = Gpu::from_host(window.state.device.clone(), window.state.queue.clone(), &window.state.adapter);
+    let origin = (view.min.to_vec2() * h.ctx.pixels_per_point()).round();
+    let origin = [origin.x as usize, origin.y as usize];
+    // Red's place in a pixel of the window; green is second in both.
+    let red = match window.state.target_format {
+        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => 2,
+        _ => 0,
+    };
+    let row_bytes = window.size[0] as usize * 4;
+    // The pixels of a part of the view, by its left, top, right and bottom
+    // edge in the view.
+    let part = |screen: &[u8], [left, top, right, bottom]: [usize; 4]| -> Vec<u8> {
+        let row = |y: usize| &screen[(origin[1] + y) * row_bytes..][(origin[0] + left) * 4..(origin[0] + right) * 4];
+        (top..bottom).flat_map(row).copied().collect()
+    };
+    let mut previous: Option<Vec<u8>> = None;
+    let mut capture = |name: &str, pose: [f32; 5], area: [usize; 4], settle: bool| {
+        let width = area[2] - area[0];
+        stand(camera(h, page), pose);
         let started = Instant::now();
         let mut held = 0;
         loop {
             window.frame(h, Vec::new());
-            let renderer = window.state.renderer.read();
-            let resources = renderer.callback_resources.get::<ViewportResources>().unwrap();
-            let stats = resources.last_stats().unwrap();
+            let (stats, whole) = report(h, page, |report| (report.stats.clone(), is_whole(report)));
             assert!(stats.errors.is_empty(), "{stats:?}");
-            let ids = resources.view_ids();
-            assert_eq!(ids.len(), 1);
-            let target = resources.targets(ids[0]).unwrap();
-            assert_eq!(target.size, [2460, 1568]);
-            let rgba = blam_render::rasterizer::rasterizer_readback::read_back_rgba8(&gpu, &target.ldr);
+            assert_eq!(drawn(h, page).expect("the level has drawn").view.size, [2460, 1568]);
+            let screen = blam_render::rasterizer::rasterizer_readback::read_back(&gpu, &window.texture, wgpu::TextureAspect::All, 0, 0)
+                .expect("the window reads back");
+            let shown = part(&screen, area);
             if stats.picture_held {
-                assert!(previous.is_empty() || previous == rgba, "{name}: held frame overwrote the last picture");
+                assert!(previous.as_ref().is_none_or(|before| part(before, area) == shown), "{name}: a held frame changed the picture");
                 println!("held {name} at {pose:?}: pipelines={} screens={} textures={}",
                     stats.waiting_pipelines, stats.waiting_screens, stats.waiting_textures);
                 held += 1;
             } else {
                 // At this resolution the settled bark has individual
                 // specular glints. An exposed clear saturates whole tiles.
-                let mut rows = vec![0u8; right - left];
-                for row in rgba.as_chunks::<4>().0.as_chunks::<2460>().0.iter().rev().skip(top).take(bottom - top) {
-                    for (count, pixel) in rows.iter_mut().zip(&row[left..right]) {
-                        *count = if pixel[0] == 255 && pixel[1] == 255 { count.saturating_add(1) } else { 0 };
+                let mut rows = vec![0u8; width];
+                for row in shown.as_chunks::<4>().0.chunks_exact(width) {
+                    for (count, pixel) in rows.iter_mut().zip(row) {
+                        *count = if pixel[red] == 255 && pixel[1] == 255 { count.saturating_add(1) } else { 0 };
                     }
                     assert!(!rows.windows(4).any(|tile| tile.iter().all(|&n| n >= 4)), "{name}: saturated tile at {pose:?}");
                 }
             }
-            previous = rgba;
-            if !settle || resources.level_settled() {
-                println!("walk {name} at {pose:?} pending={} held={held} pipelines={} textures={} queries={}",
-                    stats.draws_waiting, stats.waiting_pipelines, stats.waiting_textures, stats.occlusion_issued);
+            previous = Some(screen);
+            if !settle || whole {
+                println!("walk {name} at {pose:?} pending={} held={held} pipelines={} textures={}",
+                    stats.draws_waiting, stats.waiting_pipelines, stats.waiting_textures);
                 return !stats.picture_held;
             }
             assert!(started.elapsed() < Duration::from_secs(60), "{name}: {stats:?}");
