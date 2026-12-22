@@ -122,6 +122,12 @@ impl VehicleInputs {
             set_input(inputs, ObjectIndex(0), name, None);
         }
     }
+
+    pub(in crate::app::model_preview) fn drive(self, inputs: &mut ObjectInputsOfLoad) {
+        use crate::app::model_preview::functions::set_input;
+        set_input(inputs, ObjectIndex(0), self.power, Some(1.0));
+        set_input(inputs, ObjectIndex(0), self.engine, Some(0.5));
+    }
 }
 
 pub(in crate::app::model_preview) fn draw_vehicle_simulation(
@@ -137,8 +143,7 @@ pub(in crate::app::model_preview) fn draw_vehicle_simulation(
     let mut rows = CardRows::default();
     rows.row(ui, |ui| {
         if icon_text_button(ui, ButtonIcon::Play, "Drive", true).clicked() {
-            set_input(inputs, object, vehicle.power, Some(1.0));
-            set_input(inputs, object, vehicle.engine, Some(0.5));
+            vehicle.drive(inputs);
             ui.ctx().request_repaint();
         }
         if ui.button("Release driver").clicked() {

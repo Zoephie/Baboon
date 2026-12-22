@@ -29,7 +29,7 @@ pub(in crate::app) const SIMULATION: ObjectCard = CardDef {
     body: draw,
     menu: None,
     reset: Some(CardReset { changed, reset }),
-    shown: Some(|cx| vehicle(cx).is_some()),
+    shown: Some(|cx| cx.loaded().and_then(|object| vehicle(object)).is_some()),
 };
 
 /// The driver sample stays with the tab and is sampled against the engine
@@ -81,8 +81,7 @@ fn controls() -> [FunctionName; 2] {
     [JeepExports::CONTROL, JeepExports::RPM].map(FunctionName::of)
 }
 
-fn vehicle<'a>(cx: &'a ObjectCardCx<'_, '_>) -> Option<Vehicle<'a>> {
-    let object = cx.loaded()?;
+fn vehicle(object: &LoadedObject) -> Option<Vehicle<'_>> {
     let definition = object.objects.definition_of(ROOT)?;
     match definition.functions.as_deref()? {
         ObjectFunctions::Ce(functions) => VehicleInputs::of(functions).map(Vehicle::Ce),
@@ -101,9 +100,27 @@ fn vehicle<'a>(cx: &'a ObjectCardCx<'_, '_>) -> Option<Vehicle<'a>> {
     }
 }
 
+/// Give the stock vehicle the Simulation card's Drive inputs while the
+/// benchmark measures the viewport.
+#[cfg(test)]
+pub(in crate::app) fn drive_benchmark_vehicle(state: &mut crate::app::model_preview::state::ModelPreviewState) -> bool {
+    let Some(object) = state.loaded_object().cloned() else { return false };
+    match vehicle(&object) {
+        Some(Vehicle::Ce(vehicle)) => vehicle.drive(&mut state.inputs),
+        Some(Vehicle::Halo2(engine)) => {
+            for (name, value) in controls().into_iter().zip(halo2_drive(engine.maximum_angular_velocity)) {
+                set_input(&mut state.inputs, ROOT, name, Some(value));
+            }
+        }
+        Some(Vehicle::Jeep(engine)) => drive_jeep(&mut state.jeep.get_or_insert_with(JeepSimulation::default).drive, engine),
+        None => return false,
+    }
+    true
+}
+
 fn changed(cx: &ObjectCardCx<'_, '_>) -> bool {
     let state = &cx.tab.object;
-    match vehicle(cx) {
+    match cx.loaded().and_then(|object| vehicle(object)) {
         Some(Vehicle::Ce(vehicle)) => vehicle.changed(&state.inputs),
         Some(Vehicle::Halo2(_)) => controls().into_iter().any(|name| input(&state.inputs, ROOT, name).is_some()),
         Some(Vehicle::Jeep(_)) => state.jeep.is_some(),
@@ -112,7 +129,7 @@ fn changed(cx: &ObjectCardCx<'_, '_>) -> bool {
 }
 
 fn reset(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
-    match vehicle(cx) {
+    match cx.loaded().and_then(|object| vehicle(object)) {
         Some(Vehicle::Ce(vehicle)) => vehicle.reset(&mut cx.tab.object.inputs),
         Some(Vehicle::Halo2(_)) => {
             for name in controls() {
@@ -126,7 +143,7 @@ fn reset(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
 }
 
 fn draw(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
-    match vehicle(cx) {
+    match cx.loaded().and_then(|object| vehicle(object)) {
         Some(Vehicle::Ce(vehicle)) => {
             let Some(states) = cx.states() else { return };
             let drawn = vehicle.read(states);
@@ -139,16 +156,7 @@ fn draw(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
             let before = simulation.drive;
             let drive = &mut simulation.drive;
             match actions(ui) {
-                Some(Action::Drive) => {
-                    drive.controlled = true;
-                    drive.seat_power = 1.0;
-                    drive.angular_velocity = engine.maximum_angular_velocity * 0.5;
-                    drive.gear = engine.gear_ratios.iter().position(|ratio| *ratio > 0.0);
-                    drive.throttle = [0.5, 0.0];
-                    if let Some(speed) = engine.audio_speed.filter(|speed| speed.runs()) {
-                        drive.velocity = [speed.max_speed_scale * 0.5, 0.0, 0.0];
-                    }
-                }
+                Some(Action::Drive) => drive_jeep(drive, engine),
                 Some(Action::Idle) => {
                     drive.controlled = true;
                     drive.seat_power = 1.0;
@@ -211,6 +219,21 @@ fn actions(ui: &mut Ui) -> Option<Action> {
     }).inner
 }
 
+fn drive_jeep(drive: &mut JeepDrive, engine: &JeepEngine) {
+    drive.controlled = true;
+    drive.seat_power = 1.0;
+    drive.angular_velocity = engine.maximum_angular_velocity * 0.5;
+    drive.gear = engine.gear_ratios.iter().position(|ratio| *ratio > 0.0);
+    drive.throttle = [0.5, 0.0];
+    if let Some(speed) = engine.audio_speed.filter(|speed| speed.runs()) {
+        drive.velocity = [speed.max_speed_scale * 0.5, 0.0, 0.0];
+    }
+}
+
+fn halo2_drive(maximum: f32) -> [f32; 2] {
+    [1.0, if maximum > 0.0 { 0.5 } else { 0.0 }]
+}
+
 fn draw_halo2(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>, maximum: f32) {
     let names = controls();
     let before = names.map(|name| {
@@ -220,7 +243,7 @@ fn draw_halo2(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>, maximum: f32) {
     });
     let [mut controller, mut ratio] = before;
     match actions(ui) {
-        Some(Action::Drive) => [controller, ratio] = [1.0, if maximum > 0.0 { 0.5 } else { 0.0 }],
+        Some(Action::Drive) => [controller, ratio] = halo2_drive(maximum),
         Some(Action::Idle) => [controller, ratio] = [1.0, 0.0],
         Some(Action::Release) => controller = 0.0,
         None => {}

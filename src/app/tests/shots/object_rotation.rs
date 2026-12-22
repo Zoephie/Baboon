@@ -8,6 +8,7 @@ use crate::app::audio::scene::PlaybackKey;
 use crate::app::model_preview::{
     ModelShading,
     next::{camera::ViewCamera, host::state::host},
+    panel::vehicle::drive_benchmark_vehicle,
     state::PreviewTab,
 };
 use blam_sim::camera::orbiting_camera::OrbitingCamera;
@@ -201,7 +202,10 @@ fn sweep(window: &Window, h: &mut Harness, object: &PlaybackKey, viewport: egui:
         assert_eq!(sample.viewport, Some(viewport));
         let page = preview(h, object);
         check_picture(page);
-        assert!(page.views.settled(), "object left its settled view");
+        assert!(page.views.settled(), "object left its settled view at step {step}: {:?}",
+            page.views.last_pane().and_then(|pane| page.views.report(pane, |report| {
+                (report.gate, report.wants_frame, report.stats.clone())
+            })));
         let camera = orbit(h, object);
         assert!((camera.yaw - start.yaw - offset * 0.01).abs() < 0.001, "step {step}: yaw {}", camera.yaw);
         assert_eq!((camera.pitch, camera.center, camera.scale), (start.pitch, start.center, start.scale));
@@ -293,6 +297,11 @@ fn object_rotation_frame_cost() {
     print_samples("first visible frame", &[sample]);
     assert!(preview(&h, &object).object.game_shaders);
 
+    // At rest the Warthog has no driver and its engine makes no sound. The
+    // offline output opens only after the scene starts a sound.
+    let page = h.app.views[object.kit].caches.model_previews.get_mut(&object.key).unwrap();
+    assert!(drive_benchmark_vehicle(&mut page.object), "{tag}: no vehicle simulation controls");
+
     let started = Instant::now();
     loop {
         let frame = window.frame(&mut h, vec![]);
@@ -302,14 +311,23 @@ fn object_rotation_frame_cost() {
         if let Some(error) = sound.as_ref().and_then(|sound| sound.error.as_deref()) {
             panic!("{tag}: scene sound: {error}");
         }
-        if sound.is_some_and(|sound| sound.counts.is_some() && !sound.preparing && !sound.paused)
-            && h.app.audio.benchmark_audio().2 > 0
+        let audio = h.app.audio.benchmark_audio();
+        if sound.as_ref().is_some_and(|sound| sound.counts.is_some() && !sound.preparing && !sound.paused)
+            && audio.2 > 0
             && page.object.complete.is_none()
             && page.views.settled()
         {
             break;
         }
-        assert!(started.elapsed() < SETUP_TIMEOUT, "{tag}: preview assets or scene audio did not settle");
+        assert!(started.elapsed() < SETUP_TIMEOUT,
+            "{tag}: preview assets or scene audio did not settle; \
+             sound (plan, has counts, preparing, paused, audible, peak)={:?}, \
+             mixer (playing worlds, owners, consumed frames)={audio:?}, status={:?}, \
+             enabled={}, clock={:.3}s paused={}, world shown={}, view settled={}, completion pending={}, model complete={:?}",
+            sound.as_ref().map(|sound| (sound.plan, sound.counts.is_some(), sound.preparing, sound.paused, sound.audible, sound.peak)),
+            crate::app::audio::scene::status(&h.ctx), crate::app::audio::scene::enabled(&h.ctx),
+            page.clock.time(), page.clock.is_paused(), page.views.world_shown(), page.views.settled(),
+            page.object.complete.is_some(), page.shown().map(|shown| shown.complete));
         std::thread::sleep(Duration::from_millis(5));
     }
 
