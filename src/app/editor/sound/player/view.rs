@@ -51,19 +51,29 @@ impl View {
     }
 }
 
-/// The clips of a tab found to have nothing to preview, with the document
-/// revision they were found in.
-pub(super) type NothingToPreview = ((u64, u64), HashSet<String>);
+/// The edit revision a tab's player last asked for a preview at, by the open
+/// document's id: two workspaces can have the same tag open.
+pub(super) type PreviewsAsked = std::collections::HashMap<u64, u64>;
 
-pub(super) fn nothing_to_preview_id(tag_key: &str) -> egui::Id {
-    egui::Id::unique(("clip_player_nothing_to_preview", tag_key))
+pub(super) fn previews_asked_id(tag_key: &str) -> egui::Id {
+    egui::Id::unique(("clip_player_previews_asked", tag_key))
 }
 
-/// Forget, for every open player, which clips had nothing to preview. The
-/// set holds for one document revision, but a looping or dialogue clip reads
-/// another `.sound`, which can appear or change on disk while this document
-/// stays as it was; the index refresh that sees the files change calls this,
-/// so those clips ask again instead of waiting for the tab to reopen.
+/// Whether a preview that failed is to be asked for again: the document was
+/// edited or reimported since, or the kit's files changed
+/// ([`forget_unplayable_previews`]).
+pub(super) fn preview_due_again(ui: &Ui, tag_key: &str, (document, revision): (u64, u64)) -> bool {
+    ui.data_mut(|data| {
+        let asked = data.get_temp_mut_or_default::<PreviewsAsked>(previews_asked_id(tag_key));
+        asked.get(&document) != Some(&revision)
+    })
+}
+
+/// Have every open player ask once more for a preview that failed. A looping
+/// or dialogue clip plays another `.sound`, which can appear or change on
+/// disk while this document stays as it was; the index refresh that sees the
+/// files change calls this, so such a clip gets its waveform without the tab
+/// being opened again.
 pub(in crate::app) fn forget_unplayable_previews(ctx: &egui::Context) {
     ctx.data_mut(|data| {
         let tag_keys: Vec<String> = data
@@ -72,7 +82,7 @@ pub(in crate::app) fn forget_unplayable_previews(ctx: &egui::Context) {
             .map(|(_, tag_key)| tag_key.clone())
             .collect();
         for tag_key in &tag_keys {
-            data.remove::<NothingToPreview>(nothing_to_preview_id(tag_key));
+            data.remove::<PreviewsAsked>(previews_asked_id(tag_key));
         }
     });
 }
@@ -134,7 +144,7 @@ pub(in crate::app) fn forget_closed_players(ctx: &egui::Context, is_open: impl F
             data.remove::<String>(clip_selection_id(id_salt, tag_key));
             data.remove::<(String, f64, f64)>(clip_region_id(tag_key));
             data.remove::<(String, View)>(clip_view_id(tag_key));
-            data.remove::<NothingToPreview>(nothing_to_preview_id(tag_key));
+            data.remove::<PreviewsAsked>(previews_asked_id(tag_key));
             data.remove::<bool>(was_playing_id(tag_key));
             data.remove::<f64>(drag_anchor_id(tag_key));
             data.remove::<bool>(scrub_gesture_id(tag_key));

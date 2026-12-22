@@ -16,25 +16,37 @@
 //! The terminal `AkAudioEvent` names the `.wem` media per language. That media
 //! is *not* in IoStore — it is staged loose in the legacy `.pak` containers —
 //! so playback needs both indexes: [`ContainerPackageIndex`] to walk the
-//! imports and a `PakSet` to fetch the bytes.
+//! imports and a `PakSet` to fetch the bytes. [`CeSounds`] holds the two for a
+//! loaded source.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use blam_tags::audio::wwise::{Bnk, HircIndex, SoundSource};
+use blam_tags::MountId;
+use blam_tags::audio::wwise::{BankIndex, HircIndex};
+use blam_tags::iostore::IoStoreArchive;
 use blam_tags::iostore::container::pak::PakSet;
 use blam_tags::iostore::package::ue_types::FPackageObjectIndex;
 use blam_tags::iostore::object::usmap::Usmap;
 use blam_tags::iostore::asset::wwise_event::{EventCookedData, read_event_cooked_data};
 use blam_tags::iostore::package::zen::FZenPackageHeader;
+use blam_tags_definitions::runtime::TagReference;
 
-use super::{ContainerPackageIndex, MountedContainer};
+use super::{ContainerPackageIndex, ContainerTagIndex, MountedContainer, TagSource};
 
 /// Where Wwise media is mounted inside the legacy `.pak` set. Media paths in
 /// the cooked event data are relative to this.
 const WWISE_MOUNT: &str = "Meteorite/Content/WwiseAudio";
+
+/// Where the pak set has the file at this Wwise-mount-relative path.
+fn wwise_path(rel_path: &str) -> String {
+    format!("{WWISE_MOUNT}/{rel_path}")
+}
 
 /// Guard against a pathological import graph; the real chains are 3–4 deep.
 const MAX_PACKAGE_VISITS: usize = 512;
@@ -73,10 +85,9 @@ pub struct CeSoundMedia {
 impl CeSoundMedia {
     /// Path to look up in the pak set — the `.wem` itself, or the bank holding it.
     pub fn mounted_path(&self) -> String {
-        let rel = match &self.location {
-            CeMediaLocation::Loose(path) | CeMediaLocation::Bank(path) => path,
-        };
-        format!("{WWISE_MOUNT}/{rel}")
+        match &self.location {
+            CeMediaLocation::Loose(path) | CeMediaLocation::Bank(path) => wwise_path(path),
+        }
     }
 
     /// Where the audio comes from, for the player's provenance column.
@@ -190,16 +201,10 @@ pub fn tag_package_for_rel_path(rel_path: &str) -> Option<String> {
 }
 
 /// Read a cooked package's Zen header plus its first export's serial range.
-fn read_package(
-    containers: &[MountedContainer],
-    packages: &ContainerPackageIndex,
-    package: &str,
-) -> Option<(FZenPackageHeader, Vec<u8>)> {
-    let (container, rel) = packages.lookup(package)?;
-    let archive = &containers.get(container)?.archive;
-    let bytes = archive.read(rel).ok()?;
-    let header = FZenPackageHeader::from_ce_bytes(&bytes)
-        .ok()?;
+fn read_package(sounds: &MountedSounds, package: &str) -> Option<(FZenPackageHeader, Vec<u8>)> {
+    let (container, rel) = sounds.packages.lookup(package)?;
+    let bytes = sounds.archives.get(container)?.read(rel).ok()?;
+    let header = FZenPackageHeader::from_ce_bytes(&bytes).ok()?;
     Some((header, bytes))
 }
 
@@ -230,27 +235,42 @@ fn is_audio_package(lower: &str) -> bool {
         || lower.starts_with("/game/wwiseaudio/")
 }
 
-/// Walk package imports from a CE sound tag to the Wwise media it plays.
+/// What the sound tag `tag_package` ([`tag_package_for_rel_path`]) plays, found
+/// by walking its package's imports to the Wwise events they reach. Blocks, so
+/// only a worker may ask; a binding found is kept in `sounds`, and asking again
+/// costs a look-up.
 ///
-/// `tag_package` is the tag's cooked package name (`/Game/Tags/sound/...`).
-/// Returns an empty binding for the many `sound` tags that are unbound stubs
-/// with no imports at all — that is a normal state, not an error.
+/// Empty for the many `sound` tags that are unbound stubs with no imports at
+/// all: that is a normal state, not an error.
+pub fn resolve_sound_binding(sounds: &CeSounds, tag_package: &str) -> Arc<CeSoundBinding> {
+    let package = tag_package.to_ascii_lowercase();
+    let mounts = sounds.mounts();
+    let kept = &sounds.0.kept.bindings;
+    if let Some(found) = locked(kept).of(&mounts).get(&package) {
+        return found.clone();
+    }
+    match walk_sound_binding(sounds, tag_package) {
+        // Two workers may have walked the same tag; both get the first one's.
+        Walked::Whole(binding) => locked(kept).of(&mounts).entry(package).or_insert_with(|| Arc::new(binding)).clone(),
+        Walked::WithoutPaks(binding) => Arc::new(binding),
+    }
+}
+
+enum Walked {
+    Whole(CeSoundBinding),
+    /// An event's media is inside its banks and the paks did not open. They may
+    /// the next time, so this is no answer to keep.
+    WithoutPaks(CeSoundBinding),
+}
+
+/// [`resolve_sound_binding`] without looking at what is kept.
 ///
-/// `banks` gives access to the pak set, needed only for events whose media is
-/// cooked *inside* a SoundBank: those name no media in the package at all, so
-/// the permutations have to be read out of the bank's own event graph. Pass
-/// `None` to resolve package-staged media only.
-///
-/// The store is shared with the audio decode workers, so it is locked only
-/// for each bank read, never across the package walk: a running decode does
-/// not wait for this resolve to finish.
-pub fn resolve_sound_binding(
-    containers: &[MountedContainer],
-    packages: &ContainerPackageIndex,
-    usmap: &Usmap,
-    tag_package: &str,
-    banks: Option<(&Path, &std::sync::Mutex<CeMediaStore>)>,
-) -> CeSoundBinding {
+/// The pak set is needed only for events whose media is cooked *inside* a
+/// SoundBank: those name no media in the package at all, so the permutations
+/// have to be read out of the bank's own event graph. It is shared with the
+/// decode workers, so it is locked only for each such event, never across the
+/// package walk: a running decode does not wait for this to finish.
+fn walk_sound_binding(sounds: &CeSounds, tag_package: &str) -> Walked {
     let mut binding = CeSoundBinding::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<String> = VecDeque::new();
@@ -265,7 +285,7 @@ pub fn resolve_sound_binding(
         if visits > MAX_PACKAGE_VISITS {
             break;
         }
-        let Some((header, bytes)) = read_package(containers, packages, &package) else {
+        let Some((header, bytes)) = read_package(&sounds.0, &package) else {
             continue;
         };
         // An event is a leaf: it holds the media, and nothing further to walk.
@@ -284,7 +304,11 @@ pub fn resolve_sound_binding(
         }
     }
 
+    let mut paks_open = true;
     for (header, bytes) in &event_packages {
+        let Some(usmap) = Usmap::meteorite_shared() else {
+            break;
+        };
         let Some(export) = header.find_export_of_class(FPackageObjectIndex::create_script_import(
             AK_AUDIO_EVENT_CLASS,
         )) else {
@@ -316,42 +340,36 @@ pub fn resolve_sound_binding(
         }
         // Media-less event: the audio is inside the banks it lists, reachable
         // only through their event graph.
-        if cooked.media.is_empty()
-            && let Some((paks_root, store)) = banks
-        {
-            let mut store = store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            binding
-                .media
-                .extend(bank_embedded_media(paks_root, &mut store, &cooked));
+        if cooked.media.is_empty() && !cooked.banks.is_empty() {
+            let mut store = locked(&sounds.0.kept.media);
+            if store.paks().is_ok() {
+                binding.media.extend(bank_embedded_media(&mut store, &cooked));
+            } else {
+                paks_open = false;
+            }
         }
         binding.events.push(cooked);
     }
-    binding
+    if paks_open { Walked::Whole(binding) } else { Walked::WithoutPaks(binding) }
 }
 
 /// Resolve an event whose media lives inside its SoundBanks: read each bank,
 /// ask its event graph what `Play_…` triggers, and turn every source id into a
 /// permutation. Streamed sources still resolve to a loose `.wem` when the pak
 /// set actually stages one.
-fn bank_embedded_media(
-    paks_root: &Path,
-    store: &mut CeMediaStore,
-    event: &EventCookedData,
-) -> Vec<CeSoundMedia> {
+fn bank_embedded_media(store: &mut CeMediaStore, event: &EventCookedData) -> Vec<CeSoundMedia> {
     let mut out = Vec::new();
     let mut seen: BTreeSet<(String, u32)> = BTreeSet::new();
     for bank in &event.banks {
-        let Ok(sources) = store.bank_event_sources(paks_root, &bank.path, event.event_id) else {
+        let Ok(tables) = store.bank(&bank.path) else {
             continue;
         };
-        for source in sources {
+        for source in tables.events.resolve_event_id(event.event_id) {
             if !seen.insert((bank.language.clone(), source.source_id)) {
                 continue;
             }
             let loose = loose_media_path(source.source_id);
-            let location = if source.streamed && store.has_media(paks_root, &loose) {
+            let location = if source.streamed && store.has_media(&loose) {
                 CeMediaLocation::Loose(loose)
             } else {
                 CeMediaLocation::Bank(bank.path.clone())
@@ -376,126 +394,266 @@ fn loose_media_path(media_id: u32) -> String {
     format!("Media/{bucket}/{id}.wem")
 }
 
-/// The legacy `.pak` set holding Wwise media, opened lazily.
+/// The legacy `.pak` set holding a source's Wwise media, opened with the first
+/// recording.
 ///
-/// Opening every container parses each one's directory index, so this is done
-/// once on first playback rather than at mount — a source can be browsed and
-/// edited without ever touching audio.
-#[derive(Default)]
-pub struct CeMediaStore {
-    /// The open set and the `Paks` directory it was opened from. The root is
-    /// held because this store is shared by every workspace: without it, a
-    /// second Campaign Evolved install reused the first one's containers and
-    /// played its audio, or reported the media missing.
-    paks: Option<(PathBuf, PakSet)>,
-    /// Parsed event graph per bank path, keyed within the open pak set. Banks
-    /// are shared by hundreds of tags (one per character, weapon, level), so
-    /// re-parsing per tag would dominate the panel's frame cost.
-    hirc: HashMap<String, Arc<HircIndex>>,
-    /// The last root that failed to open, why, and when. Every media lookup
-    /// asks for the set, so without this a missing or empty `Paks` folder
-    /// was scanned again on every call.
-    failed: Option<(PathBuf, String, std::time::Instant)>,
+/// Opening every container parses each one's directory index, so a source can
+/// be browsed and edited without ever paying for it.
+struct CeMediaStore {
+    paks_root: PathBuf,
+    paks: Option<PakSet>,
+    /// Banks are shared by hundreds of tags (one per character, weapon, level),
+    /// so each directory is read once and its recordings separately.
+    banks: HashMap<String, Arc<BankTables>>,
+    /// Why the set last failed to open, and when. Every media lookup asks for
+    /// it, so without this a missing or empty `Paks` folder was scanned again
+    /// on every call.
+    failed: Option<(String, Instant)>,
+}
+
+/// What a bank says besides its audio.
+struct BankTables {
+    /// Which recordings each event plays.
+    events: HircIndex,
+    /// Where in the bank each embedded recording lies.
+    recordings: HashMap<u32, Range<u64>>,
 }
 
 /// How long a pak set that failed to open is taken as still failing.
-const PAKS_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+const PAKS_RETRY: Duration = Duration::from_secs(5);
 
 impl CeMediaStore {
-    /// Open the pak set rooted at the source's `Paks` directory, if the set
-    /// already open is not that one.
-    fn paks(&mut self, paks_root: &Path) -> Result<&mut PakSet> {
-        if self.paks.as_ref().is_none_or(|(root, _)| root != paks_root) {
-            if let Some((root, error, at)) = &self.failed
-                && root == paks_root
+    fn new(paks_root: PathBuf) -> Self {
+        Self { paks_root, paks: None, banks: HashMap::new(), failed: None }
+    }
+
+    fn paks(&mut self) -> Result<&mut PakSet> {
+        if self.paks.is_none() {
+            if let Some((error, at)) = &self.failed
                 && at.elapsed() < PAKS_RETRY
             {
                 return Err(anyhow!("{error}"));
             }
-            let opened = PakSet::open_dir(paks_root)
-                .with_context(|| format!("opening pak set at {}", paks_root.display()))
-                .and_then(|set| {
-                    if set.is_empty() {
-                        Err(anyhow!("no readable .pak containers in {}", paks_root.display()))
-                    } else {
-                        Ok(set)
-                    }
-                });
-            let set = match opened {
-                Ok(set) => set,
+            match open_pak_set(&self.paks_root) {
+                Ok(set) => {
+                    self.failed = None;
+                    self.paks = Some(set);
+                }
                 Err(error) => {
-                    self.failed = Some((paks_root.to_path_buf(), format!("{error:#}"), std::time::Instant::now()));
+                    self.failed = Some((format!("{error:#}"), Instant::now()));
                     return Err(error);
                 }
-            };
-            self.failed = None;
-            self.paks = Some((paks_root.to_path_buf(), set));
-            self.hirc.clear(); // the cache is only valid for the open set
+            }
         }
-        Ok(&mut self.paks.as_mut().expect("just populated").1)
+        self.paks.as_mut().context("the pak set is not open")
     }
 
     /// Whether the pak set stages a file at this Wwise-mount-relative path.
-    fn has_media(&mut self, paks_root: &Path, rel_path: &str) -> bool {
-        let path = format!("{WWISE_MOUNT}/{rel_path}");
-        self.paks(paks_root).is_ok_and(|set| set.contains(&path))
+    fn has_media(&mut self, rel_path: &str) -> bool {
+        self.paks().is_ok_and(|set| set.contains(&wwise_path(rel_path)))
     }
 
-    /// The media sources one event triggers, according to a bank's own event
-    /// graph. Used for events whose cooked data names banks but no media.
-    fn bank_event_sources(
-        &mut self,
-        paks_root: &Path,
-        bank_path: &str,
-        event_id: u32,
-    ) -> Result<Vec<SoundSource>> {
-        // Opening the set first is what notices another install and clears
-        // the cache; looked up before, a bank of the old install answered.
-        self.paks(paks_root)?;
-        if let Some(index) = self.hirc.get(bank_path) {
-            return Ok(index.resolve_event_id(event_id));
+    fn bank(&mut self, bank_path: &str) -> Result<Arc<BankTables>> {
+        if let Some(bank) = self.banks.get(bank_path) {
+            return Ok(bank.clone());
         }
-        let bnk = self.read_bank(paks_root, bank_path)?;
-        let mut index = HircIndex::new();
-        if let Some(hirc) = bnk.hirc_bytes() {
-            index.add_hirc(hirc, bnk.version);
-        }
-        index.finalize();
-        let index = Arc::new(index);
-        self.hirc.insert(bank_path.to_owned(), index.clone());
-        Ok(index.resolve_event_id(event_id))
-    }
-
-    /// Read and parse one SoundBank out of the pak set.
-    fn read_bank(&mut self, paks_root: &Path, bank_path: &str) -> Result<Bnk> {
-        let path = format!("{WWISE_MOUNT}/{bank_path}");
-        let bytes = self
-            .paks(paks_root)?
-            .read(&path)
-            .with_context(|| format!("reading {path} from the pak set"))?;
-        Bnk::parse(bytes).map_err(|e| anyhow!("parsing {path}: {e}"))
+        let bank = Arc::new(BankTables::read(self.paks()?, bank_path)?);
+        self.banks.insert(bank_path.to_owned(), bank.clone());
+        Ok(bank)
     }
 
     /// Read one media entry's encoded bytes out of the pak set.
-    pub fn fetch(&mut self, paks_root: &Path, media: &CeSoundMedia) -> Result<Vec<u8>> {
-        Ok(match &media.location {
-            CeMediaLocation::Loose(_) => {
-                let path = media.mounted_path();
-                self.paks(paks_root)?
-                    .read(&path)
-                    .with_context(|| format!("reading {path} from the pak set"))?
-            }
+    fn read(&mut self, media: &CeSoundMedia) -> Result<Vec<u8>> {
+        let path = media.mounted_path();
+        let bytes = match &media.location {
+            CeMediaLocation::Loose(_) => self.paks()?.read(&path),
             CeMediaLocation::Bank(bank_path) => {
-                let bnk = self.read_bank(paks_root, bank_path)?;
-                bnk.embedded_wem(media.media_id)
-                    .ok_or_else(|| anyhow!("{} holds no media {}", bank_path, media.media_id))?
-                    .to_vec()
+                let bank = self.bank(bank_path)?;
+                let span = bank
+                    .recordings
+                    .get(&media.media_id)
+                    .ok_or_else(|| anyhow!("{bank_path} holds no media {}", media.media_id))?;
+                self.paks()?.read_range(&path, span.clone())
             }
-        })
+        };
+        bytes.with_context(|| format!("reading {path} from the pak set"))
     }
 }
 
-/// Decode one media entry's bytes, as [`CeMediaStore::fetch`] returned them.
+fn open_pak_set(paks_root: &Path) -> Result<PakSet> {
+    let set = PakSet::open_dir(paks_root).with_context(|| format!("opening pak set at {}", paks_root.display()))?;
+    if set.is_empty() {
+        return Err(anyhow!("no readable .pak containers in {}", paks_root.display()));
+    }
+    Ok(set)
+}
+
+impl BankTables {
+    fn read(paks: &mut PakSet, bank_path: &str) -> Result<Self> {
+        let path = wwise_path(bank_path);
+        let size = paks.uncompressed_len(&path).with_context(|| format!("locating {path} in the pak set"))?;
+        let mut reader = PakBankReader { paks, path: &path, size, position: 0 };
+        let index = BankIndex::read(&mut reader, 0, size).map_err(|e| anyhow!("reading {path}: {e}"))?;
+        let mut events = HircIndex::new();
+        events.add_hirc(&index.hirc, index.version);
+        events.finalize();
+        let mut recordings = HashMap::new();
+        for (id, offset, size) in index.embedded {
+            // Of two with one id the bank plays the first.
+            recordings.entry(id).or_insert(offset..offset + u64::from(size));
+        }
+        Ok(Self { events, recordings })
+    }
+}
+
+/// The bank index seeks over DATA; a seek does not fetch compressed blocks.
+struct PakBankReader<'a> {
+    paks: &'a mut PakSet,
+    path: &'a str,
+    size: u64,
+    position: u64,
+}
+
+impl Read for PakBankReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let end = self.position.saturating_add(buf.len() as u64).min(self.size);
+        if end <= self.position {
+            return Ok(0);
+        }
+        let bytes = self.paks.read_range(self.path, self.position..end)
+            .map_err(io::Error::other)?;
+        buf[..bytes.len()].copy_from_slice(&bytes);
+        self.position += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+}
+
+impl Seek for PakBankReader<'_> {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.position = match from {
+            SeekFrom::Start(position) => Some(position),
+            SeekFrom::End(offset) => self.size.checked_add_signed(offset),
+            SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
+        }.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid bank seek"))?;
+        Ok(self.position)
+    }
+}
+
+/// The sounds of one Campaign Evolved source: its containers and package index,
+/// its paks (opened with the first recording), what its banks hold and the
+/// bindings found so far. Cheap to clone, and usable from any thread.
+///
+/// It holds the containers' archives, and a mounted pack can only be replaced
+/// on disk while nobody but the source does: let it go once its job is done.
+#[derive(Clone)]
+pub struct CeSounds(Arc<MountedSounds>);
+
+struct MountedSounds {
+    kept: Arc<SourceSounds>,
+    tags: Arc<ContainerTagIndex>,
+    packages: Arc<ContainerPackageIndex>,
+    /// By container, as the package index numbers them.
+    archives: Vec<Arc<IoStoreArchive>>,
+}
+
+/// What the process keeps of a source's sounds for as long as the source is
+/// loaded. It names the source without keeping it: a held archive, even a weak
+/// one, would keep its pack from being replaced.
+struct SourceSounds {
+    packages: Weak<ContainerPackageIndex>,
+    /// The containers' files, by container.
+    utocs: Vec<PathBuf>,
+    /// Shared with the decode workers, so it is locked for one read at a time.
+    media: Mutex<CeMediaStore>,
+    bindings: Mutex<FoundBindings>,
+}
+
+#[derive(Default)]
+struct FoundBindings {
+    /// The containers' files as they were when the bindings were walked.
+    mounts: Vec<MountId>,
+    by_package: HashMap<String, Arc<CeSoundBinding>>,
+}
+
+impl FoundBindings {
+    /// The bindings read from the files `mounts`: a pack written since may
+    /// bind its tags to something else, so none of the others counts.
+    fn of(&mut self, mounts: &[MountId]) -> &mut HashMap<String, Arc<CeSoundBinding>> {
+        if self.mounts != mounts {
+            self.mounts = mounts.to_vec();
+            self.by_package.clear();
+        }
+        &mut self.by_package
+    }
+}
+
+impl SourceSounds {
+    fn is_of(&self, packages: &Arc<ContainerPackageIndex>, containers: &[MountedContainer]) -> bool {
+        std::ptr::eq(self.packages.as_ptr(), Arc::as_ptr(packages))
+            && self.utocs.len() == containers.len()
+            && self.utocs.iter().zip(containers).all(|(utoc, container)| utoc.as_os_str() == container.utoc_path.as_os_str())
+    }
+}
+
+/// `mutex`, whether or not a decode panicked while it held it: what is kept
+/// here is only ever added to whole.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl CeSounds {
+    /// The sounds of `source`; `None` when it is another game's. Asking again
+    /// for a loaded source gives the same ones for a lock and a compare, so a
+    /// page may ask each frame. A source loaded or mounted again is another
+    /// one, and opens its paks anew.
+    pub fn of(source: &TagSource) -> Option<Self> {
+        static KEPT: Mutex<Vec<Arc<SourceSounds>>> = Mutex::new(Vec::new());
+        let mut every = locked(&KEPT);
+        // Whatever is asked about, a source that is closed lets its paks go.
+        every.retain(|sounds| sounds.packages.strong_count() > 0);
+        let TagSource::IoStoreContainerSet { root, containers, index, packages, .. } = source else {
+            return None;
+        };
+        let known = every.iter().find(|sounds| sounds.is_of(packages, containers)).cloned();
+        let kept = known.unwrap_or_else(|| {
+            let sounds = Arc::new(SourceSounds {
+                packages: Arc::downgrade(packages),
+                utocs: containers.iter().map(|container| container.utoc_path.clone()).collect(),
+                media: Mutex::new(CeMediaStore::new(root.clone())),
+                bindings: Mutex::default(),
+            });
+            every.push(sounds.clone());
+            sounds
+        });
+        Some(Self(Arc::new(MountedSounds {
+            kept,
+            tags: index.clone(),
+            packages: packages.clone(),
+            archives: containers.iter().map(|container| container.archive.clone()).collect(),
+        })))
+    }
+
+    /// The package [`resolve_sound_binding`] walks from for the sound tag that
+    /// another tag, or a page, calls `tag`. `None` when it is not mounted.
+    pub fn tag_package(&self, tag: &TagReference) -> Option<String> {
+        let group = tag.group.unwrap_or(u32::from_be_bytes(*b"snd!"));
+        let (_, rel_path) = self.0.tags.lookup(group, &tag.path)?;
+        tag_package_for_rel_path(rel_path)
+    }
+
+    /// The encoded bytes of one recording. Of a bank only the recording's own
+    /// span is read. Blocks, so only a worker may ask.
+    pub fn read(&self, media: &CeSoundMedia) -> Result<Vec<u8>> {
+        locked(&self.0.kept.media).read(media)
+    }
+
+    /// The containers' files as they are mounted here.
+    fn mounts(&self) -> Vec<MountId> {
+        self.0.kept.utocs.iter().zip(&self.0.archives).map(|(utoc, archive)| MountId::of(utoc, archive.stamp())).collect()
+    }
+}
+
+/// Decode one media entry's bytes, as [`CeSounds::read`] returned them.
 pub fn decode_media_bytes(
     media: &CeSoundMedia,
     bytes: &[u8],
@@ -519,11 +677,42 @@ mod tests {
     #[test]
     fn a_pak_folder_that_failed_to_open_is_not_scanned_again_at_once() {
         let root = crate::core::test_kits::unique_temp_dir("ce-paks-empty");
-        let mut store = CeMediaStore::default();
-        assert!(store.paks(&root).is_err(), "an empty folder holds no pak set");
-        assert!(store.failed.as_ref().is_some_and(|(failed, ..)| *failed == root));
+        let mut store = CeMediaStore::new(root.clone());
+        let error = store.paks().err().map(|error| format!("{error:#}"));
+        assert!(error.is_some(), "an empty folder holds no pak set");
+        // Gone, the folder would fail to open with another text.
         let _ = std::fs::remove_dir_all(&root);
-        assert!(store.paks(&root).is_err(), "answered from the failure, not a scan");
+        assert_eq!(store.paks().err().map(|error| format!("{error:#}")), error, "answered from the failure, not a scan");
+    }
+
+    /// A source with `containers` mounted under `root`, as a load makes it.
+    fn mounted(root: &Path, containers: Vec<MountedContainer>, packages: ContainerPackageIndex) -> TagSource {
+        TagSource::IoStoreContainerSet {
+            root: root.to_path_buf(),
+            containers,
+            index: Default::default(),
+            packages: Arc::new(packages),
+            shipped: Default::default(),
+        }
+    }
+
+    /// Pages share what is kept of a loaded source. Loaded again it starts
+    /// over, or a pak that was added since would not be heard.
+    #[test]
+    fn a_source_loaded_again_opens_its_paks_anew() {
+        let load = || mounted(Path::new("Paks"), Vec::new(), ContainerPackageIndex::default());
+        let first = load();
+        let sounds = CeSounds::of(&first).expect("a Campaign Evolved source");
+        let again = CeSounds::of(&first).expect("a Campaign Evolved source");
+        assert!(Arc::ptr_eq(&sounds.0.kept, &again.0.kept));
+        let reloaded = load();
+        let other = CeSounds::of(&reloaded).expect("a Campaign Evolved source");
+        assert!(!Arc::ptr_eq(&sounds.0.kept, &other.0.kept));
+
+        let closed = Arc::downgrade(&sounds.0.kept);
+        drop((first, sounds, again));
+        assert!(CeSounds::of(&TagSource::SingleFile { path: PathBuf::from("a.sound") }).is_none());
+        assert!(closed.upgrade().is_none(), "a closed source's paks are let go");
     }
 
     #[test]
@@ -538,17 +727,10 @@ mod tests {
         // A decode worker holding the store must not stall a resolve that
         // only walks packages: here the lock is held on this very thread, so
         // taking it again would never return.
-        let store = std::sync::Mutex::new(CeMediaStore::default());
-        let _held = store.lock().unwrap();
-        let usmap = Usmap::meteorite().expect("bundled usmap");
-        let binding = resolve_sound_binding(
-            &[],
-            &ContainerPackageIndex::default(),
-            &usmap,
-            "/Game/Tags/sound/missing-sound",
-            Some((Path::new("Paks"), &store)),
-        );
-        assert!(binding.is_empty());
+        let source = mounted(Path::new("Paks"), Vec::new(), ContainerPackageIndex::default());
+        let sounds = CeSounds::of(&source).expect("a Campaign Evolved source");
+        let _held = sounds.0.kept.media.lock().unwrap();
+        assert!(resolve_sound_binding(&sounds, "/Game/Tags/sound/missing-sound").is_empty());
     }
 
     #[test]
@@ -736,8 +918,8 @@ mod tests {
             "some sound tags had no cooked package"
         );
 
-        let usmap = Usmap::meteorite().expect("bundled usmap");
-        let store = std::sync::Mutex::new(CeMediaStore::default());
+        let source = mounted(&root, containers, packages);
+        let sounds = CeSounds::of(&source).expect("a Campaign Evolved source");
 
         // One tag per shape the resolution has to handle. Each was silent at
         // some point because the walk assumed the previous one's shape.
@@ -758,14 +940,9 @@ mod tests {
 
         for tag in cases {
             let tag = tag.replace(char::is_whitespace, "");
-            let binding = resolve_sound_binding(
-                &containers,
-                &packages,
-                &usmap,
-                &tag,
-                Some((root.as_path(), &store)),
-            );
+            let binding = resolve_sound_binding(&sounds, &tag);
             assert!(!binding.is_empty(), "no media resolved for {tag}");
+            assert!(Arc::ptr_eq(&binding, &resolve_sound_binding(&sounds, &tag)), "{tag} was walked twice");
             println!(
                 "{tag}\n  events={} media={} languages={:?}",
                 binding.events.len(),
@@ -795,11 +972,7 @@ mod tests {
 
             // And the media has to actually decode to non-silent audio.
             for m in binding.media_for_language(&shown) {
-                let bytes = store
-                    .lock()
-                    .unwrap()
-                    .fetch(&root, m)
-                    .expect("fetch media");
+                let bytes = sounds.read(m).expect("read media");
                 let pcm = decode_media_bytes(m, &bytes).expect("decode media");
                 assert!(
                     !pcm.samples.is_empty(),
@@ -848,18 +1021,12 @@ mod tests {
         tag_packages.sort();
         tag_packages.dedup();
 
-        let usmap = Usmap::meteorite().expect("bundled usmap");
-        let store = std::sync::Mutex::new(CeMediaStore::default());
+        let source = mounted(&root, containers, packages);
+        let sounds = CeSounds::of(&source).expect("a Campaign Evolved source");
         let mut bound = 0usize;
         let mut from_banks = 0usize;
         for pkg in &tag_packages {
-            let binding = resolve_sound_binding(
-                &containers,
-                &packages,
-                &usmap,
-                pkg,
-                Some((root.as_path(), &store)),
-            );
+            let binding = resolve_sound_binding(&sounds, pkg);
             if binding.is_empty() {
                 continue;
             }

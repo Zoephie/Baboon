@@ -6,7 +6,9 @@ use super::*;
 
 use std::collections::HashSet;
 
-use crate::app::audio::{PlaybackView, Preview, PreviewState, SoundAction};
+use blam_sim::tag_files::TagKit;
+
+use crate::app::audio::{ClipSource, PlaybackView, Preview, PreviewState, SoundAction};
 
 mod transport;
 use transport::*;
@@ -36,44 +38,21 @@ pub(super) struct PlayerClip {
     pub(super) duration: Option<f64>,
 }
 
-/// How a clip is played: an action for the audio queue, or — for a sound a
-/// Campaign Evolved tag references — a request the app resolves to one after
-/// the frame.
-pub(super) enum ClipPlay {
-    Action(SoundAction),
-    CeRef(CeSoundRefRequest),
-    /// A play that reads another tag first, such as a referenced sound. It is
-    /// read only when the clip is actually played or previewed, not when a
-    /// player lists it.
-    Deferred(DeferredPlay),
-}
-
-/// The read behind a [`ClipPlay::Deferred`]: `None` when the tag it reads
-/// is missing or has nothing to play.
-pub(super) type DeferredPlay = std::sync::Arc<dyn Fn() -> Option<SoundAction> + Send + Sync>;
-
-/// A deferred play read now, for a click or a preview that needs it.
-fn resolve_deferred(play: Option<ClipPlay>) -> Option<ClipPlay> {
-    match play {
-        Some(ClipPlay::Deferred(read)) => read().map(ClipPlay::Action),
-        other => other,
-    }
-}
-
-/// What a [`PlayerDeck`] clip starts: its play, or the read that makes it,
-/// left until the mini player skips to the clip.
+/// What a clip plays, and what the status line calls it. Making one reads
+/// nothing: the source only names its recording, and `audio` finds, reads
+/// and decodes it on a worker. A page therefore makes one whenever a player
+/// asks, and a [`PlayerDeck`] holds one for each of its clips.
 #[derive(Clone)]
-pub(super) enum DeckPlay {
-    Ready(SoundAction),
-    Deferred(DeferredPlay),
+pub(super) struct ClipStart {
+    pub source: ClipSource,
+    pub label: String,
 }
 
-impl DeckPlay {
-    pub(super) fn action(&self) -> Option<SoundAction> {
-        match self {
-            Self::Ready(action) => Some(action.clone()),
-            Self::Deferred(read) => read(),
-        }
+impl ClipStart {
+    /// The action that plays the clip, or that decodes it for its waveform
+    /// when queued as a preview.
+    pub(super) fn into_action(self) -> SoundAction {
+        SoundAction::Play { source: self.source, label: self.label }
     }
 }
 
@@ -184,8 +163,8 @@ fn draw_clip_selector(
 }
 
 /// Draw the player over `clips` and return the index of the selected one.
-/// `play` only builds audio for a clip being played. Selection is stored per tab
-/// by clip id, so it survives the rows being rebuilt.
+/// `play` says what a clip starts, `None` for one without audio. Selection is
+/// stored per tab by clip id, so it survives the rows being rebuilt.
 pub(super) fn draw_clip_player(
     ui: &mut Ui,
     header: Option<egui::Rect>,
@@ -193,7 +172,7 @@ pub(super) fn draw_clip_player(
     id_salt: &str,
     clips: &[PlayerClip],
     languages: &[LanguageChoice],
-    play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
+    play: &mut dyn FnMut(usize) -> Option<ClipStart>,
 ) -> usize {
     register_player(ui.ctx(), id_salt, edit.tag_key);
     // Whether a text field had the keyboard as the frame began. Asked after
@@ -409,7 +388,14 @@ pub(super) fn draw_clip_player(
         .preview
         .clone()
         .filter(|preview| preview.clip == clip.id);
-    if loaded.is_none() && preview.is_none() {
+    // One that failed is asked for again once the tag or the kit's files
+    // changed.
+    let wanted = match preview.as_ref().map(|preview| &preview.state) {
+        None => true,
+        Some(PreviewState::Failed(_)) => preview_due_again(ui, edit.tag_key, edit.document_revision),
+        Some(PreviewState::Pending | PreviewState::Ready(_)) => false,
+    };
+    if loaded.is_none() && wanted {
         request_preview(ui, edit, clips, selected, play);
     }
     publish_deck(ui, header.is_some(), edit, id_salt, clips, &order, play);
@@ -485,7 +471,7 @@ pub(super) fn draw_clip_player(
                 });
                 draw_play_time(ui, position, duration);
                 if let (Some(waveform), Some(duration)) = (waveform.as_ref(), duration) {
-                    let min_span = min_view_span(Some(waveform.pcm().sample_rate), track_width);
+                    let min_span = min_view_span(Some(waveform.clip().sample_rate), track_width);
                     let view = load_view(ui, edit.tag_key, &clip.id, duration, min_span);
                     let around =
                         loaded.map_or(view.start + view.span / 2.0, |playback| playback.position);
@@ -557,8 +543,9 @@ pub(super) fn draw_clip_player(
     selected
 }
 
-/// Publish a user selection even if reading the new clip fails. Otherwise
-/// a pending decode for the previous selection can still start playing.
+/// Publish a user selection even if the new clip has nothing to play.
+/// Otherwise a pending decode for the previous selection can still start
+/// playing.
 pub(super) fn select_clip(
     ctx: &egui::Context,
     requests: &mut crate::app::audio::SoundRequests<'_>,
@@ -569,8 +556,8 @@ pub(super) fn select_clip(
     requests.push_for_clip(SoundAction::SelectClip, clip.to_owned());
 }
 
-/// A card player's clips, each with the play it starts, for the mini player
-/// to skip and shuffle through while the tab is out of sight.
+/// A card player's clips, each with what it starts, for the mini player to
+/// skip and shuffle through while the tab is out of sight.
 pub(super) struct PlayerDeck {
     /// Where the tab's player keeps its selected clip, which a skip moves.
     pub(super) selection_id: egui::Id,
@@ -578,13 +565,14 @@ pub(super) struct PlayerDeck {
     pub(super) region_id: egui::Id,
     /// Clip indices in the order the player lists them.
     pub(super) order: Vec<usize>,
-    /// Each clip's id and the play it starts, if it has one of its own. A
-    /// referenced sound's play stays deferred, so building the deck reads no
-    /// other tag.
-    pub(super) clips: Vec<(String, Option<DeckPlay>)>,
+    /// Each clip's id and what it starts, if it has audio.
+    pub(super) clips: Vec<(String, Option<ClipStart>)>,
     language: Option<String>,
     /// The document it was built from: see `FieldEditContext::document_revision`.
     document_revision: (u64, u64),
+    /// The reader of the page that built it. A source loaded or mounted again
+    /// has another one, and the clips' sources still name the old containers.
+    tags: Option<TagKit>,
     /// The workspace of the tab that built it. The deck is kept by tag key,
     /// which another workspace can share; a pane only replaces or drops its
     /// own workspace's deck, and the mini player only reads its sound's.
@@ -596,6 +584,15 @@ impl PlayerDeck {
     pub(super) fn belongs_to(&self, kit: Option<crate::app::kits::kit::KitId>) -> bool {
         self.kit == kit
     }
+
+    /// Whether `tags` reads the same source as the page that built this deck.
+    fn is_of_source(&self, tags: Option<&TagKit>) -> bool {
+        match (&self.tags, tags) {
+            (Some(built), Some(now)) => std::sync::Arc::ptr_eq(built.store().backend(), now.store().backend()),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        }
+    }
 }
 
 pub(super) fn deck_id(tag_key: &str) -> egui::Id {
@@ -603,10 +600,9 @@ pub(super) fn deck_id(tag_key: &str) -> egui::Id {
 }
 
 /// Keep the tab's [`PlayerDeck`] while its sound is the one loaded: built
-/// once per clip list, language and document revision (so a reimport or an
-/// edit rebuilds it), and dropped once another sound is or the tab closes.
-/// It holds every clip's play, inline audio included, for the one sound
-/// loaded at a time.
+/// once per clip list, language, document revision and source (so a reimport,
+/// an edit or a mounted mod rebuilds it), and dropped once another sound is
+/// loaded or the tab closes. It names every clip's recording and holds none.
 fn publish_deck(
     ui: &Ui,
     card: bool,
@@ -614,7 +610,7 @@ fn publish_deck(
     id_salt: &str,
     clips: &[PlayerClip],
     order: &[usize],
-    play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
+    play: &mut dyn FnMut(usize) -> Option<ClipStart>,
 ) {
     if !card {
         return;
@@ -636,6 +632,7 @@ fn publish_deck(
             deck.belongs_to(edit.kit)
                 && deck.language.as_deref() == edit.sound.language
                 && deck.document_revision == edit.document_revision
+                && deck.is_of_source(edit.tags)
                 && deck.clips.len() == clips.len()
                 && deck.clips.iter().zip(clips).all(|((id, _), clip)| *id == clip.id)
         });
@@ -649,17 +646,11 @@ fn publish_deck(
         clips: clips
             .iter()
             .enumerate()
-            .map(|(index, clip)| {
-                let action = match play(index) {
-                    Some(ClipPlay::Action(action)) => Some(DeckPlay::Ready(action)),
-                    Some(ClipPlay::Deferred(read)) => Some(DeckPlay::Deferred(read)),
-                    _ => None,
-                };
-                (clip.id.clone(), action)
-            })
+            .map(|(index, clip)| (clip.id.clone(), play(index)))
             .collect(),
         language: edit.sound.language.map(str::to_owned),
         document_revision: edit.document_revision,
+        tags: edit.tags.cloned(),
         kit: edit.kit,
     };
     ui.data_mut(|data| data.insert_temp(id, std::sync::Arc::new(deck)));

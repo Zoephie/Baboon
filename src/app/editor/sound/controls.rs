@@ -294,7 +294,12 @@ pub(in crate::app::editor) fn draw_sound_language_picker(
         if picked {
             edit.sound.requests
                 .push_back(super::audio::SoundAction::SetLanguage(selected));
-        } else if fallback_language_differs(current, selected.as_deref()) {
+        } else if shown.is_some_and(|choice| choice.available)
+            && fallback_language_differs(current, selected.as_deref())
+        {
+            // Only one that is there: while no bank is known, the first of
+            // the list stands in for the label and must not replace the
+            // choice the other kits play in.
             edit.sound.requests
                 .push_back(super::audio::SoundAction::FallbackLanguage(selected));
         }

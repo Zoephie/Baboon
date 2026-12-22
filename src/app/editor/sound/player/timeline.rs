@@ -15,7 +15,7 @@ pub(super) fn draw_timeline(
     selected: usize,
     loaded: Option<&PlaybackView>,
     preview: Option<&Preview>,
-    play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
+    play: &mut dyn FnMut(usize) -> Option<ClipStart>,
 ) {
     let previewed = match preview.map(|preview| &preview.state) {
         Some(PreviewState::Ready(waveform)) => Some(waveform),
@@ -49,7 +49,7 @@ pub(super) fn draw_timeline(
     // pages along with the playhead, unless panned or zoomed by hand.
     let clip_id = clips[selected].id.clone();
     let min_span = min_view_span(
-        waveform.map(|waveform| waveform.pcm().sample_rate),
+        waveform.map(|waveform| waveform.clip().sample_rate),
         track.width(),
     );
     let mut view = load_view(ui, edit.tag_key, &clip_id, duration, min_span);
@@ -302,17 +302,12 @@ pub(super) fn draw_timeline(
         if loaded.is_some() {
             edit.sound.requests
                 .push_back(SoundAction::Seek(seconds));
-        } else {
-            queue_play(edit, clips, selected, play);
-            // A previewed clip plays at once, so it can start where clicked.
-            // A referenced sound's play is resolved after every pane has
-            // drawn, so it carries the start itself: a seek queued now
-            // would reach the audio before the play and be lost.
+        } else if let Some(start) = play(selected) {
+            edit.sound.requests.play_clip(start.into_action(), clip_id.clone());
+            // A previewed clip shows where in it was clicked, so it starts
+            // there: the seek follows its play.
             if previewed.is_some() {
-                match edit.out.ce_sound_ref_request.as_mut().filter(|request| !request.preview) {
-                    Some(request) => request.start = Some(seconds),
-                    None => edit.sound.requests.push_back(SoundAction::Seek(seconds)),
-                }
+                edit.sound.requests.push_for_clip(SoundAction::Seek(seconds), clip_id.clone());
             }
         }
     } else if response.clicked() && loaded.is_none() {
