@@ -3719,10 +3719,12 @@ mod tests {
             .new_path_input = "crate_copy".to_owned();
         app.begin_rename_tag(&ctx());
 
-        let copy_key = kit.key("objects\\props\\crate_copy.model");
+        // The fixture probes the file header to build a key, so wait for
+        // the worker's registration message before looking up the copy.
         pump_until(&mut app, "the loose duplicate", |app| {
-            app.model.entry_for_key(&copy_key).is_some()
+            app.model.status.starts_with("Duplicated ")
         });
+        let copy_key = kit.key("objects\\props\\crate_copy.model");
         let copy = kit.path("objects\\props\\crate_copy.model");
         assert_eq!(fs::read(&copy).unwrap(), fs::read(kit.path(MODEL)).unwrap());
         assert_eq!(
@@ -3767,10 +3769,11 @@ mod tests {
             .new_path_input = "crate_edited".to_owned();
         app.begin_rename_tag(&ctx());
 
-        let copy_key = kit.key("objects\\props\\crate_edited.model");
         pump_until(&mut app, "the edited loose duplicate", |app| {
-            app.model.entry_for_key(&copy_key).is_some()
+            app.model.status.starts_with("Duplicated ")
         });
+        let copy_key = kit.key("objects\\props\\crate_edited.model");
+        assert!(app.model.entry_for_key(&copy_key).is_some());
         let copy = TagFile::read(kit.path("objects\\props\\crate_edited.model")).unwrap();
         assert_eq!(real_of(&copy, "disappear distance"), Some(9.0));
         assert_eq!(fs::read(kit.path(MODEL)).unwrap(), original);
