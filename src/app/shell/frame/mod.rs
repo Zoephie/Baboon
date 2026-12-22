@@ -58,14 +58,10 @@ impl Baboon {
             ctx.input_mut(|input| input.time = input.time.max(now));
         }
         self.window_state.observe(ctx);
-        // A tab closed since the last frame (any way: its button, Close
-        // All, a workspace closed, a tag deleted) frees what the new
-        // renderer held for it: its level, scene and views, and what only
-        // it used in the shared GPU caches. An object preview's go with its
-        // dropped preview state.
-        crate::app::model_preview::next::host::state::free_closed_tabs(ctx, |key| {
-            self.views.all().any(|view| view.has_pane(key))
-        });
+        // The previews' own part of the frame, also while setup is open: what
+        // their jobs answered, what waits to be loaded again, and letting go of
+        // tabs that closed since the last frame.
+        self.update_previews(ctx);
         if self.dialogs.get::<FirstRunWizardState>().is_none() {
             self.process_worker_messages(ctx);
             self.show_source_notices();
@@ -73,7 +69,10 @@ impl Baboon {
             self.check_open_tags_on_focus(ctx);
             self.check_open_tags_on_watch(ctx);
             self.run_due_git_review_refreshes(ctx);
-            self.check_previews_for_unsaved_edits(ctx);
+            // After everything above that changes a document or hears of a
+            // file, so a change reaches whoever shows the tag in the frame it
+            // was made.
+            self.publish_changes(ctx);
             self.expire_status(ctx);
         }
         // Raised by the previous frame, whose UI has since committed any edit

@@ -13,16 +13,18 @@
 
 use std::fmt::Write as _;
 use super::*;
+use crate::app::mods::container_write::remake_reader;
 use crate::core::created_tags::CreatedTagOrigin;
+use crate::core::source::store;
+use blam_tags::{ChangeCause, ChangedParts, TagChange, TagVersion};
 
 use super::duplicate::backup_paths_text;
 use crate::core::created_tags::create_duplicate_backup;
 
 /// Drop every per-kit trace of a tag that no longer exists.
 ///
-/// The generation bump comes last, and is what makes the change visible: the
-/// browser's memoised filter and the field-value index are both keyed on it, so
-/// without it a search would keep answering with a tag that is gone.
+/// That entries went is said last, and is what makes the change visible: the
+/// browser's memoised filter would keep listing a tag that is gone without it.
 fn forget_tag_in_kit(mut both: KitMut, key: &str) {
     both.drop_document(key);
     let kit = both.kit;
@@ -33,13 +35,12 @@ fn forget_tag_in_kit(mut both: KitMut, key: &str) {
     if let Some(source) = kit.source.as_mut() {
         source.remove_entry(key, &folder_seeds);
     }
-    kit.set_tag_references(key, None);
+    kit.forget_tag_row(key);
     // Keywords are a sidecar keyed by tag key, so they outlive the tag unless
     // they are dropped here.
     kit.keywords.forget_tag(key);
     kit.keywords.save_if_dirty();
-    kit.generation = kit.generation.wrapping_add(1);
-    kit.field_index.invalidate();
+    kit.entries_changed();
 }
 
 /// Move a deleted tag out of the way, without ever destroying what is already
@@ -777,6 +778,7 @@ impl Baboon {
             if !result.is_mod {
                 Arc::make_mut(shipped).remove(&result.ubulk_path);
             }
+            remake_reader(source);
         }
         self.forget_deleted_tag(kit_index, &result.key);
         let mut message = format!(
@@ -817,13 +819,20 @@ impl Baboon {
         });
     }
 
-    /// Drop every trace of a tag that no longer exists, for either source kind.
+    /// Drop every trace of a tag that no longer exists, for either source kind,
+    /// and say that it is gone: search hits, thumbnails and previews that
+    /// showed it hear of it that way.
     ///
     /// Ordering matters: the pane closes first so the tab layout is repaired
-    /// while the key is still meaningful, and the generation bump comes last so
-    /// the memoised browser filter and the field index both rebuild against the
-    /// state that is left.
+    /// while the key is still meaningful, and the entry goes only after
+    /// everything that is looked up through it.
     fn forget_deleted_tag(&mut self, kit_index: usize, key: &str) {
+        let kit = &self.model.kits[kit_index];
+        let gone = kit
+            .source
+            .as_ref()
+            .zip(kit.entry_for_key(key))
+            .map(|(source, entry)| (store::tag_key(&source.tags, entry), entry.location.clone()));
         // First, while the entry is still resolvable: a stashed overlay for a
         // tag that no longer exists would resurrect it on the next project load.
         // An open Export Mod review listed that overlay; it is rebuilt so what
@@ -842,6 +851,29 @@ impl Baboon {
             if view.reveal_target.as_ref().is_some_and(|reveal| reveal.key == key) {
                 view.reveal_target = None;
             }
+        }
+        match gone {
+            Some((_, TagEntryLocation::LooseFile(path))) => {
+                self.files_written(kit_index, &[path], ChangeCause::Delete);
+            }
+            Some((
+                tag,
+                TagEntryLocation::Container { .. }
+                | TagEntryLocation::NewContainer { .. }
+                | TagEntryLocation::Monolithic { .. },
+            )) => {
+                let change = TagChange {
+                    tag,
+                    // Which version its readers have is theirs to know.
+                    from: TagVersion::File(TagFileStamp::unknown()),
+                    to: TagVersion::Missing,
+                    parts: ChangedParts::Whole,
+                    cause: ChangeCause::Delete,
+                    settled: true,
+                };
+                self.queue_change(self.model.kits[kit_index].id, change, Some(Arc::from(key)));
+            }
+            None => {}
         }
     }
 }
@@ -1263,7 +1295,7 @@ mod tests {
         assert_eq!(kit.selected_key, None);
         assert_ne!(
             kit.generation, generation_before,
-            "the browser filter and field index only rebuild on a new generation"
+            "the browser filter only rebuilds on a new generation"
         );
         assert!(
             !source

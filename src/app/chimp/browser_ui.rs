@@ -1205,6 +1205,8 @@ mod tests {
     #[test]
     #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn real_file_types_filter_and_texture_preview() {
+        use crate::app::editor::bitmap_state::PageImage;
+
         let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let index = index_chimp_package_types(&world);
@@ -1262,19 +1264,18 @@ mod tests {
                     .and_then(|decoded| decoded.as_ref().ok())
             })
             .unwrap_or_else(|| panic!("{package} should decode at least one Texture2D preview"));
-        assert_eq!(
-            decoded.rgba.len(),
-            decoded.width as usize * decoded.height as usize * 4
-        );
+        let PageImage::Rgba { size, bytes } = decoded.image.image() else {
+            panic!("{package} should supply an RGBA8 preview");
+        };
+        assert_eq!(*size, [decoded.width, decoded.height]);
+        assert_eq!(bytes.len(), decoded.width as usize * decoded.height as usize * 4);
         if package
             .to_ascii_lowercase()
             .ends_with("/t_odst_williams_default_d")
         {
             assert_eq!((decoded.width, decoded.height), (4096, 1024));
             assert!(
-                decoded
-                    .rgba
-                    .as_chunks::<4>().0.iter()
+                bytes.as_chunks::<4>().0.iter()
                     .any(|pixel| pixel[0] != pixel[1] || pixel[1] != pixel[2]),
                 "target virtual texture should contain decoded colour data"
             );

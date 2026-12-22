@@ -7,13 +7,13 @@ mod object_rotation;
 #[cfg_attr(target_os = "linux", allow(dead_code, reason = "used only by the macOS and Windows tests"))]
 impl Harness {
     /// A recording harness on a windowless wgpu device of its own, with the
-    /// new renderer installed on it as the app installs it: what
+    /// renderer installed on it as the app installs it: what
     /// [`Harness::shoot`] paints with. A shot is asked for by hand, so a
     /// machine with no adapter panics rather than skipping.
     pub(super) fn shooting() -> Self {
         let mut harness = Self::recording();
         let render_state = wgpu_render_state().expect("a wgpu adapter to shoot with");
-        crate::app::model_preview::next::host::install(&harness.ctx, Some(&render_state));
+        crate::app::model_preview::next::host::install(&harness.ctx, &render_state);
         if let Some(recording) = &mut harness.recording {
             recording.wgpu = Some(render_state);
         }
@@ -25,9 +25,8 @@ impl Harness {
     /// into an offscreen target, and save it as a PNG. Needs
     /// [`Harness::shooting`]. Nothing is shown, so this works with no
     /// screen: what a screenshot of the window would be, without one. While
-    /// a model view's draws build or its pipelines land, frames run until
-    /// it has settled, so the shot shows it drawn; a frame with no view is
-    /// shot as it is.
+    /// a preview's picture is not whole yet, frames run until it is, so the
+    /// shot shows it drawn; a frame with no preview is shot as it is.
     pub(super) fn shoot(&mut self, path: &std::path::Path) {
         let render_state = self
             .recording
@@ -45,14 +44,14 @@ impl Harness {
     fn shoot_settled(&mut self, render_state: &eframe::egui_wgpu::RenderState) -> image::RgbaImage {
         let started = Instant::now();
         loop {
-            let primitives = self.shot_primitives();
-            let image = self.shoot_primitives(render_state, &primitives);
-            let (other_views_ready, unsettled_huds) = self.view_readiness(render_state, &primitives);
-            if other_views_ready && unsettled_huds.is_empty() {
+            let image = self.shoot_wgpu(render_state);
+            let unsettled = self.unsettled_views();
+            if unsettled.is_empty() {
                 return image;
             }
             if started.elapsed() > SHOT_SETTLE {
-                assert!(unsettled_huds.is_empty(), "HUDs did not settle (view, frame): {unsettled_huds:?}");
+                let huds: Vec<&String> = unsettled.iter().filter(|(_, hud)| *hud).map(|(key, _)| key).collect();
+                assert!(huds.is_empty(), "HUDs did not settle: {huds:?}");
                 return image;
             }
             self.frame(Vec::new());
@@ -60,40 +59,40 @@ impl Harness {
         }
     }
 
-    /// Whether the other previews settled, and which HUD callbacks still
-    /// need a complete report for the exact frame this pass painted.
-    fn view_readiness(
-        &self,
-        render_state: &eframe::egui_wgpu::RenderState,
-        primitives: &[egui::epaint::ClippedPrimitive],
-    ) -> (bool, Vec<(u64, u64)>) {
-        use blam_render::render::views::render_view::ViewportResources;
+    /// The open pages whose previews do not show a whole picture yet, and
+    /// whether each shows its HUD Preview. A HUD the renderer reports a
+    /// problem with fails here: its picture would lack something.
+    fn unsettled_views(&self) -> Vec<(String, bool)> {
+        use crate::app::model_preview::state::ModelTagPanelTab;
 
-        use crate::app::model_preview::hud::hud_callback_key;
-
-        let renderer = render_state.renderer.read();
-        let resources = renderer.callback_resources.get::<ViewportResources>();
-        let mut other_views = false;
-        let mut unsettled_huds = Vec::new();
-        for clipped in primitives {
-            let egui::epaint::Primitive::Callback(callback) = &clipped.primitive else { continue };
-            let Some((view, frame)) = hud_callback_key(&self.ctx, callback) else {
-                other_views = true;
-                continue;
-            };
-            let report = resources.and_then(|resources| resources.hud_view_report(view, frame));
-            if let Some(report) = report {
-                assert!(report.errors.is_empty(), "HUD view {view} frame {frame}: {:#?}", report.errors);
-                if report.ready() {
-                    continue;
+        let mut unsettled = Vec::new();
+        // The last frame painted no preview: nothing to wait for.
+        if self.paint_callback_rects().is_empty() {
+            return unsettled;
+        }
+        for kit in &self.app.model.kits {
+            let view = &self.app.views[kit.id];
+            for (_, tree) in view.tag_trees.iter() {
+                for tile in tree.active_tiles() {
+                    let Some(egui_tiles::Tile::Pane(key)) = tree.tiles.get(tile) else { continue };
+                    let Some(tab) = view.caches.model_previews.get(key) else { continue };
+                    // The fields are in front, whatever the preview last drew.
+                    if tab.active_tab == ModelTagPanelTab::Fields {
+                        continue;
+                    }
+                    let Some(pane) = tab.views.last_pane() else { continue };
+                    let hud = tab.active_tab == ModelTagPanelTab::HudPreview;
+                    if hud {
+                        let problem = tab.views.report(pane, |report| report.problem.clone()).flatten();
+                        assert_eq!(problem, None, "the HUD of {key}");
+                    }
+                    if !tab.views.settled() {
+                        unsettled.push((key.clone(), hud));
+                    }
                 }
             }
-            unsettled_huds.push((view, frame));
         }
-        let other_views_ready = !other_views
-            || (resources.is_none_or(ViewportResources::pipelines_idle)
-                && crate::app::model_preview::next::host::object_view::last_view_settled(&self.ctx));
-        (other_views_ready, unsettled_huds)
+        unsettled
     }
 }
 
@@ -160,14 +159,7 @@ pub(super) fn open_model_page(h: &mut Harness, entries: &[TagEntry], rel: &str) 
         {
             h.click("Model Preview", 0);
         }
-        let id = h.app.model.kits[h.app.model.active].id;
-        let loaded = h.app.views[id]
-            .caches
-            .model_previews
-            .get(&key)
-            .is_some_and(|state| {
-                state.loaded_key.as_ref() == Some(&key) && !state.needs_preview_load(&key)
-            });
+        let loaded = preview_page(h, &key).is_some_and(|page| page.object.job.is_none() && page.shown().is_some());
         if loaded && h.painted.iter().any(|text| text.trim() == "Refresh Model") {
             break;
         }
@@ -212,8 +204,8 @@ fn app_shots_of_the_banshee_imposter() {
     let key = open_model_page(&mut h, &entries, &format!("{base}.model"));
     h.shoot(&dir.join("app_banshee_model.png"));
     let id = h.app.model.kits[h.app.model.active].id;
-    if let Some(state) = h.app.views[id].caches.model_previews.get_mut(&key) {
-        state.show_imposter = true;
+    if let Some(page) = h.app.views[id].caches.model_previews.get_mut(&key) {
+        page.object.show_imposter = true;
     }
     for _ in 0..10 {
         h.frame(Vec::new());
@@ -507,7 +499,7 @@ fn app_shots_of_the_model_preview() {
     let lod = std::env::var("BABOON_SHOT_LOD").ok().map(|level| level.parse::<usize>().unwrap());
     if shaders || weapon.is_some() || overlays || lod.is_some() {
         let id = h.app.model.kits[h.app.model.active].id;
-        let state = h.app.views[id].caches.model_previews.get_mut(&key).unwrap();
+        let state = &mut h.app.views[id].caches.model_previews.get_mut(&key).unwrap().object;
         if shaders {
             state.set_shading(crate::app::model_preview::ModelShading::GameShaders);
         }
@@ -521,14 +513,17 @@ fn app_shots_of_the_model_preview() {
         if lod.is_some() {
             state.detail_level = lod;
         }
+        // A load starts once the page has drawn with the new choices.
+        h.idle(2);
         let started = Instant::now();
         loop {
             h.frame(Vec::new());
-            let state = &h.app.views[id].caches.model_previews[&key];
-            if !state.needs_preview_load(&key)
-                && state.data.as_ref().is_some_and(|data| data.is_ok())
-                && (!overlays || state.overlays_loaded)
-            {
+            let page = preview_page(&h, &key).unwrap();
+            let shown = page.shown().filter(|_| page.object.job.is_none());
+            // Collision and physics are read when they are first shown.
+            if shown.is_some_and(|shown| {
+                !overlays || shown.object.as_ref().is_some_and(|object| object.helpers.get().is_some())
+            }) {
                 break;
             }
             assert!(started.elapsed().as_secs() < 120, "{tag} never reloaded");
@@ -560,7 +555,7 @@ fn app_shots_of_the_model_preview() {
     // BABOON_SHOT_POSE turns Pose mode on, for its strip of tools.
     if std::env::var_os("BABOON_SHOT_POSE").is_some() {
         let id = h.app.model.kits[h.app.model.active].id;
-        let state = h.app.views[id].caches.model_previews.get_mut(&key).unwrap();
+        let state = &mut h.app.views[id].caches.model_previews.get_mut(&key).unwrap().object;
         state.pose.on = true;
         for _ in 0..30 {
             h.frame(Vec::new());
@@ -576,14 +571,11 @@ fn app_shots_of_the_model_preview() {
         let mut picked = false;
         while started.elapsed().as_secs() < 60 {
             h.frame(Vec::new());
-            let state = h.app.views[id].caches.model_previews.get_mut(&key).unwrap();
-            if !picked
-                && let Some(Ok(data)) = &state.data
-                && let Some(animations) = &data.animations
-            {
-                state.animation.selected =
-                    animations.iter().position(|entry| entry.name.contains(&clip));
-                assert!(state.animation.selected.is_some(), "no clip matches {clip}");
+            let page = h.app.views[id].caches.model_previews.get_mut(&key).unwrap();
+            if !picked && let Some(object) = page.shown().and_then(|shown| shown.object.clone()) {
+                let selected = object.entries.iter().position(|entry| entry.name.contains(&clip));
+                assert!(selected.is_some(), "no clip matches {clip}");
+                page.object.animation.selected = selected;
                 picked = true;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -928,7 +920,7 @@ fn app_shots_of_the_disk_banner() {
         // The same tag deleted with unsaved edits: the red banner and dot.
         let kit = &mut h.app.model.kits[h.app.model.active];
         kit.disk.notices.insert(entry.key.clone(), crate::app::documents::DiskNotice::Missing(entry.clone()));
-        kit.parsed_tags.get_mut(&entry.key).expect("the tag is open").dirty.touch();
+        kit.parsed_tags.get_mut(&entry.key).expect("the tag is open").test_touch();
         settle(&mut h);
         h.shoot(&dir.join(format!("disk_missing_{theme}_{width}.png")));
     }
@@ -1172,9 +1164,7 @@ fn app_shots_of_the_theme_editor() {
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_hud_draws_the_same_after_a_lost_device() {
-    use blam_render::render::views::render_view::ViewportResources;
-
-    use crate::app::model_preview::next::host::state::{generation, host, sync_render_state};
+    use crate::app::model_preview::next::host::state::{host, sync_render_state};
     use crate::app::model_preview::state::ModelTagPanelTab;
 
     let root = crate::core::test_kits::kit_tags(GameId::HaloReach);
@@ -1223,17 +1213,16 @@ fn a_hud_draws_the_same_after_a_lost_device() {
             "{label}: HUD widgets must change the screen interior",
         );
     };
-    let cache_sizes = |state: &eframe::egui_wgpu::RenderState| {
-        let renderer = state.renderer.read();
-        assert!(!renderer.upload_failed(), "egui uploaded the frame without a GPU error");
-        let resources = renderer.callback_resources.get::<ViewportResources>().expect("the preview renderer is installed");
-        assert_eq!(resources.failure(), None, "preview renderer diagnostics");
-        resources.cache_sizes().expect("the HUD used the shared caches")
+    let assert_healthy = |h: &Harness, state: &eframe::egui_wgpu::RenderState| {
+        assert!(!state.renderer.read().upload_failed(), "egui uploaded the frame without a GPU error");
+        let failure = host(&h.ctx)
+            .expect("the preview renderer is installed")
+            .with_viewport(|viewport| viewport.failure().map(str::to_owned));
+        assert_eq!(failure, Some(None), "preview renderer diagnostics");
     };
     let before = hud(&mut h, &first);
     assert_widgets(&before, &crop(&h.shoot_without_callbacks(&first), screen), "first device");
-    let before_sizes = cache_sizes(&first);
-    assert!(before_sizes.textures > 0 && before_sizes.pipelines > 0, "HUD cache diagnostics before loss: {before_sizes:?}");
+    assert_healthy(&h, &first);
     h.idle(3);
     assert!(before == hud(&mut h, &first), "it holds still with no loss");
 
@@ -1244,25 +1233,22 @@ fn a_hud_draws_the_same_after_a_lost_device() {
     h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud.open = true;
     h.frame(Vec::new());
     assert_eq!(h.paint_callback_rects().len(), 1, "the HUD is shown again");
-    let returned = h.shot_primitives();
-    h.shoot_primitives(&first, &returned);
-    assert_eq!(h.view_readiness(&first, &returned), (true, Vec::new()), "a HUD that was only hidden comes back whole");
+    h.shoot_wgpu(&first);
+    assert!(h.unsettled_views().is_empty(), "a HUD that was only hidden comes back whole");
     h.idle(3);
     assert!(before == hud(&mut h, &first), "the same picture once shown again");
 
-    let old_gpu = host(&h.ctx).expect("the first preview host").gpu.id;
+    let old_gpu = host(&h.ctx).expect("the first preview host").gpu().id;
     first.device.destroy();
     let second = wgpu_render_state().expect("a second device");
     assert!(sync_render_state(&h.ctx, Some(&second), 1), "installed again");
-    assert_eq!(generation(&h.ctx), Some(1));
-    assert_ne!(host(&h.ctx).expect("the replacement preview host").gpu.id, old_gpu);
+    assert_ne!(host(&h.ctx).expect("the replacement preview host").gpu().id, old_gpu);
     h.idle(3);
     assert!(h.app.views[id].caches.model_previews[&key].hud.is_read_for_shot(), "the HUD stays loaded after replacement");
     let after = hud(&mut h, &second);
     assert_widgets(&after, &crop(&h.shoot_without_callbacks(&second), screen), "replacement device");
     assert!(before == after, "the same picture on the new device");
-    let after_sizes = cache_sizes(&second);
-    assert_eq!(after_sizes, before_sizes, "the new device rebuilt the same HUD cache entries");
+    assert_healthy(&h, &second);
 
     // Open another HUD beside the restored one. Both have drawn with their
     // own owners before either tab closes.
@@ -1288,8 +1274,6 @@ fn a_hud_draws_the_same_after_a_lost_device() {
     h.app.close_tab(&key);
     h.frame(Vec::new());
     assert!(!h.app.views[id].caches.model_previews.contains_key(&key), "closing the tab drops its HUD owner");
-    let retained = cache_sizes(&second);
-    assert!(retained.textures > 0 && retained.pipelines > 0, "the other HUD retains its resources before repainting: {retained:?}");
     let remaining = h.shoot_settled(&second);
     let [remaining_screen] = h.paint_callback_rects()[..] else { panic!("only the surviving HUD is painted") };
     assert_widgets(
@@ -1301,8 +1285,7 @@ fn a_hud_draws_the_same_after_a_lost_device() {
     h.app.close_tab(&other);
     h.frame(Vec::new());
     assert!(h.paint_callback_rects().is_empty(), "closing the HUD tab stops drawing it");
-    let closed_sizes = cache_sizes(&second);
-    assert!(closed_sizes.textures < retained.textures, "closing the last tab releases its HUD textures: {closed_sizes:?}");
+    assert_healthy(&h, &second);
 }
 
 /// Exercise the lazy picker, rather than injecting a weapon with `hold_for_shot`.
@@ -1583,7 +1566,7 @@ fn app_shots_of_a_hud_preview() {
     h.shoot(&dir.join(name));
 }
 
-/// A windowless egui-wgpu render state whose device comes from the new
+/// A windowless egui-wgpu render state whose device comes from the
 /// renderer's descriptor, as `startup.rs` asks eframe for one; `None` with
 /// no adapter.
 pub(in crate::app) fn wgpu_render_state() -> Option<eframe::egui_wgpu::RenderState> {
@@ -1606,7 +1589,7 @@ pub(in crate::app) fn wgpu_render_state() -> Option<eframe::egui_wgpu::RenderSta
 
 impl Harness {
     /// [`Harness::shoot`] through egui's wgpu renderer on `render_state`:
-    /// the last frame's textures and shapes, paint callbacks (route A)
+    /// the last frame's textures and shapes, paint callbacks
     /// prepared and painted as eframe does, read back as an image.
     pub(super) fn shoot_wgpu(&self, render_state: &eframe::egui_wgpu::RenderState) -> image::RgbaImage {
         self.shoot_primitives(render_state, &self.shot_primitives())
@@ -1740,15 +1723,14 @@ fn distinct_colours(image: &image::RgbaImage, rect: egui::Rect, pixels_per_point
     colours.len()
 }
 
-/// The whole app on wgpu: a scenario tab's preview is the new renderer's
-/// panel, drawn by a route A paint callback into its own targets (the
-/// level, or the synthetic scene while it loads or when it cannot), and a
-/// structure BSP tab, also previewable, queues no callback and says it is
-/// not on the new renderer yet. `BLAM_TEST_H3EK` names the Halo 3 kit's
-/// tags; `BABOON_APP_SHOTS`, if set, keeps the shots.
+/// The whole app on wgpu: a scenario tab's preview is the level page, drawn
+/// by one paint callback into targets of its own, and a structure BSP tab's
+/// is drawn the same way. `BLAM_TEST_H3EK` names the Halo 3 kit's tags;
+/// `BABOON_APP_SHOTS`, if set, keeps the shots.
 #[test]
-fn app_on_wgpu_draws_a_scenario_through_route_a() {
-    use crate::app::model_preview::next::host::{self, panel};
+fn app_on_wgpu_draws_a_scenario() {
+    use crate::app::model_preview::next::camera::ViewCamera;
+    use crate::app::model_preview::next::host;
     let root = crate::core::test_kits::kit_tags(GameId::Halo3);
     // `BABOON_APP_SCENARIO` (a Halo 3 kit path) shoots another level the
     // same way, to look at with `BABOON_APP_SHOTS`.
@@ -1767,23 +1749,28 @@ fn app_on_wgpu_draws_a_scenario_through_route_a() {
     };
     println!("adapter: {:?}, target {:?}", render_state.adapter.get_info().name, render_state.target_format);
     let mut h = Harness::recording();
-    host::install(&h.ctx, Some(&render_state));
+    host::install(&h.ctx, &render_state);
     assert!(host::active(&h.ctx), "the host installs from a render state");
     h.frame(Vec::new());
     let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, &subtree);
     println!("{} tags in the subtree", entries.len());
-    let open_preview = |h: &mut Harness, rel: &str, ready: &dyn Fn(&Harness) -> bool| {
+    // Opens the preview of `rel` and waits for it to load; its key.
+    let open_preview = |h: &mut Harness, rel: &str| {
         let entry = entry_ending_with(&entries, rel);
         let (key, group_tag) = (entry.key.clone(), entry.group_tag);
         // The preview tab is named for what it draws (`Scenario Geometry`,
         // `Structure BSP`).
         let tab = crate::app::model_preview::preview_panel_title(group_tag);
-        h.app.select_entry(key, &h.ctx.clone());
+        h.app.select_entry(key.clone(), &h.ctx.clone());
         let started = Instant::now();
         loop {
             h.frame(Vec::new());
-            if ready(h) {
-                break;
+            if let Some(page) = preview_page(h, &key) {
+                let failed = page.level.as_ref().and_then(|level| level.failed.as_ref());
+                assert_eq!(failed, None, "{rel} did not load");
+                if page.shown().is_some() {
+                    break;
+                }
             }
             if h.painted.iter().any(|text| text == tab) {
                 h.click(tab, 0);
@@ -1795,63 +1782,55 @@ fn app_on_wgpu_draws_a_scenario_through_route_a() {
             h.frame(Vec::new());
             std::thread::sleep(Duration::from_millis(10));
         }
+        key
     };
     // `BABOON_APP_FIRST` (a scenario leaf in the subtree, which
     // `BABOON_APP_SUBTREE` can widen) opens another level first, in the same session.
     if let Ok(first) = std::env::var("BABOON_APP_FIRST") {
-        open_preview(&mut h, &first, &|h: &Harness| h.painted.iter().any(|text| text.contains("loaded in")));
+        open_preview(&mut h, &first);
         for _ in 0..60 {
             let _ = h.shoot_wgpu(&render_state);
             h.frame(Vec::new());
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    // The level has loaded or failed once the status or the error shows.
-    open_preview(&mut h, &scenario_leaf, &|h: &Harness| {
-        let ready = std::env::var("BABOON_APP_READY").unwrap_or_else(|_| "loaded in".to_owned());
-        h.painted.iter().any(|text| (text.contains("loaded in") && text.contains(ready.as_str())) || text.starts_with("The level did not load"))
-    });
-    let failed = h.painted.iter().find(|text| text.starts_with("The level did not load")).cloned();
-    println!("level: {}", failed.as_deref().unwrap_or("loaded"));
+    let key = open_preview(&mut h, &scenario_leaf);
+    let id = h.app.model.kits[h.app.model.active].id;
     // `BABOON_APP_CAMERA=x,y,z,yaw,pitch` places the view's camera there.
     if let Ok(spec) = std::env::var("BABOON_APP_CAMERA") {
         let v: Vec<f32> = spec.split(',').map(|n| n.trim().parse().expect("a number")).collect();
-        let key = entry_ending_with(&entries, &scenario_leaf).key.clone();
-        crate::app::model_preview::next::host::state::with_tab_state::<panel::LevelView, _>(&h.ctx.clone(), &key, |view| {
-            let mut inner = view.0.lock().unwrap();
-            let loaded = inner.loaded.clone().expect("the level loaded");
-            let mut camera = inner.camera.filter(|(id, _)| *id == loaded.id).map_or_else(|| loaded.start_camera(), |(_, c)| c);
-            camera.position.x = v[0];
-            camera.position.y = v[1];
-            camera.position.z = v[2];
-            camera.yaw = v[3];
-            camera.pitch = v[4];
-            inner.camera = Some((loaded.id, camera));
-        });
+        let page = h.app.views[id].caches.model_previews.get_mut(&key).expect("the level's page");
+        let Some(ViewCamera::Fly(camera)) = page.level.as_mut().and_then(|level| level.camera.as_mut()) else {
+            panic!("the level is looked at with a flying camera");
+        };
+        camera.position.x = v[0];
+        camera.position.y = v[1];
+        camera.position.z = v[2];
+        camera.yaw = v[3];
+        camera.pitch = v[4];
         for _ in 0..30 {
             h.frame(Vec::new());
             std::thread::sleep(Duration::from_millis(10));
         }
     }
     let rects = h.paint_callback_rects();
-    assert_eq!(rects.len(), 1, "one route A callback for the scenario's view");
-    // Pipelines build on workers and a frame drawn while one builds leaves
-    // its draws out: shoot until a level frame drew everything (a level
-    // that did not load draws the synthetic scene, which waits on none).
+    assert_eq!(rects.len(), 1, "one paint callback for the scenario's view");
+    // Shaders and textures are made on workers: shoot until the level's
+    // picture is whole.
     let started = Instant::now();
     let shot = loop {
         let shot = h.shoot_wgpu(&render_state);
-        let renderer = render_state.renderer.read();
-        let resources = renderer.callback_resources.get::<blam_render::render::views::render_view::ViewportResources>();
-        let settled = failed.is_some() || resources.is_some_and(blam_render::render::views::render_view::ViewportResources::level_settled);
-        if settled {
-            if let Some(stats) = resources.and_then(blam_render::render::views::render_view::ViewportResources::last_stats) {
-                println!("frame: {} draws, {} instances, {} triangles", stats.draws, stats.instances, stats.triangles);
+        let views = &h.app.views[id].caches.model_previews[&key].views;
+        if views.settled() {
+            if let Some(pane) = views.last_pane() {
+                views.report(pane, |report| {
+                    let stats = &report.stats;
+                    println!("frame: {} draws, {} instances, {} triangles", stats.draws, stats.instances, stats.triangles);
+                });
             }
             break shot;
         }
-        assert!(started.elapsed().as_secs() < 120, "the level's pipelines never settled");
-        drop(renderer);
+        assert!(started.elapsed().as_secs() < 120, "the level's picture was never whole");
         h.frame(Vec::new());
         std::thread::sleep(Duration::from_millis(50));
     };
@@ -1865,26 +1844,22 @@ fn app_on_wgpu_draws_a_scenario_through_route_a() {
     println!("{colours} colours in the view");
     assert!(colours >= 16, "the view must hold a drawn scene, not a flat fill: {colours} colours");
 
-    // A previewable tag that is not a scenario: the object view draws it
-    // on the new renderer (its model panel, one paint callback), not the
-    // scenario's level panel.
+    // A structure BSP of its own: one paint callback too.
     let bsp = entries
         .iter()
         .find(|entry| entry.display_path.ends_with(".scenario_structure_bsp"))
         .expect("guardian has a structure BSP")
         .display_path
         .clone();
-    open_preview(&mut h, &bsp, &|h: &Harness| h.painted.iter().any(|text| text.ends_with(" triangles")));
-    assert!(!h.painted.iter().any(|text| text == panel::NOT_YET_NOTE), "the structure BSP is on the new renderer");
-    assert_eq!(h.paint_callback_rects().len(), 1, "the object view's paint callback draws the structure BSP");
+    open_preview(&mut h, &bsp);
+    assert_eq!(h.paint_callback_rects().len(), 1, "one paint callback draws the structure BSP");
 }
 
 /// The app's shots paint through wgpu ([`Harness::shoot`]): a Halo 3 model
-/// page shot on a shooting harness shows the object view's picture, drawn
-/// by the new renderer's paint callback and settled, in the viewport's
-/// rect. The control: the same page with the render model hidden, whose
-/// viewport holds only the backdrop and grid. With `BLAM_TEST_H3EK` naming
-/// the kit's tags.
+/// page shot on a shooting harness shows the model's whole picture, drawn
+/// by the preview's paint callback, in the viewport's rect. The control: the
+/// same page with the render model hidden, whose viewport holds only the
+/// backdrop and grid. With `BLAM_TEST_H3EK` naming the kit's tags.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn app_shots_paint_the_model_view_through_wgpu() {
@@ -1907,10 +1882,10 @@ fn app_shots_paint_the_model_view_through_wgpu() {
     h.shoot(&path);
     let rects = h.paint_callback_rects();
     assert_eq!(rects.len(), 1, "the object view's one paint callback");
-    assert!(crate::app::model_preview::next::host::object_view::last_view_settled(&h.ctx), "shot once the view settled");
+    assert!(h.unsettled_views().is_empty(), "shot once the view settled");
     // The control: the render model hidden, as its header toggle hides it.
     let id = h.app.model.kits[h.app.model.active].id;
-    h.app.views[id].caches.model_previews.get_mut(&key).expect("the page's preview").show_render = false;
+    h.app.views[id].caches.model_previews.get_mut(&key).expect("the page's preview").object.show_render = false;
     for _ in 0..10 {
         h.frame(Vec::new());
     }

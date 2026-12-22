@@ -1,12 +1,27 @@
 //! Background work: the messages workers send back to the UI thread
 //! (`WorkerMessage`) and the payloads they carry, and the only ways Baboon
-//! starts a background thread, `spawn_worker` and `spawn_background`, which
-//! turn a crash into a message rather than a lost result. Applying the
-//! messages belongs to `jobs` and the features they name.
+//! starts a background thread: `spawn_worker`, whose crash becomes a message
+//! rather than a lost result, `spawn_background`, which answers nobody, and
+//! `spawn_pass`, for long work that must stay behind everything else.
+//! Applying the messages belongs to `jobs` and the features they name.
+
+use std::sync::{Condvar, PoisonError};
+
+use blam_render::main::load_pool::panic_detail;
+use blam_tags::TagReadList;
 
 use super::*;
-use crate::app::mods::in_place::{InPlaceOverwrite, InPlaceOverwriteJob};
 use crate::app::compare::tag_compare::TagCompareGitUpdate;
+use crate::app::documents::selection::OpenedTag;
+use crate::app::editor::fields::string_editors::MenuAnswer;
+use crate::app::editor::shader::grid_forms::GridForms;
+use crate::app::kits::loading::PreparedCatalog;
+use crate::app::mods::in_place::{InPlaceOverwrite, InPlaceOverwriteJob};
+use crate::app::ui_kit::pace;
+use crate::core::document::ContentStamp;
+use crate::core::source::KitTagRow;
+use crate::core::source::ce_audio::CeSoundBinding;
+use crate::core::source::rows::lower_thread_priority;
 
 /// Completed in-place Campaign Evolved duplicate, ready for UI-thread source
 /// and document registration.
@@ -19,6 +34,7 @@ pub(in crate::app) struct ContainerDuplicateResult {
     pub(in crate::app) archive: Arc<blam_tags::iostore::IoStoreArchive>,
     pub(in crate::app) entry: TagEntry,
     pub(in crate::app) tag: TagFile,
+    pub(in crate::app) row: KitTagRow,
     pub(in crate::app) package: String,
     pub(in crate::app) uasset_path: String,
     pub(in crate::app) ubulk_path: String,
@@ -231,7 +247,8 @@ pub(in crate::app) enum WorkerMessage {
         written: Vec<ChimpWritten>,
         result: Result<(), String>,
     },
-    /// A Compare window Git read; `request` says which.
+    /// What a Compare window asked for: a page of the tag's Git history, or a
+    /// comparison with any of its sources. `request` says which.
     TagCompareGit {
         request: u64,
         update: Result<TagCompareGitUpdate, String>,
@@ -263,9 +280,52 @@ pub(in crate::app) enum WorkerMessage {
         kit: KitId,
         epoch: u64,
         key: String,
-        /// The tag, and its loose file as it was read.
-        result: Result<Box<(TagFile, Option<TagFileStamp>)>, String>,
+        /// The tag, with what its page's shader grid needs of other tags.
+        result: Result<Box<OpenedTag>, String>,
     },
+    /// What the shader grid of the tag at `key` needs of other tags, read
+    /// again after an edit named another template or option, or for a document
+    /// that did not come through a load.
+    GridFormsLoaded {
+        stamp: KitStamp,
+        key: String,
+        forms: Box<GridForms>,
+        /// What `forms` were made from.
+        reads: TagReadList,
+    },
+    /// The entries of a string editor's menu that come from other tags.
+    MenuBuilt {
+        stamp: KitStamp,
+        answer: Box<MenuAnswer>,
+    },
+    /// The recordings a Campaign Evolved `sound` tag plays; empty for one that
+    /// has none, or whose packages could not be followed.
+    CeSoundBound {
+        stamp: KitStamp,
+        key: String,
+        binding: Arc<CeSoundBinding>,
+    },
+    /// Fix Dependencies of the tag at `key`: the tag with its references
+    /// repaired and how many were, made from the document as it stood at
+    /// `made_from`.
+    DependenciesFixed {
+        stamp: KitStamp,
+        key: String,
+        made_from: ContentStamp,
+        result: Result<(Arc<TagFile>, usize), String>,
+    },
+    /// Import Scripts for the scenario at `key`: the scenario with its new
+    /// scripts and what to say of them, made from the document as it stood at
+    /// `made_from`.
+    ImportScriptsFinished {
+        stamp: KitStamp,
+        key: String,
+        made_from: ContentStamp,
+        result: Result<(Arc<TagFile>, String), String>,
+    },
+    /// The open documents' files, read again after a tool run that may have
+    /// rewritten them.
+    ToolReloadRead(Result<crate::app::export::string_list_window::ToolReloadRead, String>),
     /// Open loose tags checked against their files on disk.
     OpenTagsChecked {
         kit: KitId,
@@ -284,99 +344,6 @@ pub(in crate::app) enum WorkerMessage {
         key: String,
         target: (u32, String),
         result: Result<Vec<RefOccurrence>, String>,
-    },
-    /// One Bitmap Library thumbnail, decoded off the UI thread.
-    BitmapThumbnailDecoded {
-        stamp: KitStamp,
-        key: String,
-        result: Result<ThumbnailImage, String>,
-        /// The loose file's modified time, read before the job started.
-        modified: Option<std::time::SystemTime>,
-    },
-    /// One Model Library thumbnail, rasterized off the UI thread.
-    ModelThumbnailRendered {
-        stamp: KitStamp,
-        key: String,
-        result: Result<ThumbnailImage, String>,
-        /// The loose file's modified time, read before the job started.
-        modified: Option<std::time::SystemTime>,
-    },
-    /// Base model geometry and variant metadata, parsed off the UI thread.
-    ModelPreviewLoaded {
-        stamp: KitStamp,
-        key: String,
-        request_id: u64,
-        result: Result<Box<ModelPreviewData>, String>,
-    },
-    /// A `.model`'s animation-graph listing, read off the UI thread.
-    ModelAnimationsListed {
-        stamp: KitStamp,
-        key: String,
-        /// The geometry it was listed for; a reload since makes it stale.
-        geometry_id: u64,
-        result: Result<Vec<PreviewAnimationEntry>, String>,
-    },
-    /// One animation decoded into per-frame node transforms, off the UI
-    /// thread, in skeleton order — the handler maps it onto the preview's
-    /// nodes by name.
-    ModelAnimationDecoded {
-        stamp: KitStamp,
-        key: String,
-        /// As `ModelAnimationsListed`.
-        geometry_id: u64,
-        animation_index: usize,
-        result: Result<DecodedAnimationPose, String>,
-    },
-    /// A `.model`'s collision/physics overlay geometry, built off the UI
-    /// thread so the preview's toggles can be instant draw-time filters.
-    ModelOverlaysBuilt {
-        stamp: KitStamp,
-        /// The tag whose `ModelPreviewState` asked for these.
-        key: String,
-        /// The base preview the overlays were built against; a reload in the
-        /// meantime orphans the build.
-        geometry_id: u64,
-        /// What would not build, for the preview to say.
-        notes: Vec<String>,
-        /// The preview with the overlays already merged, by the worker, and
-        /// the preview it merged them into: the UI swaps it in only while
-        /// that is still the one it shows. `None` when nothing built.
-        merged: Option<Box<crate::app::model_preview::MergedOverlays>>,
-    },
-    /// A unit's weapons, listed once its picker asked; `None` when the
-    /// listing crashed.
-    UnitWeaponsListed {
-        stamp: KitStamp,
-        key: String,
-        /// The load whose picker asked, so a reload drops it.
-        geometry_id: u64,
-        listed: Option<crate::app::model_preview::weapons::ListedWeapons>,
-    },
-    /// One model's materials resolved to decoded textures, off the UI thread.
-    ModelTexturesResolved {
-        stamp: KitStamp,
-        /// The tag whose `ModelPreviewState` asked for these.
-        key: String,
-        /// Identifies which load this answers, so a reply that arrives after the
-        /// user switched detail level or reloaded is dropped rather than paired
-        /// with geometry it does not belong to.
-        textures_id: u64,
-        /// Whether they were resolved for Game Shaders.
-        game_shaders: bool,
-        textures: Vec<ResolvedMaterial>,
-    },
-    /// The materials of one shader a Model Preview's Material Editor holds,
-    /// resolved again from its document (`textures` for the whole model,
-    /// the rest as they were), or why the edit could not be drawn.
-    MaterialsResolved {
-        stamp: KitStamp,
-        key: String,
-        /// The textures these replace.
-        textures_id: u64,
-        /// The shader document's key, and what of it the resolve read.
-        document: String,
-        drawn: crate::app::model_preview::material_editor::DrawnFrom,
-        textures: Result<Vec<ResolvedMaterial>, String>,
     },
     BitmapReimportFinished {
         /// The terminal run the reimport's tool ran as.
@@ -400,6 +367,11 @@ pub(in crate::app) enum WorkerMessage {
         stamp: KitStamp,
         outcomes: Vec<(String, Result<String, String>)>,
         created: Vec<(crate::core::source::TagEntry, TagFile)>,
+    },
+    /// A loose tag's copy written on a worker, for the kit it was made in.
+    LooseDuplicateFinished {
+        stamp: KitStamp,
+        result: Result<Box<crate::app::tag_ops::duplicate::LooseDuplicate>, String>,
     },
     ContainerDuplicateFinished {
         stamp: KitStamp,
@@ -591,6 +563,11 @@ pub(in crate::app) enum WorkerMessage {
         input: String,
         result: Result<ImportSourceFacts, String>,
     },
+    /// The picked file parsed and classified for Import Tag.
+    ImportTagRead {
+        kit: KitId,
+        result: Result<Box<crate::app::import::single_tag::ReadImportTag>, crate::app::Status>,
+    },
     /// What a same-game import's tags meet in the kit, for the source and
     /// destination in `key`; dropped if the window has moved on from them.
     CopyImportChecked {
@@ -612,13 +589,14 @@ pub(in crate::app) enum WorkerMessage {
     PortedDependenciesFixed(crate::app::import::PortedFix),
     /// A same-game import finished, or failed and was rolled back.
     CopyImportFinished(Result<crate::app::import::CopyImportDone, String>),
-    /// Undo Import finished: the kit it was in, or why not, with the import
-    /// handed back when it can be tried again.
-    ImportUndone(Result<KitId, (String, Option<Box<crate::app::import::ImportUndo>>)>),
-    /// Full recursive entry scan finished for a loose-folder source.
+    /// Undo Import finished: the writes it left, or the failure with the
+    /// import handed back when it can be tried again.
+    ImportUndone(Result<crate::app::import::UndoneImport, (String, Option<Box<crate::app::import::ImportUndo>>)>),
+    /// Full recursive entry scan finished for a loose-folder source: the
+    /// entries, with the tree and the lists the browser makes of them.
     AllEntriesScanned {
         stamp: KitStamp,
-        result: Result<Vec<TagEntry>, String>,
+        result: Result<Box<PreparedCatalog>, String>,
     },
     /// Full recursive entry scan progress for a loose-folder source.
     EntryIndexScanProgress {
@@ -678,11 +656,13 @@ pub(in crate::app) enum WorkerMessage {
         query: String,
         result: Result<FieldValueSearch, String>,
     },
-    /// Background field-value index build finished. `blobs` is (entry key,
-    /// lowercased searchable text) pairs; the stamp guards against staleness.
-    FieldIndexBuilt {
+    /// What a pass over a kit's tags has read since its last message, by entry
+    /// key, and how many it could not read. `done`: the pass has ended.
+    RowsRead {
         stamp: KitStamp,
-        blobs: Result<Vec<(String, String)>, String>,
+        rows: Vec<(String, KitTagRow)>,
+        unreadable: usize,
+        done: bool,
     },
     /// Progress from an exact all-tag Find scan.
     FindAllProgress {
@@ -691,7 +671,6 @@ pub(in crate::app) enum WorkerMessage {
         processed: usize,
         total: usize,
     },
-    /// Exact closed-document occurrences from an all-tag Find scan.
     /// The worker half of a Find run over open documents, by the run's
     /// hand-off id and results key.
     FindRunFinished {
@@ -701,6 +680,7 @@ pub(in crate::app) enum WorkerMessage {
         occurrences: Vec<FindOccurrence>,
         capped: bool,
     },
+    /// Exact closed-document occurrences from an all-tag Find scan.
     FindAllFinished {
         stamp: KitStamp,
         request_id: u64,
@@ -777,6 +757,8 @@ pub(in crate::app) struct FolderRefactorFinished {
     pub(in crate::app) all_entries: Vec<TagEntry>,
     pub(in crate::app) reverse_dependencies: Option<TagDependencies>,
     pub(in crate::app) old_to_new_keys: HashMap<String, String>,
+    /// Every file the job wrote or took away, at the version it has now.
+    pub(in crate::app) changes: Vec<crate::app::documents::changes::ChangedTag>,
     pub(in crate::app) moved: bool,
     /// For a folder that moved (rename or move, not copy), its old and new
     /// paths relative to the tags root, so what is keyed by folder rather than
@@ -941,7 +923,7 @@ impl ContainerDumpJob {
 /// Going through this, every job answers.
 ///
 /// Any channel will do: most jobs answer on the app's [`WorkerMessage`]
-/// channel, and the audio player, thumbnails and bitmap previews on their own.
+/// channel, and the audio player and bitmap previews on their own.
 pub(in crate::app) fn spawn_worker<M, J, P>(
     tx: &std::sync::mpsc::Sender<M>,
     ctx: &egui::Context,
@@ -967,7 +949,7 @@ pub(in crate::app) fn spawn_worker<M, J, P>(
         }))
         .unwrap_or_else(|panic| on_panic(panic_text(panic.as_ref())));
         let _ = tx.send(message);
-        ctx.request_repaint();
+        pace::answer(&ctx);
     });
 }
 
@@ -991,6 +973,55 @@ pub(in crate::app) fn spawn_background(what: &'static str, job: impl FnOnce() + 
             eprintln!("{what} failed: {}", panic_text(panic.as_ref()));
         }
     });
+}
+
+/// Run `job` where nobody waits for it this second: the rows of a kit's tags,
+/// an index, pictures of rows scrolled past. Its thread stands behind
+/// everything the user waits for, and waits for its turn while the passes
+/// already running leave only two of the machine's threads free, for the frame
+/// and for the page being loaded.
+///
+/// `stop` is what `job` looks at to end early. A job stopped before its turn
+/// came is run all the same, so whatever it does when it ends happens. A panic
+/// is logged with `what`.
+pub(in crate::app) fn spawn_pass(what: &'static str, stop: Arc<AtomicBool>, job: impl FnOnce(&AtomicBool) + Send + 'static) {
+    static TURNS: PassTurns = PassTurns::new();
+    let most = std::thread::available_parallelism().map_or(1, |threads| threads.get().saturating_sub(2).max(1));
+    spawn_background(what, move || {
+        lower_thread_priority();
+        let _turn = TURNS.wait(most);
+        job(&stop);
+    });
+}
+
+/// How many passes run, for the next one to wait for its turn.
+struct PassTurns {
+    running: Mutex<usize>,
+    ended: Condvar,
+}
+
+/// One running pass, until it is dropped: a pass that panics ends its turn too.
+struct PassTurn<'a>(&'a PassTurns);
+
+impl PassTurns {
+    const fn new() -> Self {
+        Self { running: Mutex::new(0), ended: Condvar::new() }
+    }
+
+    /// Wait until fewer than `most` passes run, and count as one of them.
+    fn wait(&self, most: usize) -> PassTurn<'_> {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut running = self.ended.wait_while(running, |running| *running >= most).unwrap_or_else(PoisonError::into_inner);
+        *running += 1;
+        PassTurn(self)
+    }
+}
+
+impl Drop for PassTurn<'_> {
+    fn drop(&mut self) {
+        *self.0.running.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        self.0.ended.notify_one();
+    }
 }
 
 /// Starts `command` and lets it run on its own: a tool, a file opened in its
@@ -1056,11 +1087,10 @@ pub(in crate::app) fn with_panicking_workers<T>(f: impl FnOnce() -> T) -> T {
 /// "indexing package types".
 #[cfg(test)]
 pub(in crate::app) fn apply_next_worker_message(app: &mut crate::app::Baboon) -> bool {
-    let Ok(message) = app.rx.recv_timeout(std::time::Duration::from_secs(10)) else {
-        return false;
-    };
     let ctx = egui::Context::default();
-    app.apply_worker_message(message, &ctx);
+    if !apply_one_worker_message_at(app, &ctx) {
+        return false;
+    }
     app.process_worker_messages(&ctx);
     true
 }
@@ -1069,10 +1099,17 @@ pub(in crate::app) fn apply_next_worker_message(app: &mut crate::app::Baboon) ->
 /// checks what that one result did before the work it starts can answer.
 #[cfg(test)]
 pub(in crate::app) fn apply_one_worker_message(app: &mut crate::app::Baboon) -> bool {
-    let Ok(message) = app.rx.recv_timeout(std::time::Duration::from_secs(10)) else {
+    apply_one_worker_message_at(app, &egui::Context::default())
+}
+
+#[cfg(test)]
+fn apply_one_worker_message_at(app: &mut crate::app::Baboon, ctx: &egui::Context) -> bool {
+    let Some(message) = app.next_message.take().or_else(|| {
+        app.rx.recv_timeout(std::time::Duration::from_secs(10)).ok()
+    }) else {
         return false;
     };
-    app.apply_worker_message(message, &egui::Context::default());
+    app.apply_worker_message(message, ctx);
     true
 }
 
@@ -1098,15 +1135,6 @@ pub(in crate::app) fn spawn_export<J>(
 /// A panic payload as text, for a message saying the job crashed.
 pub(in crate::app) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
     format!("the worker crashed: {}", panic_detail(panic))
-}
-
-/// What a panic said.
-pub(in crate::app) fn panic_detail(panic: &(dyn std::any::Any + Send)) -> &str {
-    panic
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| panic.downcast_ref::<&'static str>().copied())
-        .unwrap_or("no message")
 }
 
 #[cfg(test)]
@@ -1157,6 +1185,31 @@ mod tests {
         assert_eq!(references(3, 0).fraction(), 0.0);
         assert_eq!(references(3, 4).fraction(), 0.75);
         assert_eq!(references(3, 4).text(), "3 / 4 tags");
+    }
+
+    /// No more passes run at once than there are turns, every one gets its
+    /// turn, and one that panics gives its turn back.
+    #[test]
+    fn passes_take_turns() {
+        let turns = PassTurns::new();
+        let (running, most_seen, ran) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+        std::thread::scope(|scope| {
+            for at in 0..12 {
+                let (turns, running, most_seen, ran) = (&turns, &running, &most_seen, &ran);
+                scope.spawn(move || {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let _turn = turns.wait(2);
+                        most_seen.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        std::thread::yield_now();
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        ran.fetch_add(1, Ordering::SeqCst);
+                        assert!(at % 3 != 0, "a pass that dies");
+                    }));
+                });
+            }
+        });
+        assert_eq!(ran.load(Ordering::SeqCst), 12);
+        assert!(most_seen.load(Ordering::SeqCst) <= 2);
     }
 
     /// Every export and extraction reports through `ExportFinished`, and the
@@ -1242,7 +1295,7 @@ mod tests {
             else {
                 panic!("a worker did not answer");
             };
-            results.push((key, result.unwrap_err()));
+            results.push((key, result.err().expect("neither read a tag")));
         }
         results.sort();
         assert_eq!(results[0], ("fine".to_owned(), "not a panic".to_owned()));

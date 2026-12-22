@@ -366,16 +366,16 @@ fn setup_preview_panel_real(h: &mut Harness) {
     let entries = super::shots::install_kit_subtree(h, &root, game, folder);
     let key = super::shots::open_model_page(h, &entries, rel);
     let id = h.app.model.kits[h.app.model.active].id;
-    let state = h.app.views[id].caches.model_previews.get_mut(&key).expect("the model page's state");
-    state.pose.on = true;
-    state.pose.selected = Some(0);
-    state.pose.selection = [0].into_iter().collect();
+    let pose = &mut h.app.views[id].caches.model_previews.get_mut(&key).expect("the model page's state").object.pose;
+    pose.on = true;
+    pose.selected = Some(0);
+    pose.selection = [0].into_iter().collect();
     h.idle(30);
 }
 
 fn preview_panel_shown(h: &mut Harness, _: &Measured) -> Result<(), String> {
     let id = h.app.model.kits[h.app.model.active].id;
-    let posing = h.app.views[id].caches.model_previews.values().any(|state| state.pose.on);
+    let posing = h.app.views[id].caches.model_previews.values().any(|tab| tab.object.pose.on);
     (posing && h.painted.iter().any(|text| text.trim() == "Refresh Model"))
         .then_some(())
         .ok_or_else(|| format!("no posed model page on screen (pose on: {posing}): {:?}", h.painted))
@@ -845,7 +845,7 @@ fn scenarios() -> Vec<Scenario> {
                 let mut entries = fixture::synthetic_entries(4, 5, 50);
                 entries.push(fixture::document_entry(path, &shader));
                 fixture::install_kit(&mut h.app, entries);
-                fixture::install_render_method(&mut h.app, &shader, 12, 4, 12);
+                fixture::install_render_method(&mut h.app, path, &shader, 12, 4, 12);
                 fixture::open_document(&mut h.app, path, shader);
                 Counters::reset();
                 h.idle(3);

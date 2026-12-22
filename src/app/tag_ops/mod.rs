@@ -17,7 +17,7 @@ use crate::app::references::{
     collect_tag_references,
     dependency_entry_reference_path, read_entry_dependencies, reference_path_from_abs_file,
 };
-use crate::app::editor::{H2TemplateCache, lost_focus_once};
+use crate::app::editor::lost_focus_once;
 use crate::app::ui_kit::wheel::combo_scroll_next_index;
 
 pub(in crate::app) mod delete;

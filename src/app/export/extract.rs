@@ -4,7 +4,12 @@
 //! them.
 
 use super::*;
+use crate::app::audio::ClipSource;
 use crate::app::documents::saving::entries_for_keys;
+use crate::core::document::ContentStamp;
+use crate::core::source::ce_audio::{self, CeSounds};
+use blam_sim::tag_files::TagKit;
+use blam_tags_definitions::runtime::TagReference;
 
 impl Baboon {
     /// Write the whole tree of tags this one pulls in to a text file.
@@ -214,19 +219,22 @@ impl Baboon {
             return;
         }
 
-        let source_kind = self.model.source().map(|source| source.source.clone());
-        match source_kind {
-            Some(TagSource::LooseFolder { root, .. }) => {
-                let game = self.model.source().and_then(|source| source.game);
-                let selected_language = self.audio.language.clone();
-                let Some(layout) = self.model.kit_layout_for(self.model.active) else {
+        // Every selected tag is read to find its audio: on a worker, so a
+        // large selection doesn't hold the frame.
+        let stamp = self.model.kit_stamp();
+        let selected_language = self.audio.language.clone();
+        let crashed = move |panic: String| WorkerMessage::SoundExtractBuilt {
+            stamp,
+            result: Err(Status::error(format!("Could not read the sound tags: {panic}"))),
+        };
+        let source = self.model.source().map(|source| source.source.clone());
+        match source {
+            Some(TagSource::LooseFolder { .. }) => {
+                let layout = self.model.kit_layout_for(self.model.active);
+                let (Some(layout), Some(tags)) = (layout, self.saved_tags(self.model.active)) else {
                     self.model.error("Could not resolve the editing kit's data folder");
                     return;
                 };
-                let source = self.model.source().map(|source| source.source.clone()).expect("source exists");
-                // Every selected tag is read to find its audio: on a worker,
-                // so a large selection doesn't hold the frame.
-                let stamp = self.model.kit_stamp();
                 self.model.info(format!("Reading {} sound tag(s)", entries.len()));
                 spawn_worker(
                     &self.tx,
@@ -234,22 +242,17 @@ impl Baboon {
                     move || WorkerMessage::SoundExtractBuilt {
                         stamp,
                         result: loose_sound_extract_request(
-                            &source,
+                            &tags,
                             &entries,
                             &layout,
-                            game,
                             selected_language.as_deref(),
                             all_languages,
-                            root,
                         ),
                     },
-                    move |panic| WorkerMessage::SoundExtractBuilt {
-                        stamp,
-                        result: Err(Status::error(format!("Could not read the sound tags: {panic}"))),
-                    },
+                    crashed,
                 );
             }
-            Some(TagSource::IoStoreContainerSet { root, .. }) => {
+            Some(source @ TagSource::IoStoreContainerSet { .. }) => {
                 let Some(base) = rfd::FileDialog::new()
                     .set_title(if all_languages {
                         "Extract Sound Tags (All Available Languages)"
@@ -260,56 +263,22 @@ impl Baboon {
                 else {
                     return;
                 };
-                let multiple = entries.len() > 1;
-                let selected_language = self.audio.language.clone();
-                let mut items = Vec::new();
-                for entry in &entries {
-                    let Some(binding) = self.ce_sound_binding(self.model.active, &entry.key, entry)
-                    else {
-                        continue;
-                    };
-                    let languages = if all_languages {
-                        binding.languages()
-                    } else {
-                        vec![binding.language_to_show(selected_language.as_deref())]
-                    };
-                    let tag_base = if multiple {
-                        base.join(ce_sound_folder(&entry.display_path))
-                    } else {
-                        base.clone()
-                    };
-                    for language in languages {
-                        let language_base = if all_languages {
-                            tag_base.join(crate::app::export::sound_extract::sanitize_component(&language))
-                        } else {
-                            tag_base.clone()
-                        };
-                        items.extend(binding.media_for_language(&language).into_iter().map(
-                            |media| crate::app::export::sound_extract::ExtractItem {
-                                out_path: language_base.join(format!(
-                                    "{}.wav",
-                                    crate::app::export::sound_extract::sanitize_component(
-                                        &media.display_name()
-                                    )
-                                )),
-                                source: crate::app::export::sound_extract::ExtractSource::CeMedia {
-                                    paks_root: root.clone(),
-                                    media: Box::new(media.clone()),
-                                },
-                            },
-                        ));
-                    }
-                }
-                if items.is_empty() {
-                    self.model.warning("The selected sound tags have no audio bound");
-                    return;
-                }
-                self.export.pending_sound_extract = Some(crate::app::export::sound_extract::ExtractRequest {
-                    skipped: 0,
-                    items,
-                    tags_root: None,
-                    label: format!("{} sound tag(s)", entries.len()),
-                });
+                self.model.info(format!("Reading {} sound tag(s)", entries.len()));
+                spawn_worker(
+                    &self.tx,
+                    ctx,
+                    move || WorkerMessage::SoundExtractBuilt {
+                        stamp,
+                        result: ce_sound_extract_request(
+                            &source,
+                            &entries,
+                            &base,
+                            selected_language.as_deref(),
+                            all_languages,
+                        ),
+                    },
+                    crashed,
+                );
             }
             _ => {
                 self.model.warning("Sound extraction requires an editing-kit or container source");
@@ -472,7 +441,7 @@ impl Baboon {
             let progress = move |done: usize, total: usize| {
                 let _ =
                     progress_tx.send(WorkerMessage::ContainerDumpProgress { stamp, done, total });
-                progress_ctx.request_repaint();
+                crate::app::ui_kit::pace::answer(&progress_ctx);
             };
             // This reads memory-mapped `.ucas` partitions across several
             // threads; a panic reading one tag is that tag's failure, and one
@@ -622,11 +591,11 @@ impl Baboon {
 
     /// Replace a scenario's `source files` block from a folder of `.hsc` files.
     ///
-    /// Runs on the UI thread because it edits the loaded document: the tag is
-    /// left **modified, not saved**, so the change goes through the same review
-    /// and save path as any other edit. If the tag is not open yet it is read
-    /// first — synchronously, since the result has to be mutated in the same
-    /// step rather than handed to a worker.
+    /// The tag is left **modified, not saved**, so the change goes through the
+    /// same review and save path as any other edit, and one Undo takes it back.
+    /// A tag that is not open yet is opened first, as from the browser; the
+    /// folder is read into a copy of it on a worker
+    /// ([`Self::handle_import_scripts_finished`] takes the result).
     pub(in crate::app) fn import_scenario_scripts(&mut self, key: &str) {
         if self.refuse_read_only_edit(self.model.active) {
             return;
@@ -635,11 +604,11 @@ impl Baboon {
             self.model.warning("Script import is only available for Campaign Evolved");
             return;
         }
-        let Some(entry) = self.model.entry_for_key(key).cloned() else {
+        let Some(group_tag) = self.model.entry_for_key(key).map(|entry| entry.group_tag) else {
             self.model.warning("Tag is no longer in the browser");
             return;
         };
-        if !is_scenario_group(entry.group_tag) {
+        if !is_scenario_group(group_tag) {
             self.model.warning("Script import is only available for scenario tags");
             return;
         }
@@ -650,35 +619,58 @@ impl Baboon {
             return;
         };
 
-        if !self.model.kits[self.model.active].parsed_tags.contains_key(key) {
-            let Some(source) = self.model.source().map(|source| source.source.clone()) else {
-                self.model.warning("No tag source is loaded");
-                return;
-            };
-            self.model.info(format!("Loading {}", entry.display_path));
-            match read_entry(&source, &entry) {
-                Ok(tag) => self.insert_read_document(self.model.active, key, tag),
-                Err(error) => {
-                    self.model.error(format!("Could not load {}: {error:#}", entry.display_path));
-                    return;
-                }
-            }
+        let kit = &self.model.kits[self.model.active];
+        let (kit_id, source_session) = (kit.id, kit.source_session);
+        if !kit.parsed_tags.contains_key(key) {
+            let ctx = self.egui_ctx.clone();
+            self.select_entry(key.to_owned(), &ctx);
         }
+        let scenario = key.to_owned();
+        self.dialogs.open(OnceOpened::new(kit_id, source_session, key.to_owned(), "import scripts", move |cx, index| {
+            start_scripts_import(cx, index, scenario, folder);
+        }));
+    }
 
-        let Some(document) = self.model.kits[self.model.active].parsed_tags.get_mut(key) else {
-            self.model.warning("Load the tag before importing scripts");
+    /// Applies `WorkerMessage::ImportScriptsFinished`: the scenario with its
+    /// new scripts takes the place of the state it was made from, as one undo
+    /// step. An edit made while the folder was read wins.
+    pub(in crate::app) fn handle_import_scripts_finished(
+        &mut self,
+        stamp: KitStamp,
+        key: &str,
+        made_from: ContentStamp,
+        result: Result<(Arc<TagFile>, String), String>,
+    ) {
+        // By the kit alone: `made_from` names one opened document, so a result
+        // cannot land in another, and a kit indexed again meanwhile is no
+        // reason to lose the import.
+        let Some(index) = self.model.resolve_kit(stamp.kit) else {
             return;
         };
-        match replace_scenario_scripts(document.tag_mut(), &folder) {
-            Ok(message) => {
-                document.dirty.touch();
-                self.kit_and_view(self.model.active).open_tag_pane(key);
-                self.model.kits[self.model.active].selected_key = Some(key.to_owned());
-                self.model.info(format!("{message} (unsaved)"));
+        let (tag, message) = match result {
+            Ok(imported) => imported,
+            Err(error) => {
+                self.model.error(format!("Could not import scripts: {error}"));
+                return;
             }
-            // A failed read leaves the block untouched — `replace_scenario_scripts`
-            // reads the whole folder before it clears anything.
-            Err(error) => self.model.error(format!("Could not import scripts: {error:#}")),
+        };
+        if self.views[stamp.kit].edit_buffers.has_changed_prefix(&format!("{key}|")) {
+            self.model.warning("Could not import scripts: finish the tag's current edit first");
+            return;
+        }
+        let Some(document) = self.model.kits[index].parsed_tags.get_mut(key) else {
+            self.model.error("Could not import scripts: the tag is no longer open");
+            return;
+        };
+        match document.replace_with(made_from, tag, "Import scripts") {
+            Ok(committed) => {
+                let unsaved = document.dirty.is_set();
+                self.kit_and_view(index).open_tag_pane(key);
+                self.model.kits[index].selected_key = Some(key.to_owned());
+                self.commit_documents(index, vec![(key.to_owned(), committed)]);
+                self.model.info(if unsaved { format!("{message} (unsaved)") } else { message });
+            }
+            Err(moved) => self.model.error(format!("Could not import scripts: {moved}")),
         }
     }
 
@@ -789,6 +781,85 @@ impl Baboon {
     }
 }
 
+/// Build the scenario at `key` with the scripts of `folder` on a worker, from
+/// the document as it stands now.
+fn start_scripts_import(cx: &Ctx, index: usize, key: String, folder: PathBuf) {
+    let kit = &cx.model.kits[index];
+    let Some(document) = kit.parsed_tags.get(&key) else {
+        return;
+    };
+    let stamp = KitStamp { kit: kit.id, generation: kit.generation };
+    let (tag, made_from) = document.share();
+    let panic_key = key.clone();
+    cx.set_status(Status::info(format!("Importing scripts from {}", folder.display())));
+    cx.spawn(
+        move || {
+            // A copy that shares every block the import leaves alone.
+            let mut tag = TagFile::clone(&tag);
+            let result = replace_scenario_scripts(&mut tag, &folder)
+                .map(|message| (Arc::new(tag), message))
+                .map_err(|error| format!("{error:#}"));
+            WorkerMessage::ImportScriptsFinished { stamp, key, made_from, result }
+        },
+        move |panic| WorkerMessage::ImportScriptsFinished { stamp, key: panic_key, made_from, result: Err(panic) },
+    );
+}
+
+/// Something to do with a tag's document once a worker has read it. It draws
+/// nothing: the status line shows the read, and why one failed, which drops
+/// what waited.
+pub(super) struct OnceOpened {
+    kit: KitId,
+    /// The source `key` is from: another one loaded meanwhile may have another
+    /// tag of that name.
+    source_session: u64,
+    key: String,
+    /// What waits. Asked for again on the same tag, it takes the place of the
+    /// one waiting.
+    what: &'static str,
+    then: Option<Box<dyn FnOnce(&Ctx, usize)>>,
+}
+
+impl OnceOpened {
+    /// Run `then`, with the index of the kit, when the document at `key` is
+    /// there: in the next frame if it is open already.
+    pub(super) fn new(
+        kit: KitId,
+        source_session: u64,
+        key: String,
+        what: &'static str,
+        then: impl FnOnce(&Ctx, usize) + 'static,
+    ) -> Self {
+        Self { kit, source_session, key, what, then: Some(Box::new(then)) }
+    }
+}
+
+impl Dialog for OnceOpened {
+    fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
+        let Some(index) = cx.model.resolve_kit(self.kit) else {
+            return false;
+        };
+        let kit = &cx.model.kits[index];
+        if kit.source_session != self.source_session {
+            return false;
+        }
+        if kit.parsed_tags.contains_key(&self.key) {
+            if let Some(then) = self.then.take() {
+                then(cx, index);
+            }
+            return false;
+        }
+        kit.loading_tags.contains(&self.key)
+    }
+
+    fn instance(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (self.kit, &self.key, self.what).hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
 /// The entries an extraction covers, resolved by one function so the count shown
 /// in the confirmation and the set handed to the worker cannot disagree.
 ///
@@ -828,32 +899,24 @@ impl Model {
     }
 }
 
-/// The extract request for the loose sound tags `entries`, each read from
-/// `source` for the audio it lists: run on a worker. A status saying why
+/// The extract request for the loose sound tags `entries`, each read through
+/// `tags` for the audio it lists: run on a worker. A status saying why
 /// when nothing can be extracted; the label counts the tags that could not
 /// be read when some could.
 pub(in crate::app) fn loose_sound_extract_request(
-    source: &TagSource,
+    tags: &TagKit,
     entries: &[TagEntry],
-    layout: &crate::core::source::KitLayout,
-    game: Option<GameId>,
-    selected_language: Option<&str>,
+    layout: &KitLayout,
+    language: Option<&str>,
     all_languages: bool,
-    tags_root: PathBuf,
-) -> Result<crate::app::export::sound_extract::ExtractRequest, Status> {
+) -> Result<ExtractRequest, Status> {
     let mut items = Vec::new();
     let mut read_errors = 0usize;
     for entry in entries {
-        let TagEntryLocation::LooseFile(abs) = &entry.location else { continue };
-        match crate::core::source::read_entry(source, entry) {
-            Ok(tag) => items.extend(crate::app::editor::browser_sound_extract_items(
-                &tag,
-                abs,
-                layout,
-                game,
-                selected_language,
-                all_languages,
-            )),
+        let TagEntryLocation::LooseFile(file) = &entry.location else { continue };
+        let sound = TagReference { group: Some(entry.group_tag), path: loose_reference_path(entry, file, layout) };
+        match crate::app::editor::browser_sound_extract_items(tags, &sound, layout, language, all_languages) {
+            Ok(found) => items.extend(found),
             Err(_) => read_errors += 1,
         }
     }
@@ -875,7 +938,69 @@ pub(in crate::app) fn loose_sound_extract_request(
     if read_errors > 0 {
         let _ = write!(label, " \u{b7} {read_errors} could not be read");
     }
-    Ok(crate::app::export::sound_extract::ExtractRequest { skipped: 0, items, tags_root: Some(tags_root), label })
+    Ok(ExtractRequest { items, label, ..Default::default() })
+}
+
+/// How other tags refer to the loose tag `entry`, whose file is `file`:
+/// spelled as on disk, since the folders of what is extracted from it are
+/// made from this path.
+fn loose_reference_path(entry: &TagEntry, file: &Path, layout: &KitLayout) -> String {
+    let path = crate::core::tag_key::rel_within(file, &layout.tags).unwrap_or_else(|| entry.display_path.clone());
+    let extension = entry.group_name.as_deref().or_else(|| group_tag_to_extension(entry.group_tag));
+    extension
+        .and_then(|extension| path.strip_suffix(extension)?.strip_suffix('.'))
+        .unwrap_or_else(|| tag_path::without_extension(&path))
+        .to_owned()
+}
+
+/// The extract request for the Campaign Evolved sound tags `entries` of
+/// `source`, everything each binds going under `base`: run on a worker, since
+/// finding what a tag binds walks its packages. A status saying why when
+/// nothing is bound.
+fn ce_sound_extract_request(
+    source: &TagSource,
+    entries: &[TagEntry],
+    base: &Path,
+    selected_language: Option<&str>,
+    all_languages: bool,
+) -> Result<ExtractRequest, Status> {
+    let nothing_bound = || Status::warning("The selected sound tags have no audio bound");
+    let sounds = CeSounds::of(source).ok_or_else(nothing_bound)?;
+    let multiple = entries.len() > 1;
+    let mut items = Vec::new();
+    for entry in entries {
+        let TagEntryLocation::Container { rel_path, .. } = &entry.location else { continue };
+        let Some(package) = ce_audio::tag_package_for_rel_path(rel_path) else { continue };
+        let Some(path) = entry_reference_path(source, entry) else { continue };
+        let tag = TagReference { group: Some(entry.group_tag), path };
+        let binding = ce_audio::resolve_sound_binding(&sounds, &package);
+        let languages = if all_languages {
+            binding.languages()
+        } else {
+            vec![binding.language_to_show(selected_language)]
+        };
+        let tag_base = if multiple { base.join(ce_sound_folder(&entry.display_path)) } else { base.to_path_buf() };
+        for language in languages {
+            let language_base =
+                if all_languages { tag_base.join(sanitize_component(&language)) } else { tag_base.clone() };
+            // Where the recording stands among those of its language is how the
+            // extractor finds it again.
+            let shown: Arc<str> = Arc::from(language.as_str());
+            items.extend(binding.media_for_language(&language).into_iter().enumerate().map(|(row, media)| ExtractItem {
+                out_path: language_base.join(format!("{}.wav", sanitize_component(&media.display_name()))),
+                source: ExtractSource::Clip(ClipSource::CampaignEvolved {
+                    sounds: sounds.clone(),
+                    tag: tag.clone(),
+                    language: Some(shown.clone()),
+                    row,
+                }),
+            }));
+        }
+    }
+    if items.is_empty() {
+        return Err(nothing_bound());
+    }
+    Ok(ExtractRequest { items, label: format!("{} sound tag(s)", entries.len()), ..Default::default() })
 }
 
 /// The folder a Campaign Evolved sound's files go in, under the extract's own.
@@ -888,7 +1013,7 @@ pub(in crate::app) fn loose_sound_extract_request(
 fn ce_sound_folder(display_path: &str) -> PathBuf {
     blam_tags::paths::contained_path(display_path)
         .map(|relative| relative.with_extension(""))
-        .unwrap_or_else(|_| PathBuf::from(crate::app::export::sound_extract::sanitize_component(display_path)))
+        .unwrap_or_else(|_| PathBuf::from(sanitize_component(display_path)))
 }
 
 #[cfg(test)]
@@ -927,14 +1052,60 @@ mod tests {
             location: TagEntryLocation::LooseFile(missing),
         };
         let layout = crate::core::source::KitLayout::from_tags_folder(&tags).unwrap();
-        let build = |entries: &[TagEntry]| {
-            loose_sound_extract_request(&source, entries, &layout, Some(GameId::Halo3), None, false, tags.clone())
-        };
+        let kit = crate::core::source::store::tag_kit(&source, &locate_definitions_root());
+        let build = |entries: &[TagEntry]| loose_sound_extract_request(&kit, entries, &layout, None, false);
         let unreadable = build(std::slice::from_ref(&entry)).err().expect("nothing to extract");
         assert_eq!(unreadable.text(), "Could not read 1 sound tag(s)");
         let empty = build(&[]).err().expect("nothing to extract");
         assert_eq!(empty.text(), "The selected sound tags contain no extractable audio");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A sound is asked for by its path in the tags folder, letters as on
+    /// disk and only the group's own extension gone.
+    #[test]
+    fn a_loose_sound_is_named_by_its_file() {
+        let layout = KitLayout::from_tags_folder(Path::new("/kit/tags")).unwrap();
+        let mut entry = container_entry("shown");
+        entry.group_name = Some("sound".into());
+        let file = layout.tags.join("Sound").join("rifle_1.5.sound");
+        assert_eq!(loose_reference_path(&entry, &file, &layout), r"Sound\rifle_1.5");
+    }
+
+    /// An import is one undo step of its own, and one made from a state the
+    /// document has left since changes nothing.
+    #[test]
+    fn importing_scripts_is_one_undo_step() {
+        let mut app = Baboon::for_test();
+        let key = "file:a10.scenario";
+        let tag = TagFile::new(crate::core::test_kits::test_definition_path("haloce_evolved/scenario.json")).unwrap();
+        app.model.kits[0].parsed_tags.insert(key.to_owned(), TagDocument::clean(tag));
+        let folder = crate::core::test_kits::unique_temp_dir("import-scripts-step");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a10.hsc"), "(script foo)").unwrap();
+
+        let (before, made_from) = app.model.kits[0].parsed_tags[key].share();
+        let mut imported = TagFile::clone(&before);
+        let message = replace_scenario_scripts(&mut imported, &folder).unwrap();
+        let stamp = app.model.kit_stamp();
+        let scripts = |document: &TagDocument| crate::core::script_tags::scenario_source_files(document.tag()).unwrap().len();
+        app.handle_import_scripts_finished(stamp, key, made_from, Ok((Arc::new(imported), message.clone())));
+
+        let document = &app.model.kits[0].parsed_tags[key];
+        assert!(document.dirty.is_set() && document.journal.can_undo());
+        assert_eq!(scripts(document), 1);
+        assert_eq!(app.model.status.text(), format!("{message} (unsaved)"));
+
+        app.handle_import_scripts_finished(stamp, key, made_from, Ok((before, "stale replacement".to_owned())));
+        assert_eq!(app.model.status.text(), "Could not import scripts: the tag was edited in the meantime");
+
+        let document = app.model.kits[0].parsed_tags.get_mut(key).unwrap();
+        assert_eq!(scripts(document), 1, "a stale replacement changed the document");
+        let parse = |bytes: &[u8]| TagFile::read_from_bytes(bytes).map_err(|error| error.to_string());
+        let _ = document.step(false, parse).unwrap().unwrap();
+        assert!(!document.journal.can_undo(), "one step takes all of it back");
+        assert_eq!(scripts(document), 0);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

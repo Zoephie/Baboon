@@ -6,7 +6,9 @@ use crate::app::shell::LockKind;
 use crate::core::{
     folder_merge::{self as disk, Choice, Inventory, Transaction},
     recovery::{self, RecoveryOrigin},
+    source::read_entry_if_it_names,
 };
+use blam_tags::ChangeCause;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
@@ -111,7 +113,7 @@ fn references(
         index
             .dependents_for(entry.group_tag, &reference)
             .iter()
-            .filter(|key| *key != &entry.key)
+            .filter(|key| *key != entry.key)
             .collect::<HashSet<_>>()
             .len(),
     )
@@ -322,16 +324,16 @@ fn inside_root<'a>(root: &Path, path: &'a Path) -> &'a Path {
 ///
 /// A tag Baboon can't read (a damaged file, or a layout it doesn't know yet)
 /// matters only if it could name a tag that moves: it would be left pointing at
-/// the old place. Its raw bytes are searched for those paths. One that names
+/// the old place. Its file is searched for those paths. One that names
 /// them, or can't even be opened, stops the move; the rest are skipped, so one
 /// bad tag elsewhere in the kit doesn't block every move. A copy changes no
 /// outside reference, so only a move calls this. `first_pass` says the skipped
 /// tags are reported once, not again on every rebuilt review.
 fn refuse_unread_referrers(
+    source: &TagSource,
     all_before: &[TagEntry],
     index: &TagDependencies,
-    roots: &[(PathBuf, PathBuf)],
-    names: &TagNameIndex,
+    moving: MovingItems<'_>,
     first_pass: bool,
     tx: &Sender<WorkerMessage>,
 ) -> Result<(), String> {
@@ -342,10 +344,11 @@ fn refuse_unread_referrers(
     if unread.is_empty() {
         return Ok(());
     }
-    let needles = ReferenceNeedles::new(&moving_reference_needles(all_before, roots, names));
+    let needles = moving_reference_needles(all_before, moving);
+    let needles: Vec<&str> = needles.iter().map(String::as_str).collect();
     if let Some(entry) = unread.iter().find(|entry| {
-        matches!(&entry.location, TagEntryLocation::LooseFile(path)
-            if fs::read(path).map_or(true, |bytes| needles.found_in(&bytes)))
+        matches!(entry.location, TagEntryLocation::LooseFile(_))
+            && !matches!(read_entry_if_it_names(source, entry, &needles), Ok(None))
     }) {
         return Err(format!(
             "Baboon can't read {}, and it may refer to the tags being moved, so no files changed. Fix or remove that tag, then try again.",
@@ -362,19 +365,28 @@ fn refuse_unread_referrers(
     Ok(())
 }
 
-/// Every tag that refers to a tag under one of the moving `roots`, as keys.
-fn moving_referrers(
-    all_before: &[TagEntry],
-    index: &TagDependencies,
-    roots: &[(PathBuf, PathBuf)],
-    names: &TagNameIndex,
-) -> HashSet<String> {
+/// The items a job moves, each with where it goes, and the names their tags
+/// are referred to by.
+#[derive(Clone, Copy)]
+struct MovingItems<'a> {
+    roots: &'a [(PathBuf, PathBuf)],
+    names: &'a TagNameIndex,
+}
+
+impl MovingItems<'_> {
+    /// Whether the tag at `entry` is one of them or lies in one.
+    fn hold(&self, entry: &TagEntry) -> bool {
+        matches!(&entry.location, TagEntryLocation::LooseFile(path)
+            if self.roots.iter().any(|(source, _)| path.starts_with(source)))
+    }
+}
+
+/// Every tag that refers to a tag that is `moving`, as keys.
+fn moving_referrers(all_before: &[TagEntry], index: &TagDependencies, moving: MovingItems<'_>) -> HashSet<String> {
     let mut referrers = HashSet::new();
-    for entry in all_before {
-        if matches!(&entry.location, TagEntryLocation::LooseFile(path) if roots.iter().any(|(source,_)| path.starts_with(source))) {
-            let path = dependency_entry_reference_path(entry, names);
-            referrers.extend(index.dependents_for(entry.group_tag, &path).iter().cloned());
-        }
+    for entry in all_before.iter().filter(|entry| moving.hold(entry)) {
+        let path = dependency_entry_reference_path(entry, moving.names);
+        referrers.extend(index.dependents_for(entry.group_tag, &path).iter().map(str::to_owned));
     }
     referrers
 }
@@ -498,15 +510,16 @@ fn run_batch(
                 report,
                 &cancelled,
             )?;
+        let items = MovingItems { roots, names };
         if moving {
-            refuse_unread_referrers(&all_before, &index, roots, names, rebuilds == 0, tx)?;
+            refuse_unread_referrers(&batch.source_kind, &all_before, &index, items, rebuilds == 0, tx)?;
         }
         // Inventory already hashes the reviewed source/destination trees. Only
         // their possible referrers need content hashes, not every tag payload
         // in the kit (which can total many GB). Metadata still catches edits
         // elsewhere that could introduce a new reference while review is open.
         let referrers = if moving {
-            moving_referrers(&all_before, &index, roots, names)
+            moving_referrers(&all_before, &index, items)
         } else {
             HashSet::new()
         };
@@ -976,6 +989,14 @@ impl Batch<'_> {
         index_changes
             .touched
             .extend(rewritten.changed_keys.iter().cloned());
+        let repointed = rewritten.changed_keys.iter().filter_map(|key| file_key_path(key));
+        let mut files: Vec<PathBuf> =
+            plan.files.iter().map(|file| file.target.clone()).chain(repointed.map(Path::to_path_buf)).collect();
+        if moving {
+            files.extend(plan.files.iter().map(|file| file.source.clone()));
+        }
+        let cause = if moving { ChangeCause::Rename } else { ChangeCause::Import };
+        let changes = refactor::changes_of_job(source_kind, files, cause);
         refactor::persist_refactor_indexes(
             root,
             game,
@@ -1045,6 +1066,7 @@ impl Batch<'_> {
             all_entries,
             reverse_dependencies: Some(index),
             old_to_new_keys,
+            changes,
             moved: moving,
             // A folder left behind in part still moved those of its
             // folders that went whole, which carry their keywords along.
@@ -1079,22 +1101,14 @@ impl Batch<'_> {
     }
 }
 
-/// The reference paths of every tag under the moved `roots`, lowercased, as
-/// raw-byte needles: what a tag that names one of them would hold.
-fn moving_reference_needles(
-    entries: &[TagEntry],
-    roots: &[(PathBuf, PathBuf)],
-    names: &TagNameIndex,
-) -> Vec<Vec<u8>> {
+/// The reference paths of every tag that is `moving`, lowercased: what the
+/// file of a tag that names one of them would hold.
+fn moving_reference_needles(entries: &[TagEntry], moving: MovingItems<'_>) -> Vec<String> {
     let mut seen = HashSet::new();
     entries
         .iter()
-        .filter(|entry| {
-            matches!(&entry.location, TagEntryLocation::LooseFile(path)
-                if roots.iter().any(|(source, _)| path.starts_with(source)))
-        })
-        .map(|entry| dependency_entry_reference_path(entry, names))
-        .map(|path| path.to_ascii_lowercase().into_bytes())
+        .filter(|entry| moving.hold(entry))
+        .map(|entry| dependency_entry_reference_path(entry, moving.names).to_ascii_lowercase())
         .filter(|needle| !needle.is_empty() && seen.insert(needle.clone()))
         .collect()
 }
@@ -1113,16 +1127,16 @@ fn rewrite_transactional(
     if needles.is_empty() {
         return Ok(result);
     }
-    let needles = ReferenceNeedles::new(&needles);
+    let needles: Vec<&str> = needles.iter().map(String::as_str).collect();
     for entry in entries {
         let TagEntryLocation::LooseFile(path) = &entry.location else {
             continue;
         };
-        let bytes =
-            fs::read(path).map_err(|e| format!("Could not read {}: {e}", entry.display_path))?;
-        if !needles.found_in(&bytes) {
+        let Some(mut tag) = read_entry_if_it_names(source, entry, &needles)
+            .map_err(|e| format!("Could not read {}: {e:#}", entry.display_path))?
+        else {
             continue;
-        }
+        };
         send_folder_refactor_progress(
             tx,
             kind,
@@ -1130,8 +1144,6 @@ fn rewrite_transactional(
             &format!("Rewriting {}", entry.display_path),
             None,
         );
-        let mut tag = read_entry(source, entry)
-            .map_err(|e| format!("Could not parse {}: {e}", entry.display_path))?;
         let (changed, rebuild_error) =
             refactor::rewrite_references_and_dependencies(&mut tag, rewrites, schema)
                 .map_err(|e| format!("Could not rewrite {}: {e}", entry.display_path))?;
@@ -1251,7 +1263,7 @@ mod tests {
             moving: true,
             error: None,
         });
-        app.model.kits[app.model.active].generation += 1;
+        app.model.kits[app.model.active].entries_changed();
         app.save_before_folder_operation();
         assert_ne!(app.model.status, "The workspace changed; start the folder operation again");
         assert!(app.dialogs.get::<review::SaveBeforeFolderOperation>().is_none());

@@ -6,6 +6,7 @@ use super::*;
 use crate::app::kits::safe_custom_icon_relative_path;
 use crate::app::editor::default_color_swatches;
 use crate::app::browser::{BrowserMode, BrowserSearchScope, BrowserSort};
+use crate::app::model_preview::prefs::ViewportPrefs;
 
 pub(super) fn prefs_path() -> PathBuf {
     crate::core::storage::data_path("prefs.json")
@@ -341,40 +342,10 @@ fn prefs_from_value(value: &Value) -> GuiPrefs {
             .map(|value| value as f32)
             .unwrap_or(DEFAULT_ZOOM_SPEED)
             .clamp(MIN_ZOOM_SPEED, MAX_ZOOM_SPEED),
-        // An older `model_preview_size` is ignored: the viewport now fills
-        // the space the sidebar leaves.
-        model_setup_width: value
-            .get("model_setup_width")
-            .and_then(Value::as_f64)
-            .map(|value| value as f32)
-            .filter(|width| width.is_finite())
-            .unwrap_or(DEFAULT_MODEL_SETUP_WIDTH)
-            .clamp(MIN_MODEL_SETUP_WIDTH, MAX_MODEL_SETUP_WIDTH),
-        model_preview_perspective: value
-            .get("model_preview_perspective")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        model_preview_unsaved_edits: value
-            .get("model_preview_unsaved_edits")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        // An older `model_preview_size` is ignored: the viewport fills the
+        // space the sidebar leaves.
+        viewport: ViewportPrefs::from_json(value),
         scene_sound: crate::app::audio::scene::SceneSoundPrefs::from_json(value.get("scene_sound")),
-        model_preview_background: value
-            .get("model_preview_background")
-            .and_then(Value::as_str)
-            .and_then(crate::app::model_preview::ModelPreviewBackground::from_str)
-            .unwrap_or(crate::app::model_preview::ModelPreviewBackground::Theme),
-        model_preview_shading: value
-            .get("model_preview_shading")
-            .and_then(Value::as_str)
-            .and_then(crate::app::model_preview::ModelShading::from_str)
-            .unwrap_or(crate::app::model_preview::ModelShading::Textured),
-        model_preview_snapshot_scale: value
-            .get("model_preview_snapshot_scale")
-            .and_then(Value::as_f64)
-            .map(|scale| scale as f32)
-            .filter(|scale| scale.is_finite() && *scale > 0.0)
-            .unwrap_or(1.0),
         bitmap_preview_view: BitmapPreviewViewSettings {
             bg: value
                 .get("bitmap_preview_background")
@@ -1030,8 +1001,6 @@ fn prefs_to_value(prefs: &GuiPrefs, first_run_complete: bool) -> Value {
         "ui_scale": prefs.ui_scale,
         "scroll_speed": prefs.scroll_speed,
         "zoom_speed": prefs.zoom_speed,
-        "model_setup_width": prefs.model_setup_width,
-        "model_preview_perspective": prefs.model_preview_perspective,
         "bitmap_preview_background": prefs.bitmap_preview_view.bg.as_str(),
         "bitmap_preview_checkerboard": prefs.bitmap_preview_view.show_checkerboard,
         "bitmap_preview_border": prefs.bitmap_preview_view.show_border,
@@ -1073,10 +1042,7 @@ fn prefs_to_value(prefs: &GuiPrefs, first_run_complete: bool) -> Value {
             .chain(prefs.unusable_kit_entries.terminal_games.iter().cloned())
             .collect::<Vec<_>>(),
     });
-    value["model_preview_background"] = json!(prefs.model_preview_background.as_str());
-    value["model_preview_snapshot_scale"] = json!(prefs.model_preview_snapshot_scale);
-    value["model_preview_shading"] = json!(prefs.model_preview_shading.as_str());
-    value["model_preview_unsaved_edits"] = json!(prefs.model_preview_unsaved_edits);
+    prefs.viewport.write_json(&mut value);
     value["scene_sound"] = prefs.scene_sound.to_json();
     let view = &prefs.bitmap_preview_view;
     value["bitmap_preview_sidebar_width"] = json!(view.sidebar_width);
@@ -1583,19 +1549,14 @@ mod tests {
         assert!(favorites[1].folders.is_empty());
     }
 
-    /// The model preview sidebar's width loads as saved, clamped; a file
-    /// from before it, holding the old viewport size, loads the default.
+    /// The previews' settings are keys of the preferences file itself, and
+    /// the viewport size of an older file is dropped: it is neither read nor
+    /// written back.
     #[test]
-    fn model_setup_width_loads_clamped_and_ignores_the_old_size() {
-        let old = prefs_from_value(&json!({ "model_preview_size": 2.0 }));
-        assert_eq!(old.model_setup_width, DEFAULT_MODEL_SETUP_WIDTH);
-        let saved = prefs_from_value(&json!({ "model_setup_width": 500.0 }));
-        assert_eq!(saved.model_setup_width, 500.0);
-        let narrow = prefs_from_value(&json!({ "model_setup_width": 10.0 }));
-        assert_eq!(narrow.model_setup_width, MIN_MODEL_SETUP_WIDTH);
-        let wide = prefs_from_value(&json!({ "model_setup_width": 1.0e9 }));
-        assert_eq!(wide.model_setup_width, MAX_MODEL_SETUP_WIDTH);
-        let written = prefs_to_value(&saved, true);
+    fn the_previews_settings_are_keys_of_the_file_and_the_old_size_is_dropped() {
+        let read = prefs_from_value(&json!({ "model_preview_size": 2.0, "model_setup_width": 500.0 }));
+        assert_eq!(read.viewport, ViewportPrefs { setup_width: 500.0, ..ViewportPrefs::default() });
+        let written = prefs_to_value(&read, true);
         assert_eq!(written["model_setup_width"], json!(500.0));
         assert!(written.get("model_preview_size").is_none());
     }
@@ -2030,7 +1991,8 @@ mod tests {
     /// field from compiling until it is added here too.
     #[test]
     fn every_preference_set_away_from_its_default_round_trips() {
-        use crate::app::model_preview::{ModelPreviewBackground, ModelShading};
+        use crate::app::model_preview::next::host::input::{RightClick, ScrollMeaning};
+        use crate::app::model_preview::state::{ModelPreviewBackground, ModelShading};
         let mut prefs = GuiPrefs::default();
         prefs.browser_mode = BrowserMode::Groups;
         prefs.browser_sort = BrowserSort::Type;
@@ -2062,12 +2024,20 @@ mod tests {
         prefs.ui_scale = 1.25;
         prefs.scroll_speed = 2.5;
         prefs.zoom_speed = 0.5;
-        prefs.model_setup_width = 480.0;
-        prefs.model_preview_perspective = !prefs.model_preview_perspective;
-        prefs.model_preview_background = ModelPreviewBackground::GreenScreen;
-        prefs.model_preview_snapshot_scale = 2.5;
-        prefs.model_preview_shading = ModelShading::Wireframe;
-        prefs.model_preview_unsaved_edits = !prefs.model_preview_unsaved_edits;
+        prefs.viewport = ViewportPrefs {
+            setup_width: 480.0,
+            perspective: !prefs.viewport.perspective,
+            background: ModelPreviewBackground::GreenScreen,
+            snapshot_scale: 2.5,
+            shading: ModelShading::Wireframe,
+            unsaved_edits: !prefs.viewport.unsaved_edits,
+            scroll: ScrollMeaning::Dolly,
+            right_click: RightClick::Create,
+            invert_look: !prefs.viewport.invert_look,
+            lock_aspect: !prefs.viewport.lock_aspect,
+            hide_readouts: !prefs.viewport.hide_readouts,
+            speed: 20.0,
+        };
         prefs.scene_sound = crate::app::audio::scene::SceneSoundPrefs {
             enabled: false,
             h2_remastered: true,
@@ -2151,12 +2121,7 @@ mod tests {
             ui_scale: _,
             scroll_speed: _,
             zoom_speed: _,
-            model_setup_width: _,
-            model_preview_perspective: _,
-            model_preview_background: _,
-            model_preview_snapshot_scale: _,
-            model_preview_shading: _,
-            model_preview_unsaved_edits: _,
+            viewport: _,
             scene_sound: _,
             bitmap_preview_view: _,
             blender_path: _,
@@ -2676,10 +2641,13 @@ mod tests {
             ui_scale: 1.25,
             scroll_speed: 2.5,
             zoom_speed: 0.75,
-            model_setup_width: 333.0,
-            model_preview_perspective: false,
-            model_preview_unsaved_edits: true,
-            model_preview_background: crate::app::model_preview::ModelPreviewBackground::GreenScreen,
+            viewport: ViewportPrefs {
+                setup_width: 333.0,
+                perspective: false,
+                background: crate::app::model_preview::state::ModelPreviewBackground::GreenScreen,
+                unsaved_edits: true,
+                ..ViewportPrefs::default()
+            },
             blender_path: Some(PathBuf::from("/blender")),
             tool_commands_window_pos: Some(egui::pos2(10.0, 20.0)),
             tool_commands_window_size: Some(egui::vec2(700.0, 500.0)),

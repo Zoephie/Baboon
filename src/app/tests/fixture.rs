@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::editor::shader::grid_forms::{GridForms, GridInputs};
 use crate::core::source::{LoadedSourceData, TagEntry, TagEntryLocation, TagSource};
 use blam_tags::render_method::{
     BitmapAddressMode, BitmapComparisonFunction, BitmapFilterMode, RenderMethod,
@@ -6,7 +7,7 @@ use blam_tags::render_method::{
     RenderMethodDefinitionCategoryOption, RenderMethodOption, RenderMethodOptionParameter,
     RenderMethodParameterType,
 };
-use blam_tags::{Enum, TagFieldData, TagReferenceData, TagStructMut};
+use blam_tags::{Enum, TagFieldData, TagName, TagReadList, TagReferenceData, TagStructMut};
 
 pub(in crate::app) const GAME: &str = "halo3_mcc";
 
@@ -245,12 +246,9 @@ pub(in crate::app) fn large_scenario(counts: &[usize]) -> (TagFile, usize) {
     (tag, added)
 }
 
-/// A shader naming a render method definition of `categories`
-/// categories, each option declaring `parameters` parameters. The
-/// definition and options are put straight into the kit's caches — where
-/// the editor finds them once loaded — so nothing is read off disk.
-/// Returns the shader; [`install_render_method`] must run after the kit
-/// is installed.
+/// A shader naming a render method definition of `categories` categories.
+/// The definition and its options are given to the shader's page by
+/// [`install_render_method`], once the kit is installed.
 pub(in crate::app) fn synthetic_shader(categories: usize) -> TagFile {
     let mut tag = new_tag("shader");
     {
@@ -275,16 +273,20 @@ pub(in crate::app) fn synthetic_shader(categories: usize) -> TagFile {
     tag
 }
 
+/// What the page of the shader at `path` needs of other tags, as its
+/// worker would have loaded it: a definition of `categories` categories, each
+/// with `options_per_category` options of `parameters` parameters. Nothing is
+/// read off disk.
 pub(in crate::app) fn install_render_method(
     app: &mut Baboon,
+    path: &str,
     shader: &TagFile,
     categories: usize,
     options_per_category: usize,
     parameters: usize,
 ) {
     let render_method = RenderMethod::from_tag(shader).expect("synthetic shader parses");
-    let kit = &mut app.model.kits[app.model.active];
-    let view = &mut app.views[kit.id];
+    let mut forms = GridForms::default();
     let mut definition_categories = Vec::new();
     for category in 0..categories {
         let mut options = Vec::new();
@@ -326,9 +328,9 @@ pub(in crate::app) fn install_render_method(
                     help_text: String::new(),
                 })
                 .collect();
-            view.caches.render_methods.rmop.insert(
-                format!("rmop:{option_path}"),
-                Some(Arc::new(RenderMethodOption {
+            forms.options.insert(
+                TagName::new(&option_path),
+                Ok(Arc::new(RenderMethodOption {
                     parameters: option_parameters,
                     filter_mode_names: Vec::new(),
                     address_mode_names: Vec::new(),
@@ -342,9 +344,9 @@ pub(in crate::app) fn install_render_method(
             options,
         });
     }
-    view.caches.render_methods.rmdf.insert(
-        format!("rmdf:{}", render_method.definition_path),
-        Some(Arc::new(RenderMethodDefinition {
+    forms.definitions.insert(
+        TagName::new(&render_method.definition_path),
+        Ok(Arc::new(RenderMethodDefinition {
             global_options_path: String::new(),
             categories: definition_categories,
             shared_pixel_shaders_path: String::new(),
@@ -354,4 +356,7 @@ pub(in crate::app) fn install_render_method(
             ..Default::default()
         })),
     );
+    let kit = app.model.kits[app.model.active].id;
+    let inputs = GridInputs { forms: Arc::new(forms), reads: TagReadList::default(), number: 1 };
+    app.views[kit].caches.grids.insert(entry_key(path), inputs);
 }

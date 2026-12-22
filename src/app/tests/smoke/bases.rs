@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::loose_fixture::LooseKit;
+use crate::app::model_preview::next::host::level_tab::LevelTab;
 
 // ---------------------------------------------------------------------------
 // Bases
@@ -15,6 +16,10 @@ thread_local! {
     /// frames are done; each removes its folder when dropped.
     static LOOSE_KITS: std::cell::RefCell<Vec<LooseKit>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The device the current case's previews draw on. The preview host
+    /// holds egui's renderer weakly, as the app's window owns it.
+    static RENDER_STATE: std::cell::RefCell<Option<eframe::egui_wgpu::RenderState>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Install `kit` as the active kit under `label`, and keep it (and so its
@@ -41,6 +46,7 @@ pub(in crate::app::tests) struct TempDirs;
 
 impl Drop for TempDirs {
     fn drop(&mut self) {
+        drop(RENDER_STATE.with(|state| state.borrow_mut().take()));
         drop(LOOSE_KITS.with(|kits| std::mem::take(&mut *kits.borrow_mut())));
         for dir in TEMP_DIRS.with(|dirs| std::mem::take(&mut *dirs.borrow_mut())) {
             let _ = std::fs::remove_dir_all(dir);
@@ -369,8 +375,9 @@ pub(in crate::app::tests) fn open_scenario(h: &mut Harness) -> String {
 
 pub(in crate::app::tests) fn shader_kit(h: &mut Harness) {
     let shader = fixture::synthetic_shader(3);
-    pane_kit(h, fixture::GAME, "shaders\\smoke.shader", &shader);
-    fixture::install_render_method(&mut h.app, &shader, 3, 2, 4);
+    let path = "shaders\\smoke.shader";
+    pane_kit(h, fixture::GAME, path, &shader);
+    fixture::install_render_method(&mut h.app, path, &shader, 3, 2, 4);
 }
 
 pub(in crate::app::tests) fn material_tag() -> TagFile {
@@ -432,21 +439,25 @@ pub(in crate::app::tests) fn smoke_scenario_key(h: &Harness) -> String {
     file_entry_key(&loose_path(h, "levels\\smoke\\smoke.scenario"))
 }
 
-/// The [`loose_kit`] (its empty `levels\smoke\smoke.scenario`) under the
-/// wgpu renderer, installed on the test device as the app installs it on
-/// egui's: a scenario's preview tab is then the level panel.
+/// The [`loose_kit`] (its empty `levels\smoke\smoke.scenario`) with the
+/// renderer installed on a test device as the app installs it on egui's: a
+/// scenario's preview tab is then the level panel.
 pub(in crate::app::tests) fn scenario_panel_kit(h: &mut Harness) {
+    use crate::app::model_preview::next::host::state;
     loose_kit(h);
-    let gpu = blam_render::harness::device::gpu().expect("a GPU case runs on an adapter");
-    let resources = crate::app::model_preview::next::host::state::install_on(&h.ctx, gpu.clone(), wgpu::TextureFormat::Rgba8Unorm);
-    assert!(resources.failure().is_none(), "the renderer's pipelines: {:?}", resources.failure());
+    let render_state = crate::app::tests::shots::wgpu_render_state().expect("a GPU case runs on an adapter");
+    state::install(&h.ctx, &render_state);
+    let failure = state::host(&h.ctx)
+        .expect("installed just now")
+        .with_viewport(|viewport| viewport.failure().map(str::to_owned));
+    assert_eq!(failure, Some(None), "the renderer's pipelines");
+    RENDER_STATE.with(|state| *state.borrow_mut() = Some(render_state));
 }
 
 /// The smoke scenario's preview tab open on the level panel, its level
 /// loaded and its view drawn once (the view's input has run). Returns the
 /// tab key.
 pub(in crate::app::tests) fn open_level_view(h: &mut Harness) -> String {
-    use crate::app::model_preview::next::host::input::with_viewport_state;
     let key = smoke_scenario_key(h);
     let active = h.app.model.active;
     h.app.kit_and_view(active).open_tag_pane(&key);
@@ -457,7 +468,7 @@ pub(in crate::app::tests) fn open_level_view(h: &mut Harness) -> String {
     // The level loads on a worker: the view draws (and its input runs) once
     // it has landed.
     let started = std::time::Instant::now();
-    while with_viewport_state(&h.ctx, &key, |state| state.last_frame.is_none()) {
+    while level_tab(h, &key).is_none_or(|level| level.input.last_frame.is_none()) {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(60),
             "the smoke level's view never drew; painted {:?}",
@@ -467,4 +478,10 @@ pub(in crate::app::tests) fn open_level_view(h: &mut Harness) -> String {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     key
+}
+
+/// The level part of `key`'s page in the active kit, once its page drew.
+pub(in crate::app::tests) fn level_tab<'a>(h: &'a mut Harness, key: &str) -> Option<&'a mut LevelTab> {
+    let id = active_id(h);
+    h.app.views[id].caches.model_previews.get_mut(key)?.level.as_deref_mut()
 }

@@ -1156,7 +1156,7 @@ impl Model {
     }
 
     /// Remove the favorites at `index` once they list no tags and no folders.
-    fn drop_empty_favorites(&mut self, index: usize) {
+    pub(in crate::app) fn drop_empty_favorites(&mut self, index: usize) {
         let favorites = &self.prefs.editing_kit_favorites[index];
         if favorites.tags.is_empty() && favorites.folders.is_empty() {
             self.prefs.editing_kit_favorites.remove(index);

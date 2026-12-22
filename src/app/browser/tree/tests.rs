@@ -1326,9 +1326,18 @@ fn only_a_hovered_bitmap_row_requests_its_thumbnail() {
         })
         .collect();
     let tree = crate::core::source::build_tree(&entries);
+    let definitions_root = locate_definitions_root();
+    let source = TagSource::LooseFolder {
+        root: PathBuf::new(),
+        game: Some(GameId::Halo3),
+        definitions_root: definitions_root.clone(),
+    };
+    let tags = crate::core::source::store::tag_kit(&source, &definitions_root);
     let ctx = egui::Context::default();
     let requests_with_pointer_at = |pointer: Option<egui::Pos2>| {
-        let mut requested = 0;
+        // It keeps count of what is asked for and decodes none of it.
+        let thumbnails = crate::app::browser::Thumbnails::new(&ctx);
+        thumbnails.hold();
         // Twice: hover is decided from the previous frame's layout.
         for _ in 0..2 {
             let input = egui::RawInput {
@@ -1341,16 +1350,12 @@ fn only_a_hovered_bitmap_row_requests_its_thumbnail() {
             };
             let _ = crate::app::run_ui_test(&ctx, input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    let requests = crate::app::browser::begin_bitmap_hovers(
-                        ui,
-                        std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
-                    );
+                    crate::app::browser::begin_bitmap_hovers(ui, &thumbnails, Some(&tags));
                     draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, FolderOpening::Remembered { collapse_all: false }, None);
-                    requested = requests.lock().unwrap().len();
                 });
             });
         }
-        requested
+        thumbnails.asked().len()
     };
 
     assert_eq!(requests_with_pointer_at(Some(egui::pos2(290.0, 890.0))), 0);

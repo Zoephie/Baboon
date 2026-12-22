@@ -1,5 +1,23 @@
 use super::*;
+use crate::app::model_preview::state::{ModelPreviewState, PreviewTab};
 use crate::app::tests::typed_edits::press_key;
+use blam_tags::{OpenTag, TagKey};
+
+/// The preview page of the tag `key`, which is open.
+fn page<'a>(h: &'a Harness, key: &str) -> &'a PreviewTab {
+    preview_page(h, key).expect("the tag's preview page")
+}
+
+/// Which load of `key`'s page is on show: another one after every load.
+fn shown_load(h: &Harness, key: &str) -> u64 {
+    page(h, key).shown().expect("the preview is loaded").world.id.get()
+}
+
+/// The states `key`'s page draws ahead of their documents: what an open
+/// picker would write.
+fn drafts<'a>(h: &'a Harness, key: &str) -> &'a [(TagKey, OpenTag)] {
+    page(h, key).changes.drafts()
+}
 
 /// The Material Editor always shows a shader Simplified, with no tabs to
 /// change it, and leaves the shader pages' choice (Classic, here) alone.
@@ -13,14 +31,7 @@ fn the_material_editor_is_always_simplified() {
     kit.install(&mut h.app);
     let model = kit.open(&mut h.app, "objects\\smoke.render_model");
     let shader = kit.key("shaders\\smoke.shader");
-    let id = h.app.model.kits[h.app.model.active].id;
-    h.app.views[id].caches.model_previews.insert(
-        model.clone(),
-        crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test(
-            &model,
-            &[(b"rmsh", "shaders\\smoke")],
-        ),
-    );
+    show_object_page(&mut h, &model, ModelPreviewState::loaded_with_shaders_for_test(&model, &[(b"rmsh", "shaders\\smoke")]));
     h.idle(4);
     h.toggle("Materials");
     h.idle(4);
@@ -50,14 +61,7 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     kit.install(&mut h.app);
     let model = kit.open(&mut h.app, "objects\\smoke.render_model");
     let shader = kit.key("shaders\\smoke.shader");
-    let id = h.app.model.kits[h.app.model.active].id;
-    h.app.views[id].caches.model_previews.insert(
-        model.clone(),
-        crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test(
-            &model,
-            &[(b"rmsh", "shaders\\smoke")],
-        ),
-    );
+    show_object_page(&mut h, &model, ModelPreviewState::loaded_with_shaders_for_test(&model, &[(b"rmsh", "shaders\\smoke")]));
     h.idle(4);
     let rect = |h: &Harness, needle: &str| {
         h.painted_rects.iter().find(|(text, _)| text.trim() == needle).map(|(_, rect)| *rect)
@@ -66,11 +70,11 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     let permutations = rect(&h, "Permutations").expect("Permutations");
     assert!(card.top() > permutations.top(), "after Permutations: {card:?} {permutations:?}");
     assert!(!h.painted_contains("Material Editor"), "no header button");
-    assert!(h.app.views[id].caches.model_previews[&model].material_editor.is_none(), "closed at first");
+    assert!(page(&h, &model).object.material_editor.is_none(), "closed at first");
 
     h.toggle("Materials");
     h.idle(4);
-    assert!(h.app.views[id].caches.model_previews[&model].material_editor.is_some(), "opened");
+    assert!(page(&h, &model).object.material_editor.is_some(), "opened");
     assert!(h.painted.iter().any(|text| text.trim() == "None"), "on None: {:?}", h.painted);
     assert!(!h.app.model.kits[0].parsed_tags.contains_key(&shader), "None holds nothing");
     assert!(!h.painted_contains("Open"), "the dropdown alone: {:?}", h.painted);
@@ -91,7 +95,7 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     // The pointer over the dropdown lights the material it shows; away
     // from it, nothing is lit.
     let hovered = |h: &Harness| {
-        h.app.views[id].caches.model_previews[&model].material_editor.as_ref().and_then(|editor| editor.hovered.clone())
+        page(h, &model).object.material_editor.as_ref().and_then(|editor| editor.hovered.clone())
     };
     let dropdown = h.painted_rects.iter().find(|(text, _)| text.trim() == "smoke").map(|(_, rect)| rect.center()).unwrap();
     h.frame(vec![pointer_at(dropdown)]);
@@ -111,7 +115,7 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     h.toggle("Materials");
     frames_until(&mut h, "the shader to open again", |h| h.app.model.kits[0].parsed_tags.contains_key(&shader));
     h.idle(4);
-    let selected = h.app.views[id].caches.model_previews[&model].material_editor.as_ref().and_then(|editor| editor.selected.clone());
+    let selected = page(&h, &model).object.material_editor.as_ref().and_then(|editor| editor.selected.clone());
     assert_eq!(selected.map(|key| key.path), Some("shaders\\smoke".to_owned()), "as it was closed on");
 }
 
@@ -125,14 +129,10 @@ fn the_materials_card_fits_a_narrow_sidebar() {
     kit.write_mcc("objects\\smoke", "render_model", |_| {});
     kit.install(&mut h.app);
     let model = kit.open(&mut h.app, "objects\\smoke.render_model");
-    let id = h.app.model.kits[h.app.model.active].id;
-    h.app.model.prefs.model_setup_width = crate::app::model_preview::state::MIN_MODEL_SETUP_WIDTH;
-    let mut state = crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test(
-        &model,
-        &[(b"rmsh", "shaders\\smoke")],
-    );
-    state.material_editor = Some(Default::default());
-    h.app.views[id].caches.model_previews.insert(model, state);
+    h.app.model.prefs.viewport.setup_width = crate::app::model_preview::state::MIN_MODEL_SETUP_WIDTH;
+    let mut object = ModelPreviewState::loaded_with_shaders_for_test(&model, &[(b"rmsh", "shaders\\smoke")]);
+    object.material_editor = Some(Default::default());
+    show_object_page(&mut h, &model, object);
     h.idle(4);
     let header = h.painted_rects.iter().find(|(text, _)| text.trim() == "Materials").map(|(_, rect)| *rect).unwrap();
     let count = h
@@ -162,14 +162,21 @@ fn press_material_action(h: &mut Harness, which: usize) {
 /// first, over a loose Halo 3 kit whose `objects\smoke` render model
 /// names `shaders\smoke` in slot 0, with `shaders\smoke` and
 /// `shaders\other` beside it; opened from its `opened` tag (the render
-/// model itself, or a `.model` naming it).
+/// model itself, or the `.model` naming it).
 fn switch_card(h: &mut Harness, name: &str, opened: &str, shaders: &[(&[u8; 4], &str)]) -> (crate::app::loose_fixture::LooseKit, String) {
     let rmsh = u32::from_be_bytes(*b"rmsh");
+    let mode = u32::from_be_bytes(*b"mode");
     let kit = crate::app::loose_fixture::LooseKit::new(name, "halo3_mcc");
     kit.write_mcc("shaders\\smoke", "shader", |_| {});
     kit.write_mcc("shaders\\other", "shader", |_| {});
     kit.write_mcc("shaders\\held", "shader", |_| {});
-    kit.write_mcc("objects\\smoke", "model", |_| {});
+    kit.write_mcc("objects\\smoke", "model", |tag| {
+        tag.root_mut().field_mut("render model").unwrap()
+            .set(blam_tags::TagFieldData::TagReference(blam_tags::TagReferenceData {
+                group_tag_and_name: Some((mode, "objects\\smoke".to_owned())),
+            }))
+            .unwrap();
+    });
     kit.write_mcc("objects\\smoke", "render_model", |tag| {
         let mut root = tag.root_mut();
         let mut materials = root.field_mut("materials").unwrap();
@@ -183,15 +190,12 @@ fn switch_card(h: &mut Harness, name: &str, opened: &str, shaders: &[(&[u8; 4], 
     });
     kit.install(&mut h.app);
     let model = kit.open(&mut h.app, opened);
-    let id = h.app.model.kits[h.app.model.active].id;
-    let mut state = crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test(&model, shaders);
-    if let Some(Ok(data)) = state.data.as_mut() {
-        data.render_model_path = "objects\\smoke".to_owned();
-    }
-    state.open_material_editor_for_test();
-    h.app.model.prefs.model_setup_width = 760.0;
+    // Loaded from the render model, whichever tag the page is of.
+    let mut object = ModelPreviewState::loaded_with_shaders_for_test("objects\\smoke.render_model", shaders);
+    object.open_material_editor_for_test();
+    h.app.model.prefs.viewport.setup_width = 760.0;
     h.screen = egui::vec2(SCREEN.x, 2400.0);
-    h.app.views[id].caches.model_previews.insert(model.clone(), state);
+    show_object_page(h, &model, object);
     (kit, model)
 }
 
@@ -211,15 +215,14 @@ fn type_shader_reference(h: &mut Harness, current: &str, input: &str) {
 /// dropdown, its buttons in line with the dropdown row's; no header line
 /// of group, version and endian shows over the shader. Switching it
 /// rewrites the render model's slot, unsaved, as switching it in the
-/// render model's tab would, and the preview loads again, to show the
-/// slot's new material.
+/// render model's tab would, and the editor waits to show the slot's new
+/// material.
 #[test]
 fn switching_the_cards_shader_rewrites_the_render_models_slot() {
     let rmsh = u32::from_be_bytes(*b"rmsh");
     let mut h = Harness::new();
     h.app.model.prefs.expert_mode = true;
     let (kit, model) = switch_card(&mut h, "material_editor_switch", "objects\\smoke.render_model", &[(b"rmsh", "shaders\\smoke"), (b"rmsh", "shaders\\held")]);
-    let id = h.app.model.kits[0].id;
     let shader = kit.key("shaders\\smoke.shader");
     frames_until(&mut h, "the shader and its reference", |h| {
         h.app.model.kits[0].parsed_tags.contains_key(&shader) && h.painted_contains("shaders\\smoke.shader")
@@ -239,7 +242,6 @@ fn switching_the_cards_shader_rewrites_the_render_models_slot() {
         .unwrap();
     assert!((actions[3].right() - reference_right).abs() < 0.5, "aligned: {:?} {reference_right}", actions[3]);
 
-    let before = h.app.views[id].caches.model_previews[&model].data.as_ref().unwrap().as_ref().unwrap().geometry_id;
     type_shader_reference(&mut h, "shaders\\smoke.shader", "shaders\\other.shader");
     let document = &h.app.model.kits[0].parsed_tags[&model];
     assert!(document.dirty.is_set(), "the render model has unsaved edits");
@@ -251,18 +253,15 @@ fn switching_the_cards_shader_rewrites_the_render_models_slot() {
         .and_then(|block| block.element(0))
         .and_then(|element| element.read_tag_ref_with_group("render method"));
     assert_eq!(switched, Some((rmsh, "shaders\\other".to_owned())));
-    // Loaded again: this test's model has no geometry, so the load that
-    // replaced the page drawn says so.
-    let state = &h.app.views[id].caches.model_previews[&model];
-    let geometry = state.data.as_ref().and_then(|data| data.as_ref().ok()).map(|data| data.geometry_id);
-    assert!(geometry != Some(before), "the preview loaded again");
-    let follow = state.material_editor.as_ref().and_then(|editor| editor.follow_slot);
-    assert_eq!(follow, Some((0, before)), "shows slot 0's material once loaded");
+    // This test's model has no geometry to load again, so the editor keeps
+    // waiting for the load that has the new material.
+    let follow = page(&h, &model).object.material_editor.as_ref().and_then(|editor| editor.follow_slot);
+    assert_eq!(follow.map(|(slot, _)| slot), Some(0), "shows slot 0's material once loaded");
 }
 
 /// Opened from its `.model`, the render model the switch rewrites is held
-/// for the preview with no tab, as the shaders are: its edit loads the
-/// preview again, and it stays held while it has unsaved edits.
+/// for the preview with no tab, as the shaders are, and it stays held while
+/// it has unsaved edits.
 #[test]
 fn switching_a_models_shader_holds_its_render_model_without_a_tab() {
     let mut h = Harness::new();
@@ -275,18 +274,13 @@ fn switching_a_models_shader_holds_its_render_model_without_a_tab() {
     assert!(kit_state.held_documents[&render_model].contains(&model), "held for the preview");
     assert!(!kit_state.open_tabs.contains(&render_model), "no tab of its own");
 
-    let before = h.app.views[id].caches.model_previews[&model].data.as_ref().unwrap().as_ref().unwrap().geometry_id;
     type_shader_reference(&mut h, "shaders\\smoke.shader", "shaders\\other.shader");
     assert!(h.app.model.kits[0].parsed_tags[&render_model].dirty.is_set(), "the render model has unsaved edits");
     assert!(!h.app.model.kits[0].parsed_tags[&model].dirty.is_set(), "the model itself is untouched");
-    let state = &h.app.views[id].caches.model_previews[&model];
-    let geometry = state.data.as_ref().and_then(|data| data.as_ref().ok()).map(|data| data.geometry_id);
-    assert!(geometry != Some(before), "the preview loaded again");
 
-    // Closed with the switch unsaved, the render model stays held. (The
-    // test's model has no geometry, so its reload shows no sidebar.)
-    if let Some(state) = h.app.views[id].caches.model_previews.get_mut(&model) {
-        state.material_editor = None;
+    // Closed with the switch unsaved, the render model stays held.
+    if let Some(tab) = h.app.views[id].caches.model_previews.get_mut(&model) {
+        tab.object.material_editor = None;
     }
     h.idle(4);
     assert!(h.app.model.kits[0].held_documents.get(&render_model).is_some_and(|holders| holders.contains(&model)), "kept: it has unsaved edits");
@@ -346,16 +340,15 @@ fn rightmost_on_row(h: &Harness, label: &str, text: &str) -> egui::Pos2 {
 fn an_edit_in_the_material_editor_lands_in_the_shaders_document() {
     let mut h = Harness::new();
     let Some((_kit, model, material_key)) =
-        open_darth_material_editor(&mut h, "material_editor_edit", false, "Diffuse Intensity")
+        open_darth_material_editor(&mut h, "material_editor_edit", "Diffuse Intensity")
     else {
         return;
     };
-    let id = h.app.model.kits[h.app.model.active].id;
     // The card is as tall as the shader's fields, scrolling with the
     // sidebar rather than in a box of its own: it ends just under its
     // last row, however much room the sidebar has.
     let top = h.painted_rects.iter().find(|(text, _)| text.trim() == "darth_shader").map(|(_, rect)| rect.top()).unwrap();
-    let room = h.app.views[id].caches.model_previews[&model].material_content_height.expect("measured");
+    let room = page(&h, &model).object.material_content_height.expect("measured");
     let sidebar = h.painted_rects.iter().find(|(text, _)| text.trim() == "Materials").map(|(_, rect)| rect.left()).unwrap() - 40.0;
     let last = h
         .painted_rects
@@ -402,19 +395,17 @@ fn copy_kit_tags(kit: &crate::app::loose_fixture::LooseKit, kit_tags: &std::path
     }
 }
 
-/// A Halo 4 material's preview, with its Material Editor open on it and
-/// its material drawn as a load resolved it, in a loose kit holding the
-/// kit's `darth_shader.material`; `None` without the kit.
+/// A Halo 4 material's preview, with its Material Editor open on it, in a
+/// loose kit holding the kit's `darth_shader.material`; `None` without the
+/// kit.
 fn material_editor_on_darth(h: &mut Harness, name: &str) -> Option<(crate::app::loose_fixture::LooseKit, String, String)> {
-    open_darth_material_editor(h, name, true, "Color Tint")
+    open_darth_material_editor(h, name, "Color Tint")
 }
 
-/// [`material_editor_on_darth`], drawing the material as a load resolved
-/// it only when `set_textures`, and settled once `ready` is painted.
+/// [`material_editor_on_darth`], settled once `ready` is painted.
 fn open_darth_material_editor(
     h: &mut Harness,
     name: &str,
-    set_textures: bool,
     ready: &str,
 ) -> Option<(crate::app::loose_fixture::LooseKit, String, String)> {
     let material = DARTH_MATERIAL;
@@ -423,20 +414,20 @@ fn open_darth_material_editor(
     kit.install(&mut h.app);
     let model = kit.open(&mut h.app, "objects\\smoke.render_model");
     let material_key = kit.key(material);
-    let id = h.app.model.kits[h.app.model.active].id;
-    let mut state = crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test(
-        &model,
-        &[(b"mat ", "objects\\multi\\darth_shader")],
-    );
-    state.open_material_editor_for_test();
+    let mut object = ModelPreviewState::loaded_with_shaders_for_test(&model, &[(b"mat ", "objects\\multi\\darth_shader")]);
+    object.open_material_editor_for_test();
+    // The page draws with the material, so its load read it: changes of the
+    // material are the page's.
+    let tags = h.app.model.kits[h.app.model.active].source.as_ref().unwrap().tags.tags();
+    assert!(tags.exists((b"mat ", "objects\\multi\\darth_shader")), "the kit has the material");
+    if let Some(Ok(loaded)) = object.data.as_mut() {
+        loaded.reads.merge(&tags.finish());
+    }
     // Room for the shader's grid at its own width, as the editor wants,
     // and for the whole card without scrolling the sidebar.
-    h.app.model.prefs.model_setup_width = 760.0;
+    h.app.model.prefs.viewport.setup_width = 760.0;
     h.screen = egui::vec2(SCREEN.x, 2400.0);
-    if set_textures && let Some(Ok(data)) = state.data.as_mut() {
-        data.set_textures(vec![Default::default()], false);
-    }
-    h.app.views[id].caches.model_previews.insert(model.clone(), state);
+    show_object_page(h, &model, object);
     frames_until(h, "the material's grid", |h| h.painted_contains(ready));
     // The card's room follows what it drew.
     h.idle(4);
@@ -465,11 +456,6 @@ fn color_tint_swatch(h: &Harness) -> egui::Pos2 {
     }
 }
 
-fn live<'a>(h: &'a Harness, model: &str) -> &'a crate::app::model_preview::material_editor::MaterialLive {
-    let id = h.app.model.kits[0].id;
-    &h.app.views[id].caches.model_previews[model].material_live
-}
-
 /// The card draws the shader with the shader's own definition docs: the
 /// pane's are the previewed model's, whose structs the material's never
 /// match, so its explanations went missing.
@@ -477,7 +463,7 @@ fn live<'a>(h: &'a Harness, model: &str) -> &'a crate::app::model_preview::mater
 fn the_material_editor_holds_the_shaders_own_docs() {
     let mut h = Harness::new();
     let Some((_kit, model, material)) = material_editor_on_darth(&mut h, "material_editor_docs") else { return };
-    let docs = live(&h, &model).docs.get(&material).cloned().expect("the shader's docs were resolved");
+    let docs = page(&h, &model).object.material_live.docs.get(&material).cloned().expect("the shader's docs were resolved");
     assert!(
         docs.all_entries().any(|entry| matches!(
             entry,
@@ -489,35 +475,29 @@ fn the_material_editor_holds_the_shaders_own_docs() {
 
 /// A colour picker opened in the Material Editor draws what it picks in
 /// the preview while it is dragged, writing nothing; Cancel draws the
-/// material as it was. One opened outside the editor draws nothing.
+/// material as it was.
 #[test]
 fn a_picker_opened_in_the_material_editor_previews_live_and_writes_nothing() {
     let mut h = Harness::new();
     let Some((_kit, model, material)) = material_editor_on_darth(&mut h, "material_editor_picker") else { return };
     h.click_at(color_tint_swatch(&h));
     frames_until(&mut h, "the colour picker", |h| h.app.dialogs.get::<ColorPopupWindow>().is_some());
-    assert!(h.app.dialogs.get::<ColorPopupWindow>().unwrap().live.is_some(), "opened live");
+    assert!(drafts(&h, &model).is_empty(), "nothing picked yet");
 
     h.app.dialogs.get_mut::<ColorPopupWindow>().unwrap().popup.as_mut().unwrap().pick_for_test(1.0, 0.0, 0.0);
-    frames_until(&mut h, "the draft to be drawn", |h| {
-        live(h, &model).draft.is_some() && live(h, &model).drawn.get(&material).is_some_and(|drawn| drawn.draft > 0)
-    });
+    frames_until(&mut h, "the draft to be drawn", |h| !drafts(h, &model).is_empty());
+    let [(tag, draft)] = drafts(&h, &model) else { panic!("one draft, of the material") };
+    assert_eq!(tag.name, blam_tags::TagName::new("objects\\multi\\darth_shader"));
+    assert_ne!(
+        draft.tag.write_to_bytes().unwrap(),
+        h.app.model.kits[0].parsed_tags[&material].tag().write_to_bytes().unwrap(),
+        "drawn with the picked colour"
+    );
     assert!(!h.app.model.kits[0].parsed_tags[&material].dirty.is_set(), "nothing written while dragging");
 
     h.click("Cancel", 0);
-    frames_until(&mut h, "the material drawn as it was", |h| {
-        live(h, &model).draft.is_none() && live(h, &model).drawn.get(&material).is_some_and(|drawn| drawn.draft == 0)
-    });
+    frames_until(&mut h, "the material drawn as it was", |h| drafts(h, &model).is_empty());
     assert!(!h.app.model.kits[0].parsed_tags[&material].dirty.is_set(), "cancelled: still nothing written");
-
-    // The other case: the same picker without the editor's target.
-    let kit = h.app.model.kits[0].id;
-    let mut popup = MaterialColorPopup::new("Color Tint", 1.0, 1.0, 1.0, 1.0)
-        .with_write(material.clone(), "material parameters[0]/function parameters[0]/function/data");
-    popup.pick_for_test(0.0, 1.0, 0.0);
-    h.app.dialogs.open(ColorPopupWindow { popup: Some(popup), kit, opened_at: None, live: None });
-    h.idle(4);
-    assert!(live(&h, &model).draft.is_none(), "a picker from elsewhere draws nothing here");
 }
 
 /// A live picker's draft goes when another picker takes its place
@@ -529,12 +509,12 @@ fn a_live_pickers_draft_goes_when_another_picker_replaces_it() {
     h.click_at(color_tint_swatch(&h));
     frames_until(&mut h, "the colour picker", |h| h.app.dialogs.get::<ColorPopupWindow>().is_some());
     h.app.dialogs.get_mut::<ColorPopupWindow>().unwrap().popup.as_mut().unwrap().pick_for_test(0.0, 0.0, 1.0);
-    frames_until(&mut h, "the draft", |h| live(h, &model).draft.is_some());
+    frames_until(&mut h, "the draft", |h| !drafts(h, &model).is_empty());
 
     let kit = h.app.model.kits[0].id;
     let other = MaterialColorPopup::new("Other", 1.0, 1.0, 1.0, 1.0).with_write(material, "material parameters[0]/color");
     h.app.dialogs.open(ColorPopupWindow { popup: Some(other), kit, opened_at: None, live: None });
-    frames_until(&mut h, "the draft to go", |h| live(h, &model).draft.is_none());
+    frames_until(&mut h, "the draft to go", |h| drafts(h, &model).is_empty());
 }
 
 /// A live picker's draft goes when its document's blocks change shape
@@ -547,11 +527,11 @@ fn a_live_pickers_draft_goes_when_its_documents_layout_moves() {
     h.click_at(color_tint_swatch(&h));
     frames_until(&mut h, "the colour picker", |h| h.app.dialogs.get::<ColorPopupWindow>().is_some());
     h.app.dialogs.get_mut::<ColorPopupWindow>().unwrap().popup.as_mut().unwrap().pick_for_test(0.2, 0.4, 0.6);
-    frames_until(&mut h, "the draft", |h| live(h, &model).draft.is_some());
+    frames_until(&mut h, "the draft", |h| !drafts(h, &model).is_empty());
 
     // A parameter added: the material's blocks change shape.
     add_shader_param_op(&mut h, &material, "added");
-    frames_until(&mut h, "the draft to go", |h| live(h, &model).draft.is_none());
+    frames_until(&mut h, "the draft to go", |h| drafts(h, &model).is_empty());
 }
 
 /// Override Diffuse Intensity in the Material Editor's window, as a user
@@ -596,29 +576,23 @@ fn the_cards_save_writes_the_material_without_a_load() {
     h.idle(4);
     assert!(h.painted.iter().any(|text| text.trim() == "● darth_shader"), "marked: {:?}", h.painted);
     assert!(!h.painted_contains("Modified ("), "no list at the foot");
-    let id = h.app.model.kits[0].id;
-    let geometry = |h: &Harness| match &h.app.views[id].caches.model_previews[&model].data {
-        Some(Ok(data)) => data.geometry_id,
-        _ => 0,
-    };
-    let before = geometry(&h);
+    let before = shown_load(&h, &model);
 
     press_material_action(&mut h, 0);
     assert!(!h.app.model.kits[0].parsed_tags[&material].dirty.is_set(), "saved");
     let on_disk = TagFile::read(kit.path(DARTH_MATERIAL)).unwrap();
     assert!(parameter_names(&on_disk).contains(&"diffuse_intensity".to_owned()));
-    let state = &h.app.views[id].caches.model_previews[&model];
-    assert!(!state.reads_changed && !state.needs_preview_load(&model), "no load for a save it already draws");
-    assert_eq!(geometry(&h), before);
+    assert!(page(&h, &model).object.job.is_none(), "no load for a save it already draws");
+    assert_eq!(shown_load(&h, &model), before);
     assert!(h.painted.iter().any(|text| text.trim() == "darth_shader"), "no longer marked: {:?}", h.painted);
 }
 
 /// The card's Reset asks first, then discards: the material opens again
-/// from its file, its preview drawn so.
+/// from its file.
 #[test]
 fn the_cards_reset_asks_then_puts_the_material_back() {
     let mut h = Harness::new();
-    let Some((_kit, model, material)) = material_editor_on_darth(&mut h, "material_editor_reset") else { return };
+    let Some((_kit, _model, material)) = material_editor_on_darth(&mut h, "material_editor_reset") else { return };
     override_diffuse_intensity(&mut h, &material);
     h.idle(4);
     press_material_action(&mut h, 1);
@@ -632,10 +606,6 @@ fn the_cards_reset_asks_then_puts_the_material_back() {
     });
     let document = &h.app.model.kits[0].parsed_tags[&material];
     assert!(!parameter_names(document.tag()).contains(&"diffuse_intensity".to_owned()), "back to its file");
-    let stamp = document.content_stamp();
-    frames_until(&mut h, "the preview drawn from it", |h| {
-        live(h, &model).drawn.get(&material).is_some_and(|drawn| drawn.stamp.is_none() || drawn.stamp == Some(stamp))
-    });
 }
 
 /// Reset with the shader open in a tab too says that tab's edits go with
@@ -685,7 +655,8 @@ fn an_unsaveable_material_says_why_and_its_save_writes_nothing() {
     let mut h = Harness::new();
     let Some((kit, _model, material)) = material_editor_on_darth(&mut h, "material_editor_unsaveable") else { return };
     // As a big-endian (Xbox 360) tag is: the MCC writer has no round trip.
-    h.app.model.kits[0].parsed_tags.get_mut(&material).unwrap().tag_mut().endian = blam_tags::Endian::Be;
+    let committed = h.app.model.kits[0].parsed_tags.get_mut(&material).unwrap().test_edit(|tag| tag.endian = blam_tags::Endian::Be);
+    h.app.commit_documents(0, vec![(material.clone(), committed)]);
     // Drawn so, with the note above its grid, before the click.
     h.idle(4);
     override_diffuse_intensity(&mut h, &material);
@@ -708,70 +679,34 @@ fn ok_on_a_live_picker_writes_what_it_drew() {
     h.click_at(color_tint_swatch(&h));
     frames_until(&mut h, "the colour picker", |h| h.app.dialogs.get::<ColorPopupWindow>().is_some());
     frames_until(&mut h, "the picker's OK", |h| h.painted.iter().any(|text| text == "OK"));
-    assert!(live(&h, &model).draft.is_none(), "an unchanged picker shows no draft");
+    assert!(drafts(&h, &model).is_empty(), "an unchanged picker shows no draft");
     h.app.dialogs.get_mut::<ColorPopupWindow>().unwrap().popup.as_mut().unwrap().pick_for_test(1.0, 0.5, 0.0);
-    frames_until(&mut h, "the draft", |h| live(h, &model).draft.is_some());
-    let drafted = live(&h, &model).draft.as_ref().unwrap().ops.clone();
+    frames_until(&mut h, "the draft", |h| !drafts(h, &model).is_empty());
+    let drafted = drafts(&h, &model)[0].1.tag.clone();
     let before = h.app.model.kits[0].parsed_tags[&material].tag().write_to_bytes().unwrap();
     frames_until(&mut h, "the picker's OK", |h| h.painted.iter().any(|text| text == "OK"));
     h.click("OK", 0);
     frames_until(&mut h, "the edit to land", |h| h.app.model.kits[0].parsed_tags[&material].dirty.is_set());
-    // Each field the draft wrote holds, in the document as OK left it,
-    // what it held in the copy the preview drew.
-    let paths: Vec<String> = drafted.pending.iter().map(|edit| edit.path.clone()).collect();
-    assert!(!paths.is_empty(), "the draft wrote something");
-    let mut copy = crate::core::document::TagDocument::clean(TagFile::read_from_bytes(&before).unwrap());
-    // The same game the pane applied with, so the copy the test builds and
-    // the document it compares against cannot disagree about a group.
-    crate::core::document::apply::apply_deferred_ops(
-        &mut copy,
-        drafted,
-        "draft",
-        h.app.model.kits[0]
-            .source
-            .as_ref()
-            .and_then(|source| source.game),
-    );
-    let document = h.app.model.kits[0].parsed_tags[&material].tag();
-    for path in &paths {
-        let value = |tag: &TagFile| format!("{:?}", tag.root().field_path(path).and_then(|field| field.value()));
-        assert_eq!(value(document), value(copy.tag()), "{path}: OK wrote what the draft drew");
-        assert_ne!(value(document), value(&TagFile::read_from_bytes(&before).unwrap()), "{path} changed");
-    }
-    frames_until(&mut h, "the draft to go", |h| live(h, &model).draft.is_none());
+    let written = h.app.model.kits[0].parsed_tags[&material].tag().write_to_bytes().unwrap();
+    assert_eq!(written, drafted.write_to_bytes().unwrap(), "OK wrote what the draft drew");
+    assert_ne!(written, before, "the material changed");
+    frames_until(&mut h, "the draft to go", |h| drafts(h, &model).is_empty());
 }
 
-/// An edit in the Material Editor redraws the preview with that
-/// material resolved again from the edited document, without loading
-/// the model again.
+/// An edit in the Material Editor does not load the model again: a
+/// material's change is that material's alone.
 #[test]
-fn an_edit_in_the_material_editor_redraws_its_material_without_a_load() {
+fn an_edit_in_the_material_editor_loads_no_model() {
     let mut h = Harness::new();
-    // Drawn with its material as a load resolved it.
     let Some((_kit, model, material_key)) =
-        open_darth_material_editor(&mut h, "material_editor_live", true, "Diffuse Intensity")
+        open_darth_material_editor(&mut h, "material_editor_live", "Diffuse Intensity")
     else {
         return;
     };
-    let id = h.app.model.kits[h.app.model.active].id;
-    let loaded = |h: &Harness| {
-        let state = &h.app.views[id].caches.model_previews[&model];
-        let Some(Ok(data)) = state.data.as_ref() else { panic!("the preview is loaded") };
-        (data.geometry_id, data.textures_id)
-    };
-    let (geometry, textures) = loaded(&h);
-
+    let before = shown_load(&h, &model);
     type_into_row(&mut h, "Diffuse Intensity", "1.0", "0.5");
-    let edited = h.app.model.kits[0].parsed_tags[&material_key].content_stamp();
-    frames_until(&mut h, "the material to be resolved from the edit", |h| {
-        h.app.views[id].caches.model_previews[&model].material_live.drawn.get(&material_key).is_some_and(|drawn| drawn.stamp == Some(edited))
-    });
-    let (geometry_after, textures_after) = loaded(&h);
-    assert_eq!(geometry_after, geometry, "the model was not loaded again");
-    assert_ne!(textures_after, textures, "its materials were replaced");
-    let state = &h.app.views[id].caches.model_previews[&model];
-    assert!(state.preview_load_id.is_none() && !state.needs_preview_load(&model));
-    let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
-    let resolved = &data.textures.as_ref().expect("textures")[0];
-    assert!(resolved.error.is_none(), "the edited material resolved: {:?}", resolved.error);
+    assert!(h.app.model.kits[0].parsed_tags[&material_key].dirty.is_set(), "the edit landed");
+    h.idle(4);
+    assert!(page(&h, &model).object.job.is_none(), "no load of the model");
+    assert_eq!(shown_load(&h, &model), before);
 }

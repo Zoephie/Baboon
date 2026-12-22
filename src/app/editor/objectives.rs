@@ -164,6 +164,8 @@ pub(in crate::app) struct ObjectivesViewState {
     /// so the objectives tree shows the folders objectives are in, and these
     /// while they are still empty.
     new_folders: Vec<usize>,
+    /// The #fps column's counts, taken once per edit of the scenario.
+    firing_points: FiringPoints,
     /// Where each task's row and name were drawn last frame, for tests to
     /// point at.
     #[cfg(test)]
@@ -364,19 +366,49 @@ fn flag(holder: &blam_tags::TagStruct<'_>, field: &str, name: &str) -> bool {
         .is_some_and(|flag| flag.is_set())
 }
 
-/// A task's firing points: those in its areas' zones that sit in its areas.
-fn firing_point_count(root: &blam_tags::TagStruct<'_>, task: &blam_tags::TagStruct<'_>) -> usize {
-    let Some(zones) = root.field("zones").and_then(|f| f.as_block()) else { return 0 };
-    let Some(areas) = task.field("areas").and_then(|f| f.as_block()) else { return 0 };
-    areas
-        .iter()
-        .filter_map(|area| {
-            let zone = usize::try_from(area.read_block_index("zone")).ok()?;
-            let index = area.read_block_index("area");
-            let points = zones.element(zone)?.field("firing positions")?.as_block()?;
-            Some(points.iter().filter(|point| point.read_block_index("area") == index).count())
-        })
-        .sum()
+/// How many firing positions each area of each zone has: one walk over the
+/// scenario's zones, kept until the scenario is edited or loaded anew. A zone
+/// can hold hundreds of positions and every task row shows a count, so the
+/// rows look their areas up here.
+#[derive(Default)]
+struct FiringPoints {
+    /// The document id and edit revision the counts were taken at (see
+    /// [`FieldEditContext::document_revision`]).
+    counted_at: Option<(u64, u64)>,
+    /// By zone, then by what the position's `area` field holds.
+    by_area: HashMap<(usize, i16), usize>,
+}
+
+impl FiringPoints {
+    /// Count again unless the counts are `document_revision`'s. A context
+    /// without a revision (all zeros) counts each time.
+    fn update(&mut self, root: &blam_tags::TagStruct<'_>, document_revision: (u64, u64)) {
+        if document_revision != (0, 0) && self.counted_at == Some(document_revision) {
+            return;
+        }
+        self.counted_at = Some(document_revision);
+        self.by_area.clear();
+        let Some(zones) = root.field("zones").and_then(|f| f.as_block()) else { return };
+        for (zone, element) in zones.iter().enumerate() {
+            let Some(points) = element.field("firing positions").and_then(|f| f.as_block()) else { continue };
+            for point in points.iter() {
+                *self.by_area.entry((zone, point.read_block_index("area"))).or_default() += 1;
+            }
+        }
+    }
+
+    /// A task's firing points: those in its areas' zones that sit in its
+    /// areas.
+    fn of_task(&self, task: &blam_tags::TagStruct<'_>) -> usize {
+        let Some(areas) = task.field("areas").and_then(|f| f.as_block()) else { return 0 };
+        areas
+            .iter()
+            .filter_map(|area| {
+                let zone = usize::try_from(area.read_block_index("zone")).ok()?;
+                self.by_area.get(&(zone, area.read_block_index("area"))).copied()
+            })
+            .sum()
+    }
 }
 
 /// The activation script's state as Sapien colours it: compiled, edited (not
@@ -1224,6 +1256,7 @@ fn draw_task_table(
 ) {
     let o = state.objective;
     let compact = state.compact;
+    state.firing_points.update(root, edit.document_revision);
     let drawn = ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.set_width(size.x);
         ScrollArea::both()
@@ -1253,7 +1286,7 @@ fn draw_task_table(
                         columns,
                         compact,
                     };
-                    draw_task_row(ui, root, &element, row, state, edit);
+                    draw_task_row(ui, &element, row, state, edit);
                 }
                 if table.tree.is_empty() {
                     ui.label(RichText::new("No tasks. Add one with Add task.").color(subtle_dark()));
@@ -1713,7 +1746,6 @@ struct RowContext<'a> {
 
 fn draw_task_row(
     ui: &mut Ui,
-    root: &blam_tags::TagStruct<'_>,
     task: &blam_tags::TagStruct<'_>,
     row: RowContext<'_>,
     state: &mut ObjectivesViewState,
@@ -1949,7 +1981,7 @@ fn draw_task_row(
     }
     if let Some(r) = cells[FIRING_POINTS_COLUMN] {
         cell_ui(ui, r)
-            .add(egui::Label::new(firing_point_count(root, task).to_string()).selectable(false).sense(Sense::hover()))
+            .add(egui::Label::new(state.firing_points.of_task(task).to_string()).selectable(false).sense(Sense::hover()))
             .on_hover_text("Firing points in the task's areas");
     }
 
@@ -2752,6 +2784,40 @@ mod tests {
             }
         }
         assert!(seen > 0, "m10 has activation scripts");
+    }
+
+    /// The #fps column's counts are each task's areas counted over the zones'
+    /// firing positions, taken again only when the document's revision moves.
+    #[test]
+    fn firing_points_are_counted_once_per_document_revision() {
+        let Some(tag) = m10() else { return };
+        let root = tag.root();
+        let zones = root.field("zones").unwrap().as_block().unwrap();
+        let mut points = FiringPoints::default();
+        points.update(&root, (7, 1));
+        let mut total = 0;
+        for o in 0..obj::objective_count(&tag) {
+            let objective = obj::objective(&tag, o).unwrap();
+            for task in objective.field("tasks").unwrap().as_block().unwrap().iter() {
+                let mut scanned = 0;
+                for area in task.field("areas").unwrap().as_block().unwrap().iter() {
+                    let Ok(zone) = usize::try_from(area.read_block_index("zone")) else { continue };
+                    let Some(zone) = zones.element(zone) else { continue };
+                    let positions = zone.field("firing positions").unwrap().as_block().unwrap();
+                    let index = area.read_block_index("area");
+                    scanned += positions.iter().filter(|point| point.read_block_index("area") == index).count();
+                }
+                assert_eq!(points.of_task(&task), scanned);
+                total += scanned;
+            }
+        }
+        assert!(total > 0, "m10's tasks have areas with firing positions");
+
+        points.by_area.clear();
+        points.update(&root, (7, 1));
+        assert!(points.by_area.is_empty(), "the same revision is not counted again");
+        points.update(&root, (7, 2));
+        assert!(!points.by_area.is_empty(), "an edit is");
     }
 
     #[test]

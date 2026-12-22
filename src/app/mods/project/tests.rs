@@ -1626,11 +1626,7 @@ fn undoing_back_to_the_loaded_state_drops_the_stashed_edit() {
     app.capture_campaign_project(0, 1.0).unwrap();
     assert!(app.model.tag_has_stashed_overlay(0, &rock));
 
-    let restored = app.model.kits[0]
-        .parsed_tags
-        .get_mut(&rock)
-        .and_then(|document| document.journal_undo());
-    app.restore_snapshot(&rock, restored, "Undo");
+    app.undo_current_tag();
     assert!(!app.model.kits[0].parsed_tags[&rock].dirty.is_set(), "back as loaded");
 
     let snapshot = app.capture_campaign_project(0, 2.0).unwrap().expect("a snapshot");

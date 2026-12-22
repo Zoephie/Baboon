@@ -250,7 +250,7 @@ impl Baboon {
                     result: Ok(world.clone()),
                 });
                 mounted_sent.store(true, Ordering::SeqCst);
-                wake.request_repaint();
+                crate::app::ui_kit::pace::answer(&wake);
                 let index = index_chimp_package_types(&world);
                 WorkerMessage::ChimpTypesIndexed { stamp, mount, index }
             },
@@ -295,6 +295,10 @@ impl Baboon {
         (self.model.kits[index].chimp.mount_request == mount).then_some(index)
     }
 
+    /// Take in the world a mount worker opened. It is the install's Unreal
+    /// packages, not the kit's tags, so no tag has another version by it: of a
+    /// container Chimp wrote, the write's lease tells that when it is released
+    /// ([`Baboon::release_container_write_lease`]).
     pub(in crate::app) fn handle_chimp_mounted(
         &mut self,
         stamp: KitStamp,
@@ -1817,7 +1821,7 @@ mod tests {
         app.model.prefs.enable_chimp = true;
         app.model.kits[0].chimp.mount = ChimpMount::Idle;
         app.begin_chimp_mount(0, &ctx);
-        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+        app.model.kits[0].entries_changed();
         apply_until(&mut app, |app| {
             matches!(app.model.kits[0].chimp.mount, ChimpMount::Ready(_))
                 && !app.views[app.model.kits[0].id].chimp.type_indexing
@@ -1834,7 +1838,7 @@ mod tests {
         let kit = &app.model.kits[0];
         let stamp = KitStamp { kit: kit.id, generation: kit.generation };
         let mount = kit.chimp.mount_request;
-        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+        app.model.kits[0].entries_changed();
         let document = install.document(OTHER);
         let pane = install.pane(&document);
         app.handle_chimp_package_loaded(stamp, mount, OTHER, Ok((document, pane)));

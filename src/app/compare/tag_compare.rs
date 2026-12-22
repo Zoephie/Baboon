@@ -232,36 +232,73 @@ fn git_revision_comparison(
     ))
 }
 
-/// What a Compare window Git job read, for the UI thread to apply.
+/// The open tag against its copy at Git HEAD. Runs on a worker.
+fn git_head_comparison(
+    current: &TagFile,
+    tags_root: &Path,
+    path: &Path,
+    game: Option<GameId>,
+    definitions_root: Option<&Path>,
+    names: &TagNameIndex,
+) -> Result<TagDiffResults, String> {
+    let group = current.group().tag;
+    let bytes = git_tag_bytes(tags_root, path, "HEAD")?;
+    let head = crate::core::source::read_tag_from_bytes(&bytes, game, definitions_root, group)
+        .map_err(|error| format!("Could not load tag from Git HEAD: {error}"))?;
+    if head.group().tag != group {
+        return Err("The tag in Git HEAD has a different tag type.".to_owned());
+    }
+    Ok(comparison_results(&head, current, names))
+}
+
+/// The open tag against the tag file at `path`: one chosen with Browse, or
+/// the same tag in another editing kit. Runs on a worker.
+fn file_comparison(
+    current: &TagFile,
+    path: &Path,
+    game: Option<GameId>,
+    definitions_root: Option<&Path>,
+    names: &TagNameIndex,
+) -> Result<TagDiffResults, String> {
+    let group = current.group().tag;
+    let other = crate::core::source::read_tag_at_path(path, game, definitions_root, group)
+        .map_err(|error| format!("Could not load comparison tag: {error}"))?;
+    if other.group().tag != group {
+        return Err("The selected tag has a different tag type.".to_owned());
+    }
+    Ok(comparison_results(&other, current, names))
+}
+
+/// What a Compare window job answers, for the UI thread to apply.
 pub(in crate::app) enum TagCompareGitUpdate {
     /// A page of the tag's history; `append` for "Load older commits".
     History {
         append: bool,
         result: Result<(Vec<GitCommit>, bool), String>,
     },
-    /// The tag as committed at HEAD, to diff against the open document —
-    /// which stays on the UI thread, so the diff is done there.
-    Head(Result<Box<TagFile>, String>),
-    /// A commit against its parent, diffed already.
-    Revision(Result<TagDiffResults, String>),
+    /// A comparison, read and diffed: the tag as it stood when it was asked
+    /// for against another open tag, a file or HEAD, or a commit against its
+    /// parent.
+    Comparison(Result<TagDiffResults, String>),
 }
 
-/// Which of a Compare window's two Git reads a job is.
+/// Which of a Compare window's two kinds of job one is.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TagCompareGitSlot {
+enum TagCompareSlot {
     /// A page of the tag's history.
     History,
-    /// A comparison: HEAD, or a commit against its parent.
+    /// A comparison, against any source.
     Compare,
 }
 
-/// Run a Compare window Git read on a worker. A new job supersedes the one
-/// before it in its slot, whose result is then dropped when it lands; a
-/// history page and a comparison do not supersede each other.
-fn run_tag_compare_git(
+/// Run a Compare window job on a worker: reading a tag and walking two whole
+/// trees takes longer than a frame. A new job supersedes the one before it in
+/// its slot, whose result is then dropped when it lands; a history page and a
+/// comparison do not supersede each other.
+fn run_tag_compare_job(
     cx: &Ctx,
     state: &mut TagDiffState,
-    slot: TagCompareGitSlot,
+    slot: TagCompareSlot,
     job: impl FnOnce() -> TagCompareGitUpdate + Send + 'static,
 ) {
     // Numbered across windows, so a window closed and reopened on another
@@ -269,8 +306,8 @@ fn run_tag_compare_git(
     static REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let request = REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     match slot {
-        TagCompareGitSlot::History => state.git_history.pending = Some(request),
-        TagCompareGitSlot::Compare => state.git_pending = Some(request),
+        TagCompareSlot::History => state.git_history.pending = Some(request),
+        TagCompareSlot::Compare => state.git_pending = Some(request),
     }
     cx.spawn(
         move || WorkerMessage::TagCompareGit {
@@ -294,17 +331,19 @@ impl Baboon {
         let Some(state) = self.dialogs.get_mut::<TagDiffState>() else {
             return;
         };
-        if state.git_history.pending == Some(request) {
+        let worker_error = if state.git_history.pending == Some(request) {
             state.git_history.pending = None;
+            &mut state.git_history.error
         } else if state.git_pending == Some(request) {
             state.git_pending = None;
+            &mut state.error
         } else {
             return;
-        }
+        };
         let update = match update {
             Ok(update) => update,
             Err(error) => {
-                state.error = Some(error);
+                *worker_error = Some(error);
                 return;
             }
         };
@@ -321,31 +360,7 @@ impl Baboon {
                 }
                 Err(error) => state.git_history.error = Some(error),
             },
-            TagCompareGitUpdate::Head(result) => {
-                // The kit with the open tag: its names are borrowed, not
-                // copied out of an `Option` that is `Some` whenever the tag is.
-                let current = self
-                    .model
-                    .kits
-                    .iter()
-                    .find(|kit| kit.id == state.kit)
-                    .and_then(|kit| Some((kit, kit.parsed_tags.get(&state.a_key)?)));
-                match (result, current) {
-                    (_, None) => {
-                        state.error = Some("The tag is no longer open.".to_owned());
-                    }
-                    (Ok(head), Some((kit, current))) if head.group().tag == current.tag().group().tag => {
-                        state.results = Some(comparison_results(&head, current.tag(), &kit.names));
-                        state.error = None;
-                    }
-                    (Ok(_), Some(_)) => {
-                        state.error =
-                            Some("The tag in Git HEAD has a different tag type.".to_owned());
-                    }
-                    (Err(error), Some(_)) => state.error = Some(error),
-                }
-            }
-            TagCompareGitUpdate::Revision(result) => match result {
+            TagCompareGitUpdate::Comparison(result) => match result {
                 Ok(results) => {
                     state.results = Some(results);
                     state.error = None;
@@ -356,18 +371,15 @@ impl Baboon {
     }
 }
 
-fn selected_open_tag<'a>(
-    kits: &'a [Kit],
-    kit: Option<KitId>,
-    key: Option<&str>,
-) -> Option<&'a TagFile> {
+/// The other open tag chosen to compare with, as it stands now.
+fn selected_open_tag(kits: &[Kit], kit: Option<KitId>, key: Option<&str>) -> Option<Arc<TagFile>> {
     let kit = kit?;
     let key = key?;
     kits.iter()
         .find(|candidate| candidate.id == kit)?
         .parsed_tags
         .get(key)
-        .map(|document| document.tag())
+        .map(|document| document.share().0)
 }
 
 /// Compare `before` with `after`. `names` are the kit's tag types, which
@@ -465,7 +477,7 @@ impl Dialog for TagDiffState {
             state.git_history.loaded = true;
             if let Some(path) = current_path.clone() {
                 let tags_root = tags_root.to_path_buf();
-                run_tag_compare_git(cx, state, TagCompareGitSlot::History, move || TagCompareGitUpdate::History {
+                run_tag_compare_job(cx, state, TagCompareSlot::History, move || TagCompareGitUpdate::History {
                     append: false,
                     result: git_tag_history(&tags_root, &path, 0),
                 });
@@ -626,7 +638,9 @@ impl Dialog for TagDiffState {
         let mut open = true;
         let mut browse = false;
         let mut compare = false;
-        let had_results = state.results.is_some();
+        // A comparison still running counts: it is on a worker, and the
+        // selection can move before it lands.
+        let had_results = state.results.is_some() || state.git_pending.is_some();
         let mut older_commits: Option<(usize, PathBuf)> = None;
         let mut selection_changed = false;
         let help = WindowHeader::new("Compare Tags").icon(ButtonIcon::Compare).close(&mut open)
@@ -1030,9 +1044,16 @@ impl Dialog for TagDiffState {
                     }
                 }
                 if state.git_pending.is_some() || state.git_history.pending.is_some() {
+                    let reads_git = matches!(
+                        state.source,
+                        TagCompareSource::GitHead | TagCompareSource::GitHistory
+                    );
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Reading Git…").color(subtle_dark()));
+                        ui.label(
+                            RichText::new(if reads_git { "Reading Git…" } else { "Comparing…" })
+                                .color(subtle_dark()),
+                        );
                     });
                 }
                 if let Some(error) = &state.error {
@@ -1102,7 +1123,7 @@ impl Dialog for TagDiffState {
             }
         if let Some((skip, path)) = older_commits {
             let tags_root = tags_root.to_path_buf();
-            run_tag_compare_git(cx, state, TagCompareGitSlot::History, move || TagCompareGitUpdate::History {
+            run_tag_compare_job(cx, state, TagCompareSlot::History, move || TagCompareGitUpdate::History {
                 append: true,
                 result: git_tag_history(&tags_root, &path, skip),
             });
@@ -1125,69 +1146,66 @@ impl Dialog for TagDiffState {
                     .and_then(|root| matching_tag_path(&state.a_key, tags_root, root)),
                 _ => selected_path,
             };
-            let a = cx.model.kits[diff_kit].parsed_tags.get(&state.a_key);
-            let b = match state.source {
+            // The open tags as they stand now; the other side is read, and both
+            // are walked, by the worker.
+            let a = cx.model.kits[diff_kit].parsed_tags.get(&state.a_key).map(|document| document.share().0);
+            let names = cx.model.kits[diff_kit].names.clone();
+            let definitions_root = definitions_root.map(Path::to_path_buf);
+            match state.source {
                 TagCompareSource::OpenTag => {
-                    selected_open_tag(&cx.model.kits, state.b_kit, state.b_key.as_deref())
-                }
-                _ => None,
-            };
-            if let (Some(a), Some(b)) = (a, b) {
-                state.results = Some(comparison_results(b, a.tag(), &cx.model.kits[diff_kit].names));
-                state.error = None;
-            } else if state.source == TagCompareSource::GitHead {
-                if let (Some(_), Some(path), Some(group)) = (a, current_path, group) {
-                    let tags_root = tags_root.to_path_buf();
-                    let definitions_root = definitions_root.map(Path::to_path_buf);
-                    run_tag_compare_git(cx, state, TagCompareGitSlot::Compare, move || {
-                        TagCompareGitUpdate::Head(
-                            git_tag_bytes(&tags_root, &path, "HEAD").and_then(|bytes| {
-                                crate::core::source::read_tag_from_bytes(
-                                    &bytes,
-                                    game,
-                                    definitions_root.as_deref(),
-                                    group,
-                                )
-                                .map(Box::new)
-                                .map_err(|error| {
-                                    format!("Could not load tag from Git HEAD: {error}")
-                                })
-                            }),
-                        )
-                    });
-                }
-            } else if state.source == TagCompareSource::GitHistory {
-                if let (Some(path), Some(group), Some(revision)) = (
-                    current_path,
-                    group,
-                    state.git_history.selected.clone(),
-                ) {
-                    let tags_root = tags_root.to_path_buf();
-                    let definitions_root = definitions_root.map(Path::to_path_buf);
-                    let names = cx.model.kits[diff_kit].names.clone();
-                    run_tag_compare_git(cx, state, TagCompareGitSlot::Compare, move || {
-                        TagCompareGitUpdate::Revision(git_revision_comparison(
-                            &tags_root,
-                            &path,
-                            &revision,
-                            game,
-                            definitions_root.as_deref(),
-                            group,
-                            &names,
-                        ))
-                    });
-                }
-            } else if let (Some(a), Some(group), Some(path)) = (a, group, selected_path) {
-                match crate::core::source::read_tag_at_path(&path, game, definitions_root, group) {
-                    Ok(b) if b.group().tag == group => {
-                        state.results = Some(comparison_results(&b, a.tag(), &cx.model.kits[diff_kit].names));
-                        state.error = None;
+                    let b = selected_open_tag(&cx.model.kits, state.b_kit, state.b_key.as_deref());
+                    if let (Some(a), Some(b)) = (a, b) {
+                        run_tag_compare_job(cx, state, TagCompareSlot::Compare, move || {
+                            TagCompareGitUpdate::Comparison(Ok(comparison_results(&b, &a, &names)))
+                        });
                     }
-                    Ok(_) => {
-                        state.error = Some("The selected tag has a different tag type.".to_owned())
+                }
+                TagCompareSource::File | TagCompareSource::EditingKit => {
+                    if let (Some(a), Some(path)) = (a, selected_path) {
+                        run_tag_compare_job(cx, state, TagCompareSlot::Compare, move || {
+                            TagCompareGitUpdate::Comparison(file_comparison(
+                                &a,
+                                &path,
+                                game,
+                                definitions_root.as_deref(),
+                                &names,
+                            ))
+                        });
                     }
-                    Err(error) => {
-                        state.error = Some(format!("Could not load comparison tag: {error}"))
+                }
+                TagCompareSource::GitHead => {
+                    if let (Some(a), Some(path)) = (a, current_path) {
+                        let tags_root = tags_root.to_path_buf();
+                        run_tag_compare_job(cx, state, TagCompareSlot::Compare, move || {
+                            TagCompareGitUpdate::Comparison(git_head_comparison(
+                                &a,
+                                &tags_root,
+                                &path,
+                                game,
+                                definitions_root.as_deref(),
+                                &names,
+                            ))
+                        });
+                    }
+                }
+                TagCompareSource::GitHistory => {
+                    if let (Some(path), Some(group), Some(revision)) = (
+                        current_path,
+                        group,
+                        state.git_history.selected.clone(),
+                    ) {
+                        let tags_root = tags_root.to_path_buf();
+                        run_tag_compare_job(cx, state, TagCompareSlot::Compare, move || {
+                            TagCompareGitUpdate::Comparison(git_revision_comparison(
+                                &tags_root,
+                                &path,
+                                &revision,
+                                game,
+                                definitions_root.as_deref(),
+                                group,
+                                &names,
+                            ))
+                        });
                     }
                 }
             }
@@ -1370,7 +1388,7 @@ mod tests {
     fn a_superseded_compare_git_read_is_dropped() {
         let mut app = Baboon::for_test();
         app.dialogs.open(TagDiffState {
-            git_pending: Some(2),
+            git_history: GitHistoryState { pending: Some(2), ..GitHistoryState::default() },
             ..TagDiffState::new(app.model.kits[0].id, "file:a.weapon".to_owned(), TagCompareSource::GitHistory)
         });
         let page = |subject: &str| TagCompareGitUpdate::History {
@@ -1390,12 +1408,12 @@ mod tests {
         app.handle_tag_compare_git(1, Ok(page("old")));
         let state = app.dialogs.get::<TagDiffState>().unwrap();
         assert!(state.git_history.commits.is_empty(), "superseded: dropped");
-        assert_eq!(state.git_pending, Some(2));
+        assert_eq!(state.git_history.pending, Some(2));
 
         app.handle_tag_compare_git(2, Ok(page("new")));
         let state = app.dialogs.get::<TagDiffState>().unwrap();
         assert_eq!(state.git_history.commits[0].subject, "new");
-        assert_eq!(state.git_pending, None);
+        assert_eq!(state.git_history.pending, None);
     }
 
     /// A history page and a comparison wait in slots of their own: a page
@@ -1426,6 +1444,13 @@ mod tests {
         assert_eq!(state.git_history.commits.len(), 1, "the page was not dropped");
         assert_eq!(state.git_history.pending, None);
         assert_eq!(state.git_pending, Some(4), "the comparison is still awaited");
+
+        app.dialogs.get_mut::<TagDiffState>().unwrap().git_history.pending = Some(5);
+        app.handle_tag_compare_git(5, Err("history worker crashed".to_owned()));
+        let state = app.dialogs.get::<TagDiffState>().unwrap();
+        assert_eq!(state.git_history.error.as_deref(), Some("history worker crashed"));
+        assert!(state.error.is_none());
+        assert_eq!(state.git_pending, Some(4));
     }
 
     #[test]
@@ -1443,7 +1468,7 @@ mod tests {
         );
         let kits = [first, second];
         let selected = selected_open_tag(&kits, Some(KitId(2)), Some(&key)).unwrap();
-        assert!(std::ptr::eq(selected, kits[1].parsed_tags[&key].tag()));
+        assert!(std::ptr::eq(&*selected, kits[1].parsed_tags[&key].tag()));
         assert!(selected_open_tag(&kits, Some(KitId(3)), Some(&key)).is_none());
     }
 

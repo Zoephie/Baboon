@@ -1,13 +1,63 @@
-//! Applying what background work sends back: each frame drains the worker
-//! channel and hands every message to the feature it belongs to.
+//! Applying what background work sends back: each frame takes messages off the
+//! worker channel, for a few milliseconds at most, and hands every one to the
+//! feature it belongs to.
+
+use std::time::{Duration, Instant};
 
 use super::*;
+use crate::app::ui_kit::pace;
+
+/// How long a frame may spend on messages. What is left waits for the next one.
+const MESSAGE_TIME: Duration = Duration::from_millis(4);
+
+impl WorkerMessage {
+    /// Whether applying it installs the index of a kit, or frees the kit that
+    /// was there: hundreds of thousands of allocations, so nothing else is
+    /// applied in its frame.
+    fn is_applied_alone(&self) -> bool {
+        matches!(
+            self,
+            Self::SourceLoaded { .. }
+                | Self::AllEntriesScanned { .. }
+                | Self::EntryIndexRefreshed { .. }
+                | Self::ReverseDependenciesBuilt { .. }
+                | Self::BrowserBulkFinished { .. }
+                | Self::FolderRefactorFinished { .. }
+                | Self::FolderDeleteFinished { .. }
+        )
+    }
+}
 
 impl Baboon {
+    /// Apply what workers sent, in the order it came. What does not fit in
+    /// this frame is applied in the next, which is asked for.
     pub(in crate::app) fn process_worker_messages(&mut self, ctx: &egui::Context) {
-        while let Ok(message) = self.rx.try_recv() {
-            self.apply_worker_message(message, ctx);
+        while self.apply_messages_for(MESSAGE_TIME, ctx) {
+            // A test draws no next frame, so it gets everything that has come,
+            // however slow its machine is.
+            if !cfg!(test) {
+                pace::answer(ctx);
+                return;
+            }
         }
+    }
+
+    /// Apply one frame's worth of messages: until `time` is up, and one that
+    /// is applied alone by itself. True when one is left.
+    fn apply_messages_for(&mut self, time: Duration, ctx: &egui::Context) -> bool {
+        let started = Instant::now();
+        let (mut is_first, mut is_full) = (true, false);
+        while let Some(message) = self.next_message.take().or_else(|| self.rx.try_recv().ok()) {
+            let alone = message.is_applied_alone();
+            if is_full || (alone && !is_first) {
+                self.next_message = Some(message);
+                return true;
+            }
+            self.apply_worker_message(message, ctx);
+            is_first = false;
+            is_full = alone || started.elapsed() >= time;
+        }
+        false
     }
 
     /// Apply one worker result. Each handler drops a result whose source is
@@ -40,8 +90,8 @@ impl Baboon {
                 // no event of its own to redraw the palette name with.
                 ctx.request_repaint();
             }
-            WorkerMessage::FieldIndexBuilt { stamp, blobs } => {
-                self.handle_field_index_built(stamp, blobs)
+            WorkerMessage::RowsRead { stamp, rows, unreadable, done } => {
+                self.handle_rows_read(stamp, rows, unreadable, done)
             }
             WorkerMessage::FindAllProgress {
                 stamp,
@@ -125,9 +175,25 @@ impl Baboon {
             } => self.handle_chimp_package_loaded(stamp, mount, &package, result.map(|loaded| *loaded)),
             WorkerMessage::TagLoaded { kit, epoch, key, result } => {
                 if self.model.resolve_kit(kit).is_some_and(|index| self.model.kits[index].tag_load_epoch == epoch) {
-                    self.handle_tag_loaded(kit, &key, result.map(|loaded| *loaded));
+                    self.handle_tag_loaded(kit, &key, result.map(|opened| *opened));
                 }
             }
+            WorkerMessage::GridFormsLoaded { stamp, key, forms, reads } => {
+                self.handle_grid_forms_loaded(stamp, &key, *forms, reads, ctx)
+            }
+            WorkerMessage::MenuBuilt { stamp, answer } => self.handle_menu_built(stamp, *answer),
+            WorkerMessage::CeSoundBound { stamp, key, binding } => {
+                if self.model.resolve_stamp(stamp).is_some() {
+                    self.views[stamp.kit].caches.ce_sound_bindings.insert(key, binding);
+                }
+            }
+            WorkerMessage::DependenciesFixed { stamp, key, made_from, result } => {
+                self.handle_dependencies_fixed(stamp, &key, made_from, result)
+            }
+            WorkerMessage::ImportScriptsFinished { stamp, key, made_from, result } => {
+                self.handle_import_scripts_finished(stamp, &key, made_from, result)
+            }
+            WorkerMessage::ToolReloadRead(result) => self.handle_tool_reload_read(result),
             WorkerMessage::OpenTagsChecked { kit, checks } => {
                 self.handle_open_tags_checked(kit, checks, ctx);
             }
@@ -154,6 +220,9 @@ impl Baboon {
                 outcomes,
                 created,
             } => self.handle_blam_import_finished(stamp, &outcomes, created),
+            WorkerMessage::LooseDuplicateFinished { stamp, result } => {
+                self.handle_loose_duplicate_finished(stamp, result)
+            }
             WorkerMessage::ContainerDuplicateFinished {
                 stamp,
                 lease,
@@ -267,6 +336,7 @@ impl Baboon {
             WorkerMessage::ImportSourceResolved { input, result } => {
                 self.handle_import_source_resolved(input, result, ctx)
             }
+            WorkerMessage::ImportTagRead { kit, result } => self.handle_import_tag_read(kit, result),
             WorkerMessage::CopyImportChecked { key, result } => {
                 self.handle_copy_import_checked(&key, result)
             }
@@ -285,65 +355,8 @@ impl Baboon {
             WorkerMessage::ImportUndone(result) => {
                 self.handle_import_undone(result, ctx);
             }
-            WorkerMessage::UnitWeaponsListed {
-                stamp,
-                key,
-                geometry_id,
-                listed,
-            } => self.handle_unit_weapons_listed(stamp, &key, geometry_id, listed),
-            WorkerMessage::ModelTexturesResolved {
-                stamp,
-                key,
-                textures_id,
-                game_shaders,
-                textures,
-            } => self.handle_model_textures_resolved(
-                stamp,
-                &key,
-                textures_id,
-                game_shaders,
-                textures,
-            ),
-            WorkerMessage::MaterialsResolved { stamp, key, textures_id, document, drawn, textures } => {
-                self.handle_materials_resolved(stamp, &key, textures_id, document, drawn, textures)
-            }
-            WorkerMessage::BitmapThumbnailDecoded { stamp, key, result, modified } => {
-                self.handle_thumbnail_ready::<Bitmaps>(stamp, key, result, modified, ctx)
-            }
-            WorkerMessage::ModelThumbnailRendered { stamp, key, result, modified } => {
-                self.handle_thumbnail_ready::<Models>(stamp, key, result, modified, ctx)
-            }
-            WorkerMessage::ModelPreviewLoaded {
-                stamp,
-                key,
-                request_id,
-                result,
-            } => self.handle_model_preview_loaded(stamp, &key, request_id, result.map(|data| *data)),
-            WorkerMessage::ModelOverlaysBuilt {
-                stamp,
-                key,
-                geometry_id,
-                notes,
-                merged,
-            } => self.handle_model_overlays_built(
-                stamp,
-                &key,
-                geometry_id,
-                notes,
-                merged.map(|merged| *merged),
-            ),
-            WorkerMessage::ModelAnimationsListed { stamp, key, geometry_id, result } => {
-                self.handle_model_animations_listed(stamp, &key, geometry_id, result)
-            }
-            WorkerMessage::ModelAnimationDecoded {
-                stamp,
-                key,
-                geometry_id,
-                animation_index,
-                result,
-            } => self.handle_model_animation_decoded(stamp, &key, geometry_id, animation_index, result),
             WorkerMessage::AllEntriesScanned { stamp, result } => {
-                self.handle_all_entries_scanned(stamp, result, ctx)
+                self.handle_all_entries_scanned(stamp, result.map(|catalog| *catalog), ctx)
             }
             WorkerMessage::EntryIndexScanProgress {
                 stamp,
@@ -375,6 +388,67 @@ mod tests {
     use super::*;
     use crate::app::import::TagImportDialog;
     use crate::app::chimp::ChimpMount;
+    use crate::app::kits::loading::PreparedCatalog;
+
+    /// A frame applies messages in the order they came and stops when its time
+    /// is up; one that installs an index has a frame to itself.
+    #[test]
+    fn a_frame_applies_its_share_of_the_messages() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        let done = |text: &str| WorkerMessage::ExportFinished(Ok(text.to_owned()));
+        let index = WorkerMessage::ReverseDependenciesBuilt {
+            stamp: stale_stamp(&app),
+            index: TagDependencies::default(),
+            missing: 0,
+        };
+        for message in [done("first"), done("second"), index, done("third"), done("fourth")] {
+            app.tx.send(message).unwrap();
+        }
+
+        let (no_time, no_limit) = (Duration::ZERO, Duration::MAX);
+        assert!(app.apply_messages_for(no_limit, &ctx), "the index waits");
+        assert_eq!(app.model.status, "second");
+        assert!(app.apply_messages_for(no_limit, &ctx), "what came after the index waits");
+        assert_eq!(app.model.status, "second");
+        assert!(app.apply_messages_for(no_time, &ctx), "the time was up after one");
+        assert_eq!(app.model.status, "third");
+        assert!(!app.apply_messages_for(no_time, &ctx));
+        assert_eq!(app.model.status, "fourth");
+    }
+
+    #[test]
+    fn closing_a_kit_discards_its_queued_catalog_and_import_answer() {
+        let root = crate::core::test_kits::guarded_temp_dir("queued-catalog");
+        let mut app = Baboon::for_test();
+        loose_kit(&mut app, root.path());
+        let kit = app.model.active_kit_id();
+        let stamp = app.model.kit_stamp();
+        let other = app.add_kit();
+        let ctx = egui::Context::default();
+
+        let catalog = WorkerMessage::AllEntriesScanned {
+            stamp,
+            result: Ok(Box::new(PreparedCatalog::new(Vec::new(), &[]))),
+        };
+        let import = WorkerMessage::ImportTagRead {
+            kit,
+            result: Err(Status::error("import read failed")),
+        };
+        let export = WorkerMessage::ExportFinished(Ok("export landed".into()));
+        for message in [export, catalog, import] {
+            app.tx.send(message).unwrap();
+        }
+
+        assert!(app.apply_messages_for(Duration::MAX, &ctx), "the catalog waits for its own frame");
+        app.remove_kit(kit);
+        assert!(app.apply_messages_for(Duration::MAX, &ctx), "the import answer follows the catalog");
+        assert!(!app.apply_messages_for(Duration::MAX, &ctx));
+        assert_eq!(app.model.active_kit_id(), other);
+        assert!(app.model.source().is_none());
+        assert!(app.dialogs.get::<crate::app::import::ImportTagDialog>().is_none());
+        assert_eq!(app.model.status, "export landed");
+    }
 
     /// Every loader reserves the kit for the path it is loading; the reservation
     /// is what reads as "starting up" and what a second open of the same path
@@ -448,7 +522,7 @@ mod tests {
             label: "kit".to_owned(),
             game: Some(GameId::Halo3),
             // Scanned, and empty: work that waits for a loose folder's full
-            // entry set (the field index) starts at once.
+            // entry set starts at once.
             complete_scan: true,
             ..LoadedSourceData::for_test(
                 TagSource::LooseFolder {
@@ -459,23 +533,6 @@ mod tests {
                 Vec::new(),
             )
         });
-    }
-
-    /// A building index is never started again, so a build that panicked left
-    /// field-value search without its index for the session.
-    #[test]
-    fn a_field_index_build_that_panics_stops_building() {
-        let root = crate::core::test_kits::unique_temp_dir("panicking-field-index");
-        let mut app = Baboon::for_test();
-        loose_kit(&mut app, &root);
-        let ctx = egui::Context::default();
-        with_panicking_workers(|| app.begin_build_field_index(&ctx.clone()));
-        assert!(app.model.kits[0].field_index.is_building());
-
-        assert!(apply_next_worker_message(&mut app), "the build answered");
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(!app.model.kits[0].field_index.is_building());
-        assert!(app.model.status.text().contains("crashed"), "{}", app.model.status);
     }
 
     /// While it resolves its source the import dialog spins and repaints every
@@ -544,16 +601,6 @@ mod tests {
         assert!(!app.views[kit].blam.running);
     }
 
-    #[test]
-    fn a_stale_field_index_build_lets_the_index_build_again() {
-        let mut app = Baboon::for_test();
-        let ctx = egui::Context::default();
-        let stamp = stale_stamp(&app);
-        app.model.kits[0].field_index.mark_building(stamp.generation);
-        app.apply_worker_message(WorkerMessage::FieldIndexBuilt { stamp, blobs: Ok(Vec::new()) }, &ctx);
-        assert!(!app.model.kits[0].field_index.is_building());
-    }
-
     /// A full scan made stale -- by Refresh pressed while it ran -- ends, and
     /// scans the folder again as it stands, since whatever asked for it still
     /// needs it.
@@ -567,7 +614,7 @@ mod tests {
         let ctx = ctx();
         app.model.kits[0].scanning_entries = true;
         let stamp = stale_stamp(&app);
-        app.apply_worker_message(WorkerMessage::AllEntriesScanned { stamp, result: Ok(Vec::new()) }, &ctx);
+        app.apply_worker_message(WorkerMessage::AllEntriesScanned { stamp, result: Ok(Box::new(PreparedCatalog::new(Vec::new(), &[]))) }, &ctx);
         assert!(app.model.kits[0].scanning_entries, "a new scan started");
         pump_until(&mut app, "the new scan", |app| !app.model.kits[0].scanning_entries);
         assert!(

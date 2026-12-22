@@ -115,7 +115,7 @@ pub(in crate::app) fn dump_shipped_container_tags(
                 handle.join().unwrap_or_else(|panic| {
                     vec![format!(
                         "an extraction worker crashed: {}",
-                        crate::app::shell::worker::panic_detail(panic.as_ref())
+                        blam_render::main::load_pool::panic_detail(panic.as_ref())
                     )]
                 })
             })
@@ -161,7 +161,7 @@ fn catching_panics(write: impl FnOnce() -> anyhow::Result<Option<u64>>) -> anyho
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)).unwrap_or_else(|panic| {
         Err(anyhow::anyhow!(
             "reading it crashed: {}",
-            crate::app::shell::worker::panic_detail(panic.as_ref())
+            blam_render::main::load_pool::panic_detail(panic.as_ref())
         ))
     })
 }

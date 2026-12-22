@@ -352,7 +352,6 @@ impl Baboon {
                     source.group_tree = crate::core::source::build_group_tree(&[]);
                     source.reverse_dependencies = None;
                 }
-                self.model.kits[active].field_index.invalidate();
                 self.begin_scan_all_entries_with_label(&ctx.clone(), "Rebuilding index...");
             }
             AppAction::RefreshTagBrowser => self.refresh_tag_browser(&ctx.clone()),

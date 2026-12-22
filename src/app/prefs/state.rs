@@ -2,6 +2,7 @@
 //! It owns state types only; drawing them and acting on them belong to the feature's other modules.
 
 use super::*;
+use crate::app::model_preview::prefs::ViewportPrefs;
 
 /// How nested containers in the tag editor start out.
 ///
@@ -353,25 +354,9 @@ pub(in crate::app) struct GuiPrefs {
     pub(in crate::app) scroll_speed: f32,
     /// Multiplier on mouse-wheel zoom in the model and bitmap viewports.
     pub(in crate::app) zoom_speed: f32,
-    /// The model preview's Model Setup sidebar width, dragged by its edge
-    /// and shared by every tag pane.
-    pub(in crate::app) model_setup_width: f32,
-    /// The model preview's projection: perspective, or orthographic when
-    /// cleared. Shared by every tag pane and remembered across sessions.
-    pub(in crate::app) model_preview_perspective: bool,
-    /// What the model preview's viewport is cleared to. Shared by every tag
-    /// pane and remembered across sessions.
-    pub(in crate::app) model_preview_background: crate::app::model_preview::ModelPreviewBackground,
-    /// The model preview's snapshot size, as a scale of its viewport's.
-    /// Shared by every tag pane and remembered across sessions.
-    pub(in crate::app) model_preview_snapshot_scale: f32,
-    /// How a model preview shades its model when it opens: the last one
-    /// picked. Remembered across sessions.
-    pub(in crate::app) model_preview_shading: crate::app::model_preview::ModelShading,
-    /// The model preview draws other open tags' unsaved edits (a shader
-    /// being tuned) instead of their saved files. Shared by every tag pane
-    /// and remembered across sessions; off by default.
-    pub(in crate::app) model_preview_unsaved_edits: bool,
+    /// How the object and level previews are drawn and flown, shared by every
+    /// tag pane. It reads and writes its own keys of the preferences file.
+    pub(in crate::app) viewport: ViewportPrefs,
     /// Scene sound in the previews (the unified sound engine): on or off
     /// (on by default), its volume and mute, and its preview
     /// inputs (H2 remastered, player controlled, footstep material).
@@ -461,12 +446,7 @@ impl Clone for GuiPrefs {
             ui_scale: self.ui_scale,
             scroll_speed: self.scroll_speed,
             zoom_speed: self.zoom_speed,
-            model_setup_width: self.model_setup_width,
-            model_preview_perspective: self.model_preview_perspective,
-            model_preview_background: self.model_preview_background,
-            model_preview_snapshot_scale: self.model_preview_snapshot_scale,
-            model_preview_shading: self.model_preview_shading,
-            model_preview_unsaved_edits: self.model_preview_unsaved_edits,
+            viewport: self.viewport,
             scene_sound: self.scene_sound.clone(),
             bitmap_preview_view: self.bitmap_preview_view,
             blender_path: self.blender_path.clone(),
@@ -571,13 +551,8 @@ impl Default for GuiPrefs {
             ui_scale: DEFAULT_UI_SCALE,
             scroll_speed: DEFAULT_SCROLL_SPEED,
             zoom_speed: DEFAULT_ZOOM_SPEED,
-            model_setup_width: DEFAULT_MODEL_SETUP_WIDTH,
-            model_preview_perspective: true,
-            model_preview_unsaved_edits: false,
+            viewport: ViewportPrefs::default(),
             scene_sound: crate::app::audio::scene::SceneSoundPrefs::default(),
-            model_preview_background: crate::app::model_preview::ModelPreviewBackground::Theme,
-            model_preview_snapshot_scale: 1.0,
-            model_preview_shading: crate::app::model_preview::ModelShading::Textured,
             bitmap_preview_view: BitmapPreviewViewSettings::default(),
             blender_path: None,
             session_restore: SessionRestore::Ask,

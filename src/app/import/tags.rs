@@ -7,6 +7,7 @@
 
 use super::*;
 use super::port_window::PortFrom;
+use crate::app::documents::changes::ChangedTag;
 use crate::core::tag_key::path_within;
 use blam_tags::tag_files::tag_files_dx9::{ClassicEngine, ClassicHeader};
 
@@ -798,6 +799,21 @@ impl Baboon {
         }
     }
 
+    /// A port, its undo or a fix of its references changed files under `kit`:
+    /// `written` says which, worked out on the worker that wrote them. Whoever
+    /// shows one of those tags hears of it and the browser lists what is
+    /// there now. The folder watch leaves Baboon's own files alone, so the
+    /// open tags are checked against theirs from here: one without unsaved
+    /// edits is read again, any other gets its banner.
+    pub(in crate::app) fn import_landed(&mut self, kit: KitId, written: Vec<ChangedTag>, ctx: &egui::Context) {
+        let Some(index) = self.model.kit_index(kit) else {
+            return;
+        };
+        self.queue_changes(kit, written);
+        self.model.kits[index].disk.check_due = true;
+        self.refresh_after_import(kit, ctx);
+    }
+
     /// Show what a finished port or undo wrote in `kit`'s browser. The
     /// refresh runs on that kit, wherever the user is working now, rather
     /// than moving them to it; and one that cannot start yet (a scan or
@@ -1143,6 +1159,48 @@ mod tests {
         assert!(jobs.refresh_again, "the refresh waits for the scan");
         assert!(jobs.refresh_browser);
         assert_eq!(app.model.active_kit_id(), other);
+    }
+
+    /// A tag that was replaced while it was open is read again, though the
+    /// folder watch says nothing of files Baboon wrote; one with unsaved edits
+    /// keeps them and is offered the new file.
+    #[test]
+    fn a_tag_replaced_while_it_was_open_is_read_again_unless_it_was_edited() {
+        use crate::app::documents::DiskNotice;
+        use crate::app::documents::commit::written_changes;
+        use crate::app::loose_fixture::{LooseKit, app, ctx, edit_field, pump_until, real_of};
+        const DISTANCE: &str = "disappear distance";
+
+        let fixture = LooseKit::new("replaced-while-open", "halo3_mcc");
+        for name in ["crate", "barrel"] {
+            fixture.write_mcc(name, "model", |_| {});
+        }
+        let mut app = app();
+        fixture.install(&mut app);
+        let clean = fixture.open(&mut app, "crate.model");
+        let edited = fixture.open(&mut app, "barrel.model");
+        edit_field(&mut app, &edited, DISTANCE, "3");
+
+        let files = ["crate", "barrel"].map(|name| {
+            fixture.write_mcc(name, "model", |tag| {
+                tag.root_mut().field_mut(DISTANCE).unwrap().set(TagFieldData::Real(7.5)).unwrap();
+            })
+        });
+        let kit = app.model.kits[0].id;
+        let tags = app.model.kits[0].source.as_ref().unwrap().tags.clone();
+        let written = written_changes(&tags, &files, blam_tags::ChangeCause::Import);
+        assert_eq!(written.len(), 2);
+        app.import_landed(kit, written, &ctx());
+        app.check_open_tags_on_watch(&ctx());
+        pump_until(&mut app, "both answers", |app| {
+            let kit = &app.model.kits[0];
+            real_of(kit.parsed_tags[&clean].tag(), DISTANCE) == Some(7.5) && kit.disk.notices.contains_key(&edited)
+        });
+
+        let kit = &app.model.kits[0];
+        assert!(!kit.parsed_tags[&clean].dirty.is_set());
+        assert!(matches!(kit.disk.notices.get(&edited), Some(DiskNotice::Changed(_))));
+        assert_eq!(real_of(kit.parsed_tags[&edited].tag(), DISTANCE), Some(3.0));
     }
 
     /// A kit closed while Import Tags was open on it is not written into:

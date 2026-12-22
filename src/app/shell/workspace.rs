@@ -13,9 +13,6 @@ use crate::app::kits::terminal::open_terminal_log;
 use crate::app::shell::frame::kit_banner::draw_index_progress_bar;
 use std::fmt::Write as _;
 
-/// How often a progress bar is redrawn while its job runs.
-const PROGRESS_REPAINT: std::time::Duration = std::time::Duration::from_millis(200);
-
 impl Baboon {
     pub(in crate::app) fn draw_root_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
@@ -116,13 +113,9 @@ impl Baboon {
     fn process_frame_requests(&mut self, ctx: &egui::Context) {
         self.process_pending_open(ctx);
         self.apply_field_nav(ctx);
-        // A referenced sound on a container source resolves to its own Wwise
-        // binding first, and queues an ordinary play/extract from there — so it
-        // must run before both drains below, not after.
-        self.process_ce_sound_ref();
         // Drain queued sound-player actions: resolve the permutation against the
         // FMOD banks, decode (cached), and play/stop. Runs every frame so voices
-        // are reaped even when idle; the tags root is only cloned when acting.
+        // are reaped even when idle.
         // Playback carries on in another tab, under the mini player, and is
         // disposed of once its tab is closed, whichever way that happened.
         // Checked against the open tabs rather than hooked into each close
@@ -139,19 +132,14 @@ impl Baboon {
             kits.iter()
                 .any(|kit| kit.open_tabs.iter().any(|key| key == tag_key))
         });
-        // Each play carries its own tab's tags root; the active kit's would
-        // be another kit's whenever a pane from a second kit is open.
+        // Each play carries where its own tab's sound is read from; the active
+        // kit would be the wrong one whenever a pane of a second kit is open.
         self.audio.process(ctx);
         // Scene sound (docs/unified-sound-engine.md section 10): the previews
         // published their steps while they drew; route them, the session's
         // feedback and focus, and keep the Sound card's settings in the
         // preferences. A closed tab's world went with `follow_tabs` above.
         self.audio.process_scene(ctx, &mut self.model.prefs.scene_sound);
-        // A bank rebuild leaves documents as they were, so the players'
-        // per-revision "nothing to preview" sets would outlive it.
-        if self.audio.banks_changed_for_players() {
-            crate::app::editor::forget_unplayable_previews(ctx);
-        }
         // A single interaction can queue a transport update before playback
         // (most notably H3's language fallback followed by Play). Draining only
         // one item left Play waiting for a repaint that might never arrive,
@@ -364,6 +352,9 @@ impl Baboon {
         self.close_empty_windows();
         // Last frame's drag off a window, for the window under it to show.
         self.shell.cross_drag_shown = self.shell.cross_drag.take();
+        // Also in a frame that shows no picture, so those nobody has looked at
+        // for a while are let go of.
+        self.thumbnails.begin_pass(frame_pass(ctx));
     }
 
     /// One window's frame: it becomes the active window when it has the
@@ -526,7 +517,7 @@ impl Baboon {
             && reviewing && window == active {
                 crate::app::tag_ops::folder_merge_review::draw(ctx, merge, phase);
                 if merge.items_preview.is_some() {
-                    ctx.request_repaint_after(PROGRESS_REPAINT);
+                    pace(ctx, Pace::Waiting);
                 }
             }
     }
@@ -770,7 +761,7 @@ pub(in crate::app) fn draw_status_bar(
                     // A few times a second moves the bar and the estimate;
                     // every frame kept the app at full frame rate for the
                     // whole of a multi-minute extraction.
-                    ctx.request_repaint_after(PROGRESS_REPAINT);
+                    pace(ctx, Pace::Waiting);
                 }
                 if let Some(progress) = folder_refactor {
                     ui.separator();
@@ -782,7 +773,7 @@ pub(in crate::app) fn draw_status_bar(
                     );
                     // A few times a second picks up the phase and fraction
                     // the worker reports.
-                    ctx.request_repaint_after(PROGRESS_REPAINT);
+                    pace(ctx, Pace::Waiting);
                 }
                 if update.is_some() || project.is_some() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1193,7 +1184,7 @@ pub(in crate::app) fn draw_folder_refactor_lock(ctx: &egui::Context, folder_refa
                 });
             });
         });
-    ctx.request_repaint_after(PROGRESS_REPAINT);
+    pace(ctx, Pace::Waiting);
 }
 
 #[cfg(test)]
@@ -1446,9 +1437,10 @@ pub(in crate::app) mod tests {
     }
 
     /// A folder phase with no fraction does not keep the app redrawing every
-    /// frame behind the lock: it waits the progress pace between frames.
+    /// frame behind the lock: it is redrawn at the pace of something waited
+    /// for.
     #[test]
-    fn an_indeterminate_folder_phase_redraws_at_the_progress_pace() {
+    fn an_indeterminate_folder_phase_redraws_at_the_waiting_pace() {
         let mut app = Baboon::for_test();
         app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
             kind: crate::app::shell::LockKind::Folder,
@@ -1461,7 +1453,7 @@ pub(in crate::app) mod tests {
             |app, ui| draw_folder_refactor_lock(ui.ctx(), app.tag_ops.folder_refactor.as_ref(), None),
             |_| {},
         );
-        assert!(delay >= PROGRESS_REPAINT / 2, "redraws every {delay:?}");
+        assert!(delay >= std::time::Duration::from_millis(50), "redraws every {delay:?}");
     }
 
     /// A long status is cut to the room the row has left, so it cannot run

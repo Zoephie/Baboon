@@ -7,7 +7,26 @@ use crate::app::documents::saving::register_saved_copy_in_loaded_source;
 use crate::app::mods::campaign_entry_project_parts;
 use crate::app::documents::saving::new_tag_output_path_from_dialog;
 use crate::app::documents::saving::load_new_tag_groups;
+use crate::core::source::{KitTagRow, RowParts, row_of, store};
+use blam_tags::{ChangeCause, ChangedParts, TagChange, TagHandle, TagVersion};
 use blam_tags_definitions::new_procs::apply_new_procs;
+
+/// All of a tag's row.
+pub(super) const WHOLE_ROW: RowParts = RowParts { references: true, values: true };
+
+/// Keep the row of the tag open at `key`, which exists only in memory: made
+/// from its document, because there is no saved tag that a search or the
+/// reference index could read it from.
+fn keep_row_of_unsaved_tag(kit: &mut Kit, key: &str) {
+    let game = kit.source.as_ref().and_then(|source| source.game);
+    let row = kit
+        .parsed_tags
+        .get(key)
+        .map(|document| row_of(document.tag(), document.tag().group().tag, game, WHOLE_ROW));
+    if let Some(row) = row {
+        kit.set_tag_row(key, row);
+    }
+}
 
 impl Baboon {
     pub(in crate::app) fn open_new_tag_dialog(&mut self) {
@@ -150,19 +169,22 @@ impl Baboon {
             dialog.error = Some(format!("Could not create {}: {error}", parent.display()));
             return false;
         }
-        if let Err(error) = crate::core::fs_atomic::save_tag(&tag, &output) {
-            dialog.error = Some(format!("Could not write {}: {error}", output.display()));
-            return false;
-        }
+        let stamp = match tag.write_atomic_bytes().and_then(|bytes| tag.save(&output, &bytes)) {
+            Ok(stamp) => stamp,
+            Err(error) => {
+                dialog.error = Some(format!("Could not write {}: {error}", output.display()));
+                return false;
+            }
+        };
 
+        let Some(source) = self.model.source() else {
+            dialog.error = Some(format!("Wrote {}, but its tags folder is not loaded", output.display()));
+            return false;
+        };
         // Built the way the folder scan builds it, so the key is the scan's
         // `file:` key: a bare display-path key cannot be read back out of the
         // entry index, and a row carrying one made the whole index fail to load.
-        let names = self
-            .model.source()
-            .map(|source| source.names.clone())
-            .unwrap_or_default();
-        let entry = match loose_file_entry(&root, &output, &names) {
+        let entry = match loose_file_entry(&root, &output, &source.names) {
             Ok(Some(entry)) => entry,
             Ok(None) => {
                 dialog.error = Some(format!(
@@ -179,7 +201,13 @@ impl Baboon {
                 return false;
             }
         };
-        self.register_created_tag(entry, tag);
+        let row = row_of(&tag, entry.group_tag, source.game, WHOLE_ROW);
+        let written = TagHandle {
+            key: store::tag_key(&source.tags, &entry),
+            tag: Arc::new(tag),
+            version: TagVersion::File(stamp),
+        };
+        self.register_created_tag(self.model.active, &entry, written, row);
         self.model.info(format!("Created {}", output.display()));
         true
     }
@@ -457,18 +485,14 @@ impl Baboon {
             source.remove_entry(key, &folder_seeds);
             source.upsert_entry(moved, &folder_seeds);
         }
-        let references = self.model.kits[kit].parsed_tags.get(key).map(|document| {
-            let mut refs = Vec::new();
-            refs.extend(crate::core::source::TagDependencies::of_tag(document.tag().root()));
-            refs
-        });
-        self.model.kits[kit].set_tag_references(key, None);
-        self.model.kits[kit].set_tag_references(&new_key, references);
-        self.model.kits[kit].field_index.invalidate();
         let KitMut { kit: kit_state, view } = self.kit_and_view(kit);
         // An unsaved new tag lives in memory and is never read from disk, so
         // no read can be in flight for it.
         let _ = super::rename_in_place::rekey_tag_in_kit(kit_state, view, key, &new_key);
+        // Made again rather than moved: the document may have been edited
+        // since, and nothing is ever saved that would bring its row up to date.
+        kit_state.forget_tag_row(key);
+        keep_row_of_unsaved_tag(kit_state, &new_key);
         self.model.kits[kit].selected_key = Some(new_key);
         Ok(format!(
             "Renamed {old_display} → {new_rel}.{extension} (unsaved)"
@@ -492,51 +516,66 @@ impl Baboon {
     /// otherwise open two tabs and steal the selection on every launch.
     pub(in crate::app) fn stash_in_memory_tag(&mut self, entry: TagEntry, tag: TagFile) {
         let key = entry.key.clone();
-        let folder_seeds = self.model.kits[self.model.active].folder_seeds();
-        if let Some(source) = self.source_mut() {
+        let kit = &mut self.model.kits[self.model.active];
+        let folder_seeds = kit.folder_seeds();
+        if let Some(source) = kit.source.as_mut() {
             source.upsert_entry(entry, &folder_seeds);
         }
-        self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
-        // Index what the new tag points at. Nothing else can: the reverse-
-        // dependency builder reads tags from their source, and this one has no
-        // source — so without this the tag is invisible to reference queries in
-        // both directions, and to the tag tree's children view.
-        let dependencies = {
-            let mut refs = Vec::new();
-            refs.extend(crate::core::source::TagDependencies::of_tag(tag.root()));
-            refs
-        };
-        self.model.kits[self.model.active].set_tag_references(&key, Some(dependencies));
-        self.model.kits[self.model.active]
-            .parsed_tags
-            .insert(key, TagDocument::modified(tag));
+        kit.entries_changed();
+        kit.parsed_tags.insert(key.clone(), TagDocument::modified(tag));
+        keep_row_of_unsaved_tag(kit, &key);
     }
 
-    pub(in crate::app) fn register_created_tag(&mut self, entry: TagEntry, tag: TagFile) {
-        let key = entry.key.clone();
-        let folder_seeds = self.model.kits[self.model.active].folder_seeds();
-        if let Some(source) = self.source_mut() {
-            source.upsert_entry(entry, &folder_seeds);
+    /// Add the tag at `entry`, whose file Baboon just wrote, to kit
+    /// `kit_index`'s browser, and open it there. `written` is the tag as that
+    /// file has it.
+    ///
+    /// `row` is what the kit keeps of it. With its references known at once it
+    /// is listed as a referrer straight away: a duplicate copies a tag's
+    /// references, and Delete on a tag the copy refers to must name the copy.
+    pub(in crate::app) fn register_created_tag(
+        &mut self,
+        kit_index: usize,
+        entry: &TagEntry,
+        written: TagHandle,
+        row: KitTagRow,
+    ) {
+        let kit = &mut self.model.kits[kit_index];
+        let folder_seeds = kit.folder_seeds();
+        if let Some(source) = kit.source.as_mut() {
+            source.upsert_entry(entry.clone(), &folder_seeds);
         }
-        self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
-        // Keyed by entry, so a stale index would answer searches without the
-        // tag that was just created.
-        self.model.kits[self.model.active].field_index.invalidate();
-        // What the new tag refers to, so it is listed as a referrer of those
-        // tags straight away. A duplicate copies a tag's references, and until
-        // the index was rebuilt Delete on a tag the copy refers to showed no
-        // references, and deleting it left the copy dangling.
-        let dependencies = {
-            let mut refs = Vec::new();
-            refs.extend(crate::core::source::TagDependencies::of_tag(tag.root()));
-            refs
+        kit.entries_changed();
+        self.record_saved_row(kit_index, entry, row);
+        self.open_written_tag(kit_index, &entry.key, written);
+    }
+
+    /// Open and select the tag at `key` in kit `kit_index`, which Baboon just
+    /// wrote and `written` holds, and say that it is there now: a level or a
+    /// model that found nothing under its name loads it.
+    pub(super) fn open_written_tag(&mut self, kit_index: usize, key: &str, written: TagHandle) {
+        // Nobody has to parse what was in hand here.
+        store::instances().offer(&written);
+        if let TagVersion::File(stamp) = &written.version
+            && let Some(path) = file_key_path(key)
+        {
+            self.model.kits[kit_index].disk.note_own_write(path, Some(*stamp));
+        }
+        let change = TagChange {
+            tag: written.key.clone(),
+            from: TagVersion::Missing,
+            to: written.version.clone(),
+            parts: ChangedParts::Whole,
+            // The kit's row of the tag came with it.
+            cause: ChangeCause::Save,
+            settled: true,
         };
-        self.model.kits[self.model.active].set_tag_references(&key, Some(dependencies));
-        self.model.kits[self.model.active]
-            .parsed_tags
-            .insert(key.clone(), TagDocument::clean(tag));
-        self.kit_and_view(self.model.active).open_tag_pane(&key);
-        self.model.kits[self.model.active].selected_key = Some(key);
+        let mut both = self.kit_and_view(kit_index);
+        both.kit.parsed_tags.insert(key.to_owned(), TagDocument::opened(written));
+        both.open_tag_pane(key);
+        both.kit.selected_key = Some(key.to_owned());
+        let kit = self.model.kits[kit_index].id;
+        self.queue_change(kit, change, Some(Arc::from(key)));
     }
 
     /// Add a tag file Baboon just wrote at `path` to kit `kit`'s browser,
@@ -548,7 +587,7 @@ impl Baboon {
         };
         let registered = register_saved_copy_in_loaded_source(source, path)?;
         if registered.is_some() {
-            self.model.kits[kit].generation = self.model.kits[kit].generation.wrapping_add(1);
+            self.model.kits[kit].entries_changed();
         }
         Ok(registered)
     }
@@ -1690,7 +1729,7 @@ pub(in crate::app) mod tests {
     fn save_as_keeps_an_original_with_unsaved_edits_open() {
         let original = container_entry(0, "objects/props/crate", "camera_track");
         let mut app = campaign_app(vec![original.clone()], &original);
-        app.model.kits[0].parsed_tags.get_mut(&original.key).unwrap().dirty.touch();
+        app.model.kits[0].parsed_tags.get_mut(&original.key).unwrap().test_touch();
 
         app.save_container_tag_as_copy(&original.key, "objects/props/crate_copy")
             .unwrap();
@@ -1735,9 +1774,11 @@ pub(in crate::app) mod tests {
         let entry = crate::core::source::loose_file_entry(&kit.root, &copy_path, &kit.names())
             .unwrap()
             .expect("the copy probes as a tag");
-        let tag = TagFile::read(&copy_path).unwrap();
+        let source = app.model.kits[0].source.as_ref().expect("a source");
+        let written = read_entry_handle(&source.source, &entry).unwrap();
+        let row = row_of(&written, entry.group_tag, source.game, WHOLE_ROW);
 
-        app.register_created_tag(entry.clone(), tag);
+        app.register_created_tag(0, &entry, written, row);
 
         let index = app.model.kits[0]
             .source
@@ -1747,7 +1788,8 @@ pub(in crate::app) mod tests {
         assert!(
             index
                 .dependents_for(render_model, "objects\\props\\crate")
-                .contains(&entry.key),
+                .iter()
+                .any(|key| key == entry.key),
             "the copy is not listed as a referrer"
         );
     }

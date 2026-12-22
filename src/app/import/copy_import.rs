@@ -14,8 +14,12 @@ use crate::core::kit_import::{
     self, Clash, Incoming, ReferenceCheck, SourceLayout, SourceTag,
 };
 use crate::core::recovery::{self, RecoveryOrigin};
+use crate::core::source::read_entry_if_it_names;
 use crate::core::tag_key::{file_entry_key, key_identity, path_identity, path_within, rel_within};
 use std::collections::BTreeSet;
+use blam_tags::ChangeCause;
+use crate::app::documents::changes::ChangedTag;
+use crate::app::documents::commit::written_changes;
 use crate::app::shell::{FolderRefactorProgress, FolderRefactorUiState};
 use crate::app::tag_ops::folder_merge_review::MergeControl;
 use std::fmt::Write as _;
@@ -438,6 +442,9 @@ pub(in crate::app) struct CopyImportDone {
     pub(in crate::app) landed: Vec<PathBuf>,
     /// The group of each of `landed`.
     pub(in crate::app) landed_groups: Vec<u32>,
+    /// What whoever shows one of `landed` is told, worked out on the worker:
+    /// it asks the disk about every one of them.
+    pub(in crate::app) written: Vec<ChangedTag>,
 }
 
 impl CopyImportDone {
@@ -876,6 +883,8 @@ impl Baboon {
             .map(|item| (item.source.clone(), item.group_tag))
             .collect();
         let game = self.model.kits[kit].source.as_ref().and_then(|source| source.game);
+        let tags = self.model.kits[kit].source.as_ref().map(|source| source.tags.clone());
+        let names = self.model.kits[kit].names.clone();
         let recovery = self.loose_recovery_context(kit);
         // A conversion ports what was converted, so the source must be as it
         // was then: a tag saved in it since would be ported from before.
@@ -914,8 +923,8 @@ impl Baboon {
                 if let Some(changed) = converted_from.as_ref().and_then(ConvertedFrom::changed) {
                     return WorkerMessage::CopyImportFinished(Err(changed));
                 }
-                WorkerMessage::CopyImportFinished(apply_copy_import(
-                    CopyTarget { root: &root, game, recovery: &recovery },
+                let mut result = apply_copy_import(
+                    CopyTarget { root: &root, game, names: &names, recovery: &recovery },
                     planned,
                     &reviewed,
                     &groups,
@@ -930,7 +939,11 @@ impl Baboon {
                             },
                         ));
                     },
-                ))
+                );
+                if let (Ok(done), Some(tags)) = (&mut result, &tags) {
+                    done.written = written_changes(tags, &done.landed, ChangeCause::Import);
+                }
+                WorkerMessage::CopyImportFinished(result)
             },
             |error| WorkerMessage::CopyImportFinished(Err(format!("The port crashed: {error}"))),
         );
@@ -1024,11 +1037,11 @@ impl Baboon {
                 summary,
             })
             .or(held);
-        self.refresh_after_import(kit, ctx);
+        self.import_landed(kit, std::mem::take(&mut done.written), ctx);
         self.reveal_imported(kit, &root, &landing, &done.landed, ctx);
         // A replaced tag open with unsaved edits closes, as its row said:
         // those edits were for the tag that is now in the recovery folder.
-        // One without edits reloads by itself, as any changed file does.
+        // One without edits is read again, as any changed file is.
         if let Some(index) = self.model.kit_index(kit) {
             let replaced: HashSet<String> = done
                 .replaced
@@ -1121,13 +1134,15 @@ impl Baboon {
 }
 
 /// What Fix Dependencies of Ported Tags did: a summary, or why it stopped
-/// (saying what it had fixed by then); the log of every reference it changed,
-/// kept either way since a stopped run's fixes stay written; and the port's
-/// Undo, handed back with the fixes in it.
+/// (saying what it had fixed by then); the log of every reference it changed
+/// and what whoever shows one of the tags is told, kept either way since a
+/// stopped run's fixes stay written; and the port's Undo, handed back with
+/// the fixes in it.
 pub(in crate::app) struct PortedFix {
     pub(in crate::app) kit: KitId,
     pub(in crate::app) result: Result<String, String>,
     pub(in crate::app) log: Vec<String>,
+    pub(in crate::app) written: Vec<ChangedTag>,
     pub(in crate::app) undo: Option<ImportUndo>,
 }
 
@@ -1202,6 +1217,7 @@ impl Baboon {
         };
         let names = self.model.kits[index].names.clone();
         let game = self.model.kits[index].source.as_ref().and_then(|source| source.game);
+        let tags = self.model.kits[index].source.as_ref().map(|source| source.tags.clone());
         let undo = self.import.undo.take_if(|undo| undo.kit == kit);
         self.import.undo_lost = false;
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
@@ -1216,15 +1232,20 @@ impl Baboon {
                 let candidates =
                     crate::app::references::build_dependency_candidate_index(&entries, &names);
                 drop(entries);
-                WorkerMessage::PortedDependenciesFixed(fix_ported_dependencies_job(
+                let (mut done, rewritten) = fix_ported_dependencies_job(
                     kit, &landed, &root, &names, &candidates, game, undo,
-                ))
+                );
+                if let Some(tags) = &tags {
+                    done.written = written_changes(tags, &rewritten, ChangeCause::Import);
+                }
+                WorkerMessage::PortedDependenciesFixed(done)
             },
             move |error| {
                 WorkerMessage::PortedDependenciesFixed(PortedFix {
                     kit,
                     result: Err(format!("Fixing the dependencies crashed: {error}")),
                     log: Vec::new(),
+                    written: Vec::new(),
                     undo: None,
                 })
             },
@@ -1261,13 +1282,14 @@ impl Baboon {
         if !lines.is_empty() {
             self.push_terminal_lines_in(done.kit, lines);
         }
-        self.refresh_after_import(done.kit, ctx);
+        self.import_landed(done.kit, done.written, ctx);
     }
 }
 
 /// Fix each ported tag's references that don't resolve, where the kit has
 /// exactly one tag of that name and type, keeping each rewritten tag's
 /// original in the port's journal so its Undo still takes everything back.
+/// The files it rewrote come back beside what it did.
 fn fix_ported_dependencies_job(
     kit: KitId,
     landed: &[(PathBuf, u32)],
@@ -1276,7 +1298,7 @@ fn fix_ported_dependencies_job(
     candidates: &HashMap<(u32, String), Vec<String>>,
     game: Option<GameId>,
     mut undo: Option<ImportUndo>,
-) -> PortedFix {
+) -> (PortedFix, Vec<PathBuf>) {
     // Changed since the port: undoing could no longer put it all back, so
     // this goes ahead without it.
     if undo.as_ref().is_some_and(|undo| undo.journal.changed_since().is_some()) {
@@ -1288,6 +1310,7 @@ fn fix_ported_dependencies_job(
         .filter(|path| path.is_file());
     let (mut fixed, mut tags, mut unresolved, mut ambiguous) = (0, 0, 0, 0);
     let mut lines = Vec::new();
+    let mut rewritten = Vec::new();
     let result = (|| -> Result<(), String> {
         for (path, group) in landed {
             if !path.is_file() {
@@ -1321,6 +1344,7 @@ fn fix_ported_dependencies_job(
             }
             crate::core::fs_atomic::save_tag(&tag, path)
                 .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+            rewritten.push(path.clone());
             fixed += report.fixed;
             tags += 1;
         }
@@ -1355,7 +1379,7 @@ fn fix_ported_dependencies_job(
         }
         summary
     });
-    PortedFix { kit, result, log: lines, undo }
+    (PortedFix { kit, result, log: lines, written: Vec::new(), undo }, rewritten)
 }
 
 /// The error of a Fix Dependencies run that stopped after fixing `fixed`
@@ -1820,12 +1844,14 @@ fn alongside_path(rel: &str, folder: &str) -> String {
     kept.into_iter().chain(std::iter::once(name)).collect::<Vec<_>>().join(&tag_path::SEPARATOR.to_string())
 }
 
-/// The kit a port copies into: its tags folder, its game, and where the
-/// journal that can undo the copy is kept (or why there is none).
+/// The kit a port copies into: its tags folder, its game, the names of its
+/// groups, and where the journal that can undo the copy is kept (or why there
+/// is none).
 #[derive(Clone, Copy)]
 struct CopyTarget<'a> {
     root: &'a Path,
     game: Option<GameId>,
+    names: &'a TagNameIndex,
     recovery: &'a Result<(PathBuf, RecoveryOrigin), String>,
 }
 
@@ -1841,7 +1867,7 @@ fn apply_copy_import(
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(String, f32),
 ) -> Result<CopyImportDone, String> {
-    let CopyTarget { root, game, recovery } = target;
+    let CopyTarget { root, game, names, recovery } = target;
     for (path, info) in reviewed {
         if !disk::fingerprint(path).is_ok_and(|now| now.same_contents(info)) {
             return Err(format!(
@@ -1862,7 +1888,10 @@ fn apply_copy_import(
                 .then(|| ((*group, from.to_ascii_lowercase()), to.to_owned()))
         })
         .collect();
-    let needles = rewrite_reference_needles(&rewrites);
+    // One path may stand for tags of several groups.
+    let needles: BTreeSet<&str> =
+        rewrites.keys().map(|(_, from)| from.as_str()).filter(|from| !from.is_empty()).collect();
+    let needles: Vec<&str> = needles.into_iter().collect();
     let definitions_root = locate_definitions_root();
     let schema = game
         .map(|game| crate::core::bundled::dependency_schema_path(&definitions_root, game.as_str()))
@@ -1933,8 +1962,12 @@ fn apply_copy_import(
         if needles.is_empty() {
             return Ok(());
         }
-        // Built once for the whole run, not once per copied tag.
-        let finders = ReferenceNeedles::new(&needles);
+        // The copies are read as the kit reads its own tags.
+        let kit = TagSource::LooseFolder {
+            root: root.to_path_buf(),
+            game,
+            definitions_root,
+        };
         for (done, file) in planned.plan.files.iter().enumerate() {
             report(true, done);
             if cancelled() {
@@ -1943,18 +1976,19 @@ fn apply_copy_import(
             let Some(group) = groups.get(&file.source).copied() else {
                 continue;
             };
-            let bytes = fs::read(&file.target)
-                .map_err(|e| format!("Could not read {}: {e}", file.target.display()))?;
-            if !finders.found_in(&bytes) {
+            let relative = file.target.strip_prefix(root).unwrap_or(&file.target);
+            let copy = TagEntry {
+                key: file_entry_key(&file.target),
+                display_path: tag_path::relative_tag_path(relative),
+                group_tag: group,
+                group_name: crate::core::source::indexed_group_name(names, group),
+                location: TagEntryLocation::LooseFile(file.target.clone()),
+            };
+            let Some(mut tag) = read_entry_if_it_names(&kit, &copy, &needles)
+                .map_err(|e| format!("Could not read {}: {e:#}", file.target.display()))?
+            else {
                 continue;
-            }
-            let mut tag = crate::core::source::read_tag_at_path(
-                &file.target,
-                game,
-                Some(&definitions_root),
-                group,
-            )
-            .map_err(|e| format!("Could not read {}: {e}", file.target.display()))?;
+            };
             let (changed, rebuild_error) =
                 rewrite_references_and_dependencies(&mut tag, &rewrites, schema.as_deref())
                     .map_err(|e| format!("Could not rewrite {}: {e}", file.target.display()))?;
@@ -2015,6 +2049,7 @@ fn apply_copy_import(
         missing: 0,
         undo,
         recovery_batch: recovery_tree.as_ref().and_then(|tree| tree.parent()).map(Path::to_path_buf),
+        written: Vec::new(),
     })
 }
 
@@ -2269,7 +2304,12 @@ mod tests {
         let groups = items.iter().map(|item| (item.source.clone(), item.group_tag)).collect();
         let heard = std::cell::RefCell::new(Vec::new());
         apply_copy_import(
-            CopyTarget { root: &destination.root, game: Some(GameId::Halo3), recovery: &Err("no recovery needed".into()) },
+            CopyTarget {
+                root: &destination.root,
+                game: Some(GameId::Halo3),
+                names: &names,
+                recovery: &Err("no recovery needed".into()),
+            },
             planned,
             &[],
             &groups,
@@ -2345,8 +2385,7 @@ mod tests {
             .parsed_tags
             .get_mut(&key)
             .unwrap()
-            .dirty
-            .touch();
+            .test_touch();
         review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         let flagged = {
             let review = dialog(&app).copy.review.as_ref().unwrap();
@@ -2395,7 +2434,7 @@ mod tests {
         assert!(dialog(&app).copy.review.as_ref().unwrap().unsaved.iter().all(|unsaved| !unsaved));
         choose_all(&mut app, Choice::Replace);
         // Edited after the review saw it clean.
-        app.model.kits[app.model.active].parsed_tags.get_mut(&key).unwrap().dirty.touch();
+        app.model.kits[app.model.active].parsed_tags.get_mut(&key).unwrap().test_touch();
         import(&mut app);
         let error = dialog(&app).error.clone().unwrap_or_default();
         assert!(error.contains("unsaved changes made since the check"), "{error:?}");
@@ -2495,7 +2534,12 @@ mod tests {
         let groups = items.iter().map(|item| (item.source.clone(), item.group_tag)).collect();
         let calls = std::cell::Cell::new(0);
         let error = apply_copy_import(
-            CopyTarget { root: &destination.root, game: Some(GameId::Halo3), recovery: &Err("no recovery needed".into()) },
+            CopyTarget {
+                root: &destination.root,
+                game: Some(GameId::Halo3),
+                names: &names,
+                recovery: &Err("no recovery needed".into()),
+            },
             planned,
             &[],
             &groups,

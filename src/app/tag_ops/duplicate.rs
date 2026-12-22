@@ -1,14 +1,19 @@
 //! Tag duplication workflows.
-//! Loose files are copied synchronously on the UI thread; Campaign Evolved
-//! package duplication is snapshot/worker/UI-result work because it mutates a
-//! mounted IoStore container in place.
+//! Both kinds read, write and read back on a worker, from what the UI thread
+//! hands it, and register the copy once it is there. A loose tag's file is
+//! copied beside it; a Campaign Evolved duplicate changes a mounted IoStore
+//! container in place, so it holds that container's write lease meanwhile.
 
 use super::*;
+use super::new_tag::WHOLE_ROW;
+use crate::app::mods::container_write::remake_reader;
 use crate::core::created_tags::{CreatedTagOrigin, package_id_for};
+use crate::core::source::{KitTagRow, row_of, store};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use blam_tags::TagHandle;
 use blam_tags::iostore::parse_ublock_stem;
 
 use crate::core::created_tags::{create_duplicate_backup, reset_readonly_and_remove, write_create_new};
@@ -26,15 +31,17 @@ struct ContainerDuplicateWorkerInput {
     root: PathBuf,
     containers: Vec<crate::core::source::MountedContainer>,
     target_container: usize,
-    /// The paired `.uasset`, read on the UI thread through the path the mount
-    /// recorded rather than one reassembled from the payload's name.
-    wrapper_bytes: Vec<u8>,
+    /// The game of the workspace, which names the groups of its tags.
+    game: Option<GameId>,
+    /// The `.ubulk` being copied, in the target container.
+    source_rel_path: String,
+    /// Its `.uasset`, by the path the mount recorded rather than one
+    /// reassembled from the payload's name.
+    wrapper: ResolvedUasset,
     /// What the resolution actually settled on, carried so a failure names it.
     diagnostics: DuplicateDiagnostics,
     group_tag: u32,
     group_name: String,
-    /// The tag body to write: the stored bytes, or the open document's tag
-    /// with its unsaved edits, serialized on the worker.
     body: DuplicateBody,
     paths: ContainerDuplicatePaths,
     target_label: String,
@@ -398,45 +405,44 @@ pub(in crate::app) fn container_duplicate_index_key(group_tag: u32, rel_path: &s
         .map(|logical| crate::core::source::container_ref_key(group_tag, &logical))
 }
 
-/// What a duplicate writes as the tag body.
+/// What a duplicate writes as the tag body, made into bytes on its worker.
 #[derive(Clone)]
 enum DuplicateBody {
     /// The tag as stored, byte for byte.
-    Stored(Vec<u8>),
-    /// The open document's tag with its unsaved edits, shared rather than
-    /// serialized on the UI thread.
-    Edited(std::sync::Arc<TagFile>),
+    Stored,
+    /// The open document's tag with its unsaved edits, shared.
+    Edited(Arc<TagFile>),
 }
 
 impl DuplicateBody {
+    /// `document`'s tag when it has unsaved edits, else the stored one. Reads
+    /// the document, never changes it.
+    fn of(document: Option<&TagDocument>) -> Self {
+        match document.filter(|document| document.dirty.is_set()) {
+            Some(document) => Self::Edited(document.share().0),
+            None => Self::Stored,
+        }
+    }
+
     /// Whether [`Self::into_bytes`] would succeed, asked without serializing:
     /// the error it would return otherwise.
     fn check_writable(&self) -> Result<(), String> {
         match self {
-            Self::Stored(_) => Ok(()),
+            Self::Stored => Ok(()),
             Self::Edited(tag) => tag
                 .check_writable()
                 .map_err(|error| format!("Could not serialize current edits: {error}")),
         }
     }
 
-    /// The bytes to write.
-    fn into_bytes(self) -> Result<Vec<u8>, String> {
+    /// The bytes to write; `read_stored` reads the stored tag's.
+    fn into_bytes(self, read_stored: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
         match self {
-            Self::Stored(bytes) => Ok(bytes),
+            Self::Stored => read_stored(),
             Self::Edited(tag) => tag
                 .write_to_bytes()
                 .map_err(|error| format!("Could not serialize current edits: {error}")),
         }
-    }
-}
-
-/// The body a duplicate writes: `document`'s tag when it has unsaved edits,
-/// else `stored_bytes`. Reads the document, never changes it.
-fn select_duplicate_body(stored_bytes: Vec<u8>, document: Option<&TagDocument>) -> DuplicateBody {
-    match document.filter(|document| document.dirty.is_set()) {
-        Some(document) => DuplicateBody::Edited(document.share().0),
-        None => DuplicateBody::Stored(stored_bytes),
     }
 }
 
@@ -581,18 +587,11 @@ fn apply_container_duplicate_source_state(
     // Sorted, not pushed (upsert_entry keeps a container's list in
     // `natural_key` order): the browser draws a folder in entry-vector order,
     // so a pushed copy would land at the bottom of its folder instead of
-    // beside the tag it was duplicated from. Its references are recorded by
-    // the caller through `Kit::set_tag_references`, so a reference build
-    // running now hears of the copy too.
+    // beside the tag it was duplicated from. What it refers to is recorded by
+    // the caller through `Kit::set_tag_row`, so a reference build running now
+    // hears of the copy too.
     source.upsert_entry(entry.clone(), pending_folders);
     Ok(())
-}
-
-fn register_clean_duplicate_document(mut kit: KitMut, entry: TagEntry, tag: TagFile) {
-    let key = entry.key;
-    kit.kit.parsed_tags.insert(key.clone(), TagDocument::clean(tag));
-    kit.open_tag_pane(&key);
-    kit.kit.selected_key = Some(key);
 }
 
 fn lower_priority_container_indices(target: usize, count: usize) -> impl Iterator<Item = usize> {
@@ -629,25 +628,54 @@ pub(in crate::app) fn backup_paths_text(backup: &DuplicateBackupPaths) -> String
     )
 }
 
-fn parse_duplicate_body(
-    bytes: &[u8],
-    source: &TagSource,
-    entry: &TagEntry,
-) -> Result<TagFile, String> {
-    match source {
-        TagSource::LooseFolder {
-            game,
-            definitions_root,
-            ..
-        } => crate::core::source::read_tag_from_bytes(
-            bytes,
-            *game,
-            Some(definitions_root),
-            entry.group_tag,
-        )
-        .map_err(|error| format!("Could not parse duplicate bytes: {error:#}")),
-        _ => crate::core::source::read_tag_from_bytes(bytes, None, None, entry.group_tag)
-            .map_err(|error| format!("Could not parse duplicate bytes: {error:#}")),
+/// What the worker of a loose duplicate works from.
+struct LooseDuplicateJob {
+    source: TagSource,
+    /// Which of its kit's sources that is ([`Kit::source_session`]).
+    session: u64,
+    names: TagNameIndex,
+    game: Option<GameId>,
+    original: TagEntry,
+    original_file: PathBuf,
+    body: DuplicateBody,
+    destination: PathBuf,
+    new_leaf: String,
+}
+
+/// A loose tag's copy, written and read back.
+pub(in crate::app) struct LooseDuplicate {
+    /// The kit's source the copy was made in.
+    session: u64,
+    /// The display path of the tag that was copied.
+    original: String,
+    file: PathBuf,
+    entry: TagEntry,
+    /// The copy as its file has it.
+    written: TagHandle,
+    row: KitTagRow,
+}
+
+fn run_loose_duplicate(job: LooseDuplicateJob) -> Result<LooseDuplicate, String> {
+    let LooseDuplicateJob { source, session, names, game, original, original_file, body, destination, new_leaf } = job;
+    let bytes = body.into_bytes(|| {
+        fs::read(&original_file).map_err(|error| format!("Could not read {}: {error}", original_file.display()))
+    })?;
+    write_create_new(&destination, &bytes)?;
+    let read_back = || -> Result<(TagEntry, TagHandle), String> {
+        let entry = loose_duplicate_entry(&source, &original, &names, &destination, &new_leaf)?;
+        let written =
+            read_entry_handle(&source, &entry).map_err(|error| format!("Could not read the copy back: {error:#}"))?;
+        Ok((entry, written))
+    };
+    match read_back() {
+        Ok((entry, written)) => {
+            let row = row_of(&written, entry.group_tag, game, WHOLE_ROW);
+            Ok(LooseDuplicate { session, original: original.display_path, file: destination, entry, written, row })
+        }
+        Err(error) => {
+            reset_readonly_and_remove(&destination);
+            Err(error)
+        }
     }
 }
 
@@ -682,9 +710,8 @@ impl Baboon {
         match entry.location {
             TagEntryLocation::LooseFile(_) => {
                 self.dialogs.close::<RenameTagState>();
-                match self.duplicate_loose_tag(&entry, &new_leaf) {
-                    Ok(()) => {}
-                    Err(error) => self.model.error(error),
+                if let Err(error) = self.start_loose_duplicate(&entry, &new_leaf) {
+                    self.model.error(error);
                 }
             }
             TagEntryLocation::Container { .. } => {
@@ -701,54 +728,67 @@ impl Baboon {
         }
     }
 
-    fn duplicate_loose_tag(&mut self, entry: &TagEntry, new_leaf: &str) -> Result<(), String> {
-        let TagEntryLocation::LooseFile(source_path) = &entry.location else {
+    /// Copy the loose tag at `entry` to `new_leaf` beside it, on a worker.
+    fn start_loose_duplicate(&mut self, entry: &TagEntry, new_leaf: &str) -> Result<(), String> {
+        let TagEntryLocation::LooseFile(original_file) = &entry.location else {
             return Err("Only loose-file tags can use the loose duplicate path".to_owned());
         };
-        let destination = loose_duplicate_destination(source_path, new_leaf)?;
-        // Read with the source borrowed, not copied: cloning the source kind
-        // and the name index to call functions that only read them was a copy
-        // of the whole index per duplicate. Nothing here changes the model.
-        let (parsed, duplicate_entry) = {
-            let source = self.model.source().ok_or("No tag source is loaded")?;
-            let document = self.model.kits[self.model.active].parsed_tags.get(&entry.key);
-            let is_dirty = document.is_some_and(|document| document.dirty.is_set());
-            let stored_bytes = if is_dirty {
-                Vec::new()
-            } else {
-                fs::read(source_path)
-                    .map_err(|error| format!("Could not read {}: {error}", source_path.display()))?
-            };
-            let bytes = select_duplicate_body(stored_bytes, document).into_bytes()?;
-            write_create_new(&destination, &bytes)?;
-            let parsed = match parse_duplicate_body(&bytes, &source.source, entry) {
-                Ok(tag) => tag,
-                Err(error) => {
-                    reset_readonly_and_remove(&destination);
-                    return Err(error);
-                }
-            };
-            let duplicate_entry =
-                match loose_duplicate_entry(&source.source, entry, &source.names, &destination, new_leaf) {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        reset_readonly_and_remove(&destination);
-                        return Err(error);
-                    }
-                };
-            (parsed, duplicate_entry)
+        let destination = loose_duplicate_destination(original_file, new_leaf)?;
+        let kit = &self.model.kits[self.model.active];
+        let source = kit.source.as_ref().ok_or("No tag source is loaded")?;
+        let job = LooseDuplicateJob {
+            source: source.source.clone(),
+            session: kit.source_session,
+            names: source.names.clone(),
+            game: source.game,
+            original: entry.clone(),
+            original_file: original_file.clone(),
+            body: DuplicateBody::of(kit.parsed_tags.get(&entry.key)),
+            destination,
+            new_leaf: new_leaf.to_owned(),
         };
-        let duplicate_key = duplicate_entry.key.clone();
-        self.register_created_tag(duplicate_entry, parsed);
-        // Expand and scroll to the copy so it is visible beside the tag it came
-        // from, rather than only selected somewhere in a collapsed tree.
-        self.reveal_in_browser(&duplicate_key);
-        self.model.info(format!(
-            "Duplicated {} → {}",
-            entry.display_path,
-            destination.display()
-        ));
+        let stamp = self.model.kit_stamp();
+        self.model.info(format!("Duplicating {}…", entry.display_path));
+        self.spawn_job(
+            move || WorkerMessage::LooseDuplicateFinished { stamp, result: run_loose_duplicate(job).map(Box::new) },
+            move |error| WorkerMessage::LooseDuplicateFinished {
+                stamp,
+                result: Err(format!("The duplicate crashed: {error}")),
+            },
+        );
         Ok(())
+    }
+
+    /// Applies `WorkerMessage::LooseDuplicateFinished`. The copy is on disk
+    /// whatever became of the workspace; it is shown only in the one it was
+    /// made in, with the source it was made from still loaded.
+    pub(in crate::app) fn handle_loose_duplicate_finished(
+        &mut self,
+        stamp: KitStamp,
+        result: Result<Box<LooseDuplicate>, String>,
+    ) {
+        let done = match result {
+            Ok(done) => *done,
+            Err(error) => {
+                self.model.error(error);
+                return;
+            }
+        };
+        let LooseDuplicate { session, original, file, entry, written, row } = done;
+        // By source, not by generation: any entry that came or went while the
+        // worker wrote moves that, and the copy belongs in the list all the same.
+        let kit_index =
+            self.model.kit_index(stamp.kit).filter(|&index| self.model.kits[index].source_session == session);
+        if let Some(kit_index) = kit_index {
+            self.register_created_tag(kit_index, &entry, written, row);
+            // Expand and scroll to the copy so it is visible beside the tag it
+            // came from, rather than only selected somewhere in a collapsed
+            // tree; but not in a workspace the user moved away from.
+            if self.model.active == kit_index {
+                self.reveal_in_browser(&entry.key);
+            }
+        }
+        self.model.info(format!("Duplicated {original} → {}", file.display()));
     }
 
     pub(in crate::app) fn start_container_duplicate(
@@ -796,19 +836,20 @@ impl Baboon {
             self.model.error(error);
             return;
         }
-        // Everything the write needs is read here, on the UI thread, against
-        // the mount as it stands. Resolving the wrapper before the worker
-        // starts is what lets a failure be reported with the paths that were
-        // actually used rather than the ones that were displayed.
+        // What the worker reads and writes is decided here, against the mount
+        // as it stands. Resolving the wrapper before the worker starts is what
+        // lets a failure be reported with the paths that were actually used
+        // rather than the ones that were displayed.
         let (
             root,
             containers,
+            game,
             target_utoc,
             target_label,
             is_mod,
             entry_count_before,
             body,
-            wrapper_bytes,
+            wrapper,
             diagnostics,
         ) = {
             let Some(source) = self.model.source() else {
@@ -841,35 +882,7 @@ impl Baboon {
                     return;
                 }
             };
-            let wrapper = match read_effective_wrapper(containers, &resolved) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    self.model.error(error);
-                    return;
-                }
-            };
-            let is_dirty = self.model.kits[self.model.active]
-                .parsed_tags
-                .get(key)
-                .is_some_and(|document| document.dirty.is_set());
-            let stored_bytes = if is_dirty {
-                Vec::new()
-            } else {
-                match target.archive.read(&source_rel_path) {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        self.model.error(format!(
-                            "Could not read {} from {}: {error}",
-                            source_rel_path, target.chunk_label
-                        ));
-                        return;
-                    }
-                }
-            };
-            let body = select_duplicate_body(
-                stored_bytes,
-                self.model.kits[self.model.active].parsed_tags.get(key),
-            );
+            let body = DuplicateBody::of(self.model.kits[self.model.active].parsed_tags.get(key));
             // Refused here, before the lease, if the edits cannot be written:
             // the worker's own serialize then cannot fail.
             if let Err(error) = body.check_writable() {
@@ -881,7 +894,7 @@ impl Baboon {
                 source_container: target_container,
                 source_container_label: target.chunk_label.clone(),
                 source_utoc: target.utoc_path.clone(),
-                source_ubulk: source_rel_path,
+                source_ubulk: source_rel_path.clone(),
                 source_uasset: resolved.rel_path.clone(),
                 source_uasset_container: containers
                     .get(resolved.container)
@@ -903,12 +916,13 @@ impl Baboon {
             (
                 root.clone(),
                 containers.clone(),
+                source.game,
                 target.utoc_path.clone(),
                 target.chunk_label.clone(),
                 target.is_mod,
                 target.archive.chunk_count(),
                 body,
-                wrapper,
+                resolved,
                 diagnostics,
             )
         };
@@ -938,7 +952,9 @@ impl Baboon {
             root,
             containers,
             target_container,
-            wrapper_bytes,
+            game,
+            source_rel_path,
+            wrapper,
             diagnostics,
             group_tag: entry.group_tag,
             group_name: entry
@@ -1054,7 +1070,7 @@ impl Baboon {
         // Read before the source borrow: the tree rebuild below has to re-apply
         // the workspace's pending folders, and `source` holds `kits[kit_index]`.
         let folder_seeds = self.model.kits[kit_index].folder_seeds();
-        {
+        let (tag_key, version) = {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
                 self.model.warning("Duplicate completed after its source was unloaded");
                 self.note_ledger_error(ledger_error.as_deref());
@@ -1093,15 +1109,12 @@ impl Baboon {
             {
                 target.archive = result.archive;
             }
-        }
+            remake_reader(source);
+            let name = store::tag_file_name(&source.source, &result.entry);
+            (store::tag_key(&source.tags, &result.entry), source.tags.store().backend().tag_version(&name))
+        };
         let entry = result.entry;
         let key = entry.key.clone();
-        // What the copy refers to. Through the kit rather than straight into
-        // the index, so a reference build running now carries the copy into
-        // the index it installs instead of dropping it.
-        let mut dependencies = Vec::new();
-        dependencies.extend(crate::core::source::TagDependencies::of_tag(result.tag.root()));
-        self.model.kits[kit_index].set_tag_references(&key, Some(dependencies));
         // Stashed straight away, so the copy is in the next Export Mod whether
         // or not anyone edits it. The document stays clean: the bytes are
         // already in the container. A tag that will not re-serialize is simply
@@ -1110,11 +1123,13 @@ impl Baboon {
         if let Ok(bytes) = result.tag.write_to_bytes() {
             self.stash_authored_tag(kit_index, &entry, result.package.clone(), bytes, 0.0);
         }
-        self.model.kits[kit_index].generation = self.model.kits[kit_index].generation.wrapping_add(1);
-        // The field-value index is keyed by entry, so it has to be rebuilt
-        // before the next search can see the copy.
-        self.model.kits[kit_index].field_index.invalidate();
-        register_clean_duplicate_document(self.kit_and_view(kit_index), entry, result.tag);
+        let kit = &mut self.model.kits[kit_index];
+        kit.entries_changed();
+        // Through the kit rather than straight into the index, so a reference
+        // build running now carries the copy into the index it installs
+        // instead of dropping it.
+        kit.set_tag_row(&key, result.row);
+        self.open_written_tag(kit_index, &key, TagHandle { tag: Arc::new(result.tag), key: tag_key, version });
         // Expand and scroll to the copy, but only when its workspace is the one
         // on screen: revealing forces Folders mode and clears the filter, which
         // has no business happening in a workspace the user moved away from.
@@ -1169,21 +1184,29 @@ impl Baboon {
 fn run_container_duplicate(
     mut input: ContainerDuplicateWorkerInput,
 ) -> Result<ContainerDuplicateResult, InPlaceWriteFailure> {
-    let wrapper = &input.wrapper_bytes;
-    let body_bytes = std::mem::replace(&mut input.body, DuplicateBody::Stored(Vec::new()))
-        .into_bytes()
-        .map_err(InPlaceWriteFailure::unwritten)?;
-    TagFile::read_from_bytes(&body_bytes).map_err(|error| {
-        InPlaceWriteFailure::unwritten(format!("Could not parse duplicate body before mutation: {error}"))
-    })?;
+    // Out of the input, so that the document's tag is let go of as soon as it
+    // is serialized: an edit while it is held copies the whole tag.
+    let body = std::mem::replace(&mut input.body, DuplicateBody::Stored);
     let target = input
         .containers
         .get(input.target_container)
         .ok_or_else(|| InPlaceWriteFailure::unwritten("Container provenance is stale"))?;
+    let wrapper =
+        read_effective_wrapper(&input.containers, &input.wrapper).map_err(InPlaceWriteFailure::unwritten)?;
+    let body_bytes = body
+        .into_bytes(|| {
+            target.archive.read(&input.source_rel_path).map_err(|error| {
+                format!("Could not read {} from {}: {error}", input.source_rel_path, target.chunk_label)
+            })
+        })
+        .map_err(InPlaceWriteFailure::unwritten)?;
+    TagFile::read_from_bytes(&body_bytes).map_err(|error| {
+        InPlaceWriteFailure::unwritten(format!("Could not parse duplicate body before mutation: {error}"))
+    })?;
     let backup = create_duplicate_backup(&target.utoc_path).map_err(InPlaceWriteFailure::unwritten)?;
     let archive = target.archive.clone();
     let request = blam_tags::iostore::container::writer::InPlaceTagDuplicate {
-        source_uasset: wrapper,
+        source_uasset: &wrapper,
         tag_bytes: &body_bytes,
         destination_package_path: &input.paths.package,
         destination_uasset_path: &input.paths.uasset,
@@ -1229,6 +1252,7 @@ fn run_container_duplicate(
             backup_paths_text(&backup)
         ))
     })?;
+    let row = row_of(&tag, input.group_tag, input.game, WHOLE_ROW);
     let chunk_label = target.chunk_label.clone();
     let entry = TagEntry {
         key: crate::core::source::container_entry_key(&chunk_label, &input.paths.ubulk),
@@ -1265,6 +1289,7 @@ fn run_container_duplicate(
         archive: Arc::new(reopened),
         entry,
         tag,
+        row,
         package: input.paths.package,
         uasset_path: input.paths.uasset,
         ubulk_path: input.paths.ubulk,
@@ -1278,7 +1303,6 @@ fn run_container_duplicate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::kits::{KitMut, KitView};
     use crate::core::source::ContainerPackageIndex;
 
     /// A duplicate whose workspace closed while the pak was rewritten is still
@@ -1327,6 +1351,7 @@ mod tests {
                 location: TagEntryLocation::Container { container: 0, rel_path: UBULK.to_owned() },
             },
             tag,
+            row: KitTagRow::default(),
             package: "/Game/Tags/objects/copy-biped".to_owned(),
             uasset_path: "Meteorite/Content/Tags/objects/copy-biped.uasset".to_owned(),
             ubulk_path: UBULK.to_owned(),
@@ -1611,22 +1636,20 @@ mod tests {
     #[test]
     fn duplicate_bytes_keep_stored_bytes_and_do_not_mutate_document_state() {
         let stored = b"stored bytes with original layout";
-        assert_eq!(select_duplicate_body(stored.to_vec(), None).into_bytes().unwrap(), stored);
+        let read_stored = || Ok(stored.to_vec());
+        assert_eq!(DuplicateBody::of(None).into_bytes(read_stored).unwrap(), stored);
 
         let clean_tag = test_tag();
         let clean_document = TagDocument::clean(clean_tag);
-        assert_eq!(
-            select_duplicate_body(stored.to_vec(), Some(&clean_document)).into_bytes().unwrap(),
-            stored
-        );
+        assert_eq!(DuplicateBody::of(Some(&clean_document)).into_bytes(read_stored).unwrap(), stored);
 
         let dirty_tag = test_tag();
         let dirty_document = TagDocument::modified(dirty_tag);
         let before = dirty_document.tag().write_to_bytes().unwrap();
         let revision = dirty_document.dirty.revision();
-        let body = select_duplicate_body(Vec::new(), Some(&dirty_document));
+        let body = DuplicateBody::of(Some(&dirty_document));
         assert!(matches!(&body, DuplicateBody::Edited(tag) if std::ptr::eq(&**tag, dirty_document.tag())), "the document's tag, shared");
-        let copied = body.into_bytes().unwrap();
+        let copied = body.into_bytes(|| panic!("the stored tag is not read")).unwrap();
         assert_eq!(copied, before);
         assert!(dirty_document.dirty.is_set());
         assert_eq!(dirty_document.dirty.revision(), revision);
@@ -1814,18 +1837,16 @@ mod tests {
         let group_tag = test_tag().header.group_tag;
         let source_entry = test_entry("source", "objects\\source.model", group_tag);
         let destination_entry = test_entry("destination", "objects\\new_copy.model", group_tag);
-        let mut source = container_source(vec![source_entry.clone()]);
-        let mut kit = Kit::empty(KitId(41), TagNameIndex::default());
-        let source_tag = test_tag();
-        let source_document = TagDocument::modified(source_tag);
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(container_source(vec![source_entry.clone()]));
+        let source_document = TagDocument::modified(test_tag());
         let source_before = source_document.tag().write_to_bytes().unwrap();
         let source_revision = source_document.dirty.revision();
-        kit.parsed_tags
-            .insert(source_entry.key.clone(), source_document);
-        let destination_tag = test_tag();
+        app.model.kits[0].parsed_tags.insert(source_entry.key.clone(), source_document);
 
+        let source = app.model.kits[0].source.as_mut().unwrap();
         apply_container_duplicate_source_state(
-            &mut source,
+            source,
             DuplicatePlacement {
                 target_container: 0,
                 package: "/Game/Tags/Objects/new_copy-model",
@@ -1837,13 +1858,15 @@ mod tests {
             &[],
         )
         .unwrap();
-        let mut view = KitView::for_test(&kit);
-        register_clean_duplicate_document(
-            KitMut::new(&mut kit, &mut view),
-            destination_entry.clone(),
-            destination_tag,
-        );
+        let written = TagHandle {
+            tag: Arc::new(test_tag()),
+            key: store::tag_key(&source.tags, &destination_entry),
+            version: blam_tags::TagVersion::File(TagFileStamp::unknown()),
+        };
+        app.open_written_tag(0, &destination_entry.key, written);
 
+        let kit = &app.model.kits[0];
+        let source = kit.source.as_ref().unwrap();
         assert_eq!(source.entries.len(), 2);
         let TagSource::IoStoreContainerSet { index, .. } = &source.source else {
             panic!("test source must be a container source");
@@ -1863,6 +1886,45 @@ mod tests {
             kit.selected_key.as_deref(),
             Some(destination_entry.key.as_str())
         );
+    }
+
+    /// A loose duplicate copies the file as it is, opens as a saved tag, and is
+    /// known to the kit at once: nothing has to read it again for a search or
+    /// for the list of what refers to a tag.
+    #[test]
+    fn a_loose_duplicate_opens_saved_and_known_to_its_kit() {
+        use crate::app::loose_fixture::{LooseKit, app, group_tag, pump_until, set_reference};
+        let kit = LooseKit::new("loose-duplicate", "halo3_mcc");
+        let render_model = group_tag("halo3_mcc", "render_model");
+        kit.write_mcc("objects\\crate", "render_model", |_| {});
+        let model = kit.write_mcc("objects\\crate", "model", |tag| {
+            set_reference(tag, "render model", render_model, "objects\\crate")
+        });
+        let mut app = app();
+        kit.install_indexed(&mut app);
+        let original = app.model.kits[0].entry_for_key(&kit.key("objects\\crate.model")).cloned().expect("its entry");
+
+        app.start_loose_duplicate(&original, "crate_copy").unwrap();
+        pump_until(&mut app, "the copy", |app| !app.model.kits[0].parsed_tags.is_empty());
+
+        let copy = kit.path("objects\\crate_copy.model");
+        let key = kit.key("objects\\crate_copy.model");
+        assert_eq!(fs::read(&copy).unwrap(), fs::read(&model).unwrap());
+        app.publish_changes(&crate::app::loose_fixture::ctx());
+        let opened = &app.model.kits[0];
+        assert!(!opened.parsed_tags[&key].dirty.is_set() && opened.parsed_tags[&key].disk().is_some());
+        assert_eq!(opened.selected_key.as_deref(), Some(key.as_str()));
+        let entry = opened.entry_for_key(&key).expect("the copy is in the browser").clone();
+        let saved = read_entry_handle(&opened.source.as_ref().unwrap().source, &entry).expect("the reader finds the copy");
+        assert!(Arc::ptr_eq(&saved.tag, &opened.parsed_tags[&key].share().0));
+        assert!(opened.values.is_complete(std::slice::from_ref(&entry)));
+        let index = opened.source.as_ref().and_then(|source| source.reverse_dependencies.as_ref()).expect("indexed");
+        assert!(index.dependents_for(render_model, "objects\\crate").iter().any(|referrer| referrer == key));
+
+        // A second one of that name is refused, and leaves the first alone.
+        app.start_loose_duplicate(&original, "crate_copy").unwrap();
+        pump_until(&mut app, "the refusal", |app| app.model.status.is_error());
+        assert_eq!(fs::read(&copy).unwrap(), fs::read(&model).unwrap());
     }
 
     #[test]

@@ -3,7 +3,12 @@
 
 use super::*;
 use crate::app::shell::LockKind;
+use crate::app::documents::changes::ChangedTag;
+use crate::app::documents::commit::written_changes;
 use crate::app::documents::saving::lexical_normalize_path;
+use crate::core::source::{read_entry_if_it_names, store};
+use blam_tags::{ChangeCause, TagVersion};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use crate::app::browser::{FilterCache, FolderDateCache};
 
@@ -869,6 +874,7 @@ pub(in crate::app) fn prepare_refactor_index(
         .iter()
         .filter(|entry| changes.touched.contains(&entry.key))
         .collect();
+    let mut read = Vec::with_capacity(touched.len());
     for (number, entry) in touched.iter().enumerate() {
         if cancelled() {
             return Err("Folder operation cancelled; no files changed".into());
@@ -887,7 +893,7 @@ pub(in crate::app) fn prepare_refactor_index(
             );
         }
         match read_entry_dependencies(source, entry) {
-            Ok(deps) => index.set_tag_dependencies(entry.key.clone(), deps),
+            Ok(deps) => read.push((entry.key.clone(), deps)),
             Err(error) => {
                 index.clear_tag(&entry.key);
                 let _ = tx.send(WorkerMessage::TerminalLine(format!(
@@ -899,6 +905,7 @@ pub(in crate::app) fn prepare_refactor_index(
     if cancelled() {
         return Err("Folder operation cancelled; no files changed".into());
     }
+    index.set_many(read);
     Ok((entries, index, changes))
 }
 
@@ -1202,6 +1209,9 @@ fn finish_copy(
     let mut index_changes = RefactorIndexChanges::default();
     index_changes.touched.extend(new_entries.iter().map(|entry| entry.key.clone()));
     index_changes.touched.extend(rewrite_result.changed_keys.iter().cloned());
+    // Only the copies were rewritten, so they are all that changed.
+    let copies = new_entries.iter().filter_map(|entry| file_key_path(&entry.key)).map(Path::to_path_buf);
+    let changes = changes_of_job(&rewrite_source, copies, ChangeCause::Import);
     persist_refactor_indexes(root, game, &all_entries, reverse_dependencies.as_ref(), &index_changes, tx);
 
     let ReferenceRewriteResult { references_changed, tags_changed, failed, .. } = rewrite_result;
@@ -1222,10 +1232,23 @@ fn finish_copy(
         all_entries,
         reverse_dependencies,
         old_to_new_keys: HashMap::new(),
+        changes,
         moved: false,
         moved_folders: Vec::new(),
         moved_folder: None,
     })
+}
+
+/// What the app is told of the `files` a job wrote or took away, each at the
+/// version it has now. One look at the disk per file, so the job's worker
+/// asks for it.
+pub(super) fn changes_of_job(
+    source: &TagSource,
+    files: impl IntoIterator<Item = PathBuf>,
+    cause: ChangeCause,
+) -> Vec<ChangedTag> {
+    let files: Vec<PathBuf> = files.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
+    written_changes(&store::tag_kit(source, &locate_definitions_root()), &files, cause)
 }
 
 /// Copy items picked in the browser, each `(source, target)` a file or
@@ -1642,8 +1665,8 @@ pub(in crate::app) fn affected_move_rewrite_entries(
         ).map(|entry| entry.key.clone()));
         for (group_tag, old_ref) in rewrites.keys() {
             for dependent_key in index.dependents_for(*group_tag, old_ref) {
-                if !old_keys.contains(dependent_key.as_str()) {
-                    affected.insert(dependent_key.clone());
+                if !old_keys.contains(dependent_key) {
+                    affected.insert(dependent_key.to_owned());
                 }
             }
         }
@@ -1673,7 +1696,7 @@ pub(in crate::app) fn rewrite_references_in_entries(
     if needles.is_empty() {
         return Ok(result);
     }
-    let needles = ReferenceNeedles::new(&needles);
+    let needles: Vec<&str> = needles.iter().map(String::as_str).collect();
     let total = entries.len();
     for (index, entry) in entries.iter().enumerate() {
         let TagEntryLocation::LooseFile(path) = &entry.location else {
@@ -1697,19 +1720,17 @@ pub(in crate::app) fn rewrite_references_in_entries(
         // rest are still rewritten. The files have already moved by now, so
         // stopping here would leave every later referrer broken too, and the
         // error would name only the first.
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
+        let mut tag = match read_entry_if_it_names(source, entry, &needles) {
+            Ok(Some(tag)) => tag,
+            Ok(None) => continue,
             Err(error) => {
                 result.failed.push((
                     entry.display_path.clone(),
-                    format!("could not read: {error}"),
+                    format!("could not read: {error:#}"),
                 ));
                 continue;
             }
         };
-        if !needles.found_in(&bytes) {
-            continue;
-        }
         send_folder_refactor_progress(
             tx,
             kind,
@@ -1722,16 +1743,6 @@ pub(in crate::app) fn rewrite_references_in_entries(
             ),
             None,
         );
-        let mut tag = match read_entry(source, entry) {
-            Ok(tag) => tag,
-            Err(error) => {
-                result.failed.push((
-                    entry.display_path.clone(),
-                    format!("could not parse: {error}"),
-                ));
-                continue;
-            }
-        };
         let (changed, rebuild_error) =
             match rewrite_references_and_dependencies(&mut tag, rewrites, dependency_schema_path) {
                 Ok(outcome) => outcome,
@@ -1786,71 +1797,32 @@ pub(in crate::app) fn refresh_reverse_dependency_index_after_refactor(
         .map(|entry| entry.key.clone())
         .collect::<HashSet<_>>();
     refresh_keys.extend(changed_keys.iter().cloned());
+    let mut read = Vec::with_capacity(refresh_keys.len());
     for key in refresh_keys {
         let Some(entry) = entries_by_key.get(key.as_str()) else {
             continue;
         };
-        // A failed reread must remain unknown. Keeping the old references
-        // here would let persistence mark stale data with a fresh fingerprint.
-        index.clear_tag(&key);
-        if let Ok(deps) = read_entry_dependencies(source, entry) {
-            index.set_tag_dependencies(entry.key.clone(), deps);
+        match read_entry_dependencies(source, entry) {
+            Ok(deps) => read.push((key, deps)),
+            // A failed reread must remain unknown. Keeping the old references
+            // here would let persistence mark stale data with a fresh fingerprint.
+            Err(_) => index.clear_tag(&key),
         }
     }
+    index.set_many(read);
 }
 
-pub(in crate::app) fn rewrite_reference_needles(rewrites: &HashMap<(u32, String), String>) -> Vec<Vec<u8>> {
-    let mut seen = HashSet::new();
+/// The paths `rewrites` moves references away from, lowercased and each once:
+/// what the file of a tag with such a reference holds, whatever its letter
+/// case ([`read_entry_if_it_names`]).
+pub(in crate::app) fn rewrite_reference_needles(rewrites: &HashMap<(u32, String), String>) -> Vec<String> {
     rewrites
         .keys()
-        .filter_map(|(_, old_ref)| {
-            let lowered = old_ref.to_ascii_lowercase().into_bytes();
-            (!lowered.is_empty() && seen.insert(lowered.clone())).then_some(lowered)
-        })
+        .map(|(_, old_ref)| old_ref.to_ascii_lowercase())
+        .filter(|needle| !needle.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect()
-}
-
-/// Lowercase reference paths to look for in tags' raw bytes, each with its
-/// searcher built once for a whole job.
-///
-/// A folder move searches every candidate tag for one needle per moved tag.
-/// Built per call, and scanned window by window, that was the bulk of a large
-/// move's time; a prebuilt `memmem` searcher per needle scans each tag at
-/// memory speed instead.
-pub(in crate::app) struct ReferenceNeedles {
-    finders: Vec<memchr::memmem::Finder<'static>>,
-}
-
-impl ReferenceNeedles {
-    /// `needles` must already be lowercase, as `rewrite_reference_needles`
-    /// and the move's own needles are.
-    pub(in crate::app) fn new(needles: &[Vec<u8>]) -> Self {
-        Self {
-            finders: needles
-                .iter()
-                .filter(|needle| !needle.is_empty())
-                .map(|needle| memchr::memmem::Finder::new(needle).into_owned())
-                .collect(),
-        }
-    }
-
-    /// Whether `bytes`, compared without ASCII case, hold any of the needles.
-    pub(in crate::app) fn found_in(&self, bytes: &[u8]) -> bool {
-        if self.finders.is_empty() || bytes.is_empty() {
-            return false;
-        }
-        let lowered = bytes.to_ascii_lowercase();
-        self.finders
-            .iter()
-            .any(|finder| finder.find(&lowered).is_some())
-    }
-}
-
-/// One-off form of [`ReferenceNeedles::found_in`]. A caller searching many
-/// tags for the same needles builds a [`ReferenceNeedles`] once instead.
-#[cfg(test)]
-pub(in crate::app) fn bytes_contain_any_ascii_case_insensitive(bytes: &[u8], needles: &[Vec<u8>]) -> bool {
-    ReferenceNeedles::new(needles).found_in(bytes)
 }
 
 /// Point every reference in `tag` named by `rewrites` at its new path, and
@@ -1946,6 +1918,26 @@ fn remove_made_paths(made: &[PathBuf]) -> Vec<String> {
     left
 }
 
+/// A reference build under way read the tags a job changed before the job
+/// got to them: tell it, through the kit, what the job's own index says they
+/// refer to now, or that there is nothing known of them.
+fn tell_reference_build(kit: &mut Kit, changes: &[ChangedTag]) {
+    if !kit.index_jobs.building_references {
+        return;
+    }
+    let Some(index) = kit.source.as_ref().and_then(|source| source.reverse_dependencies.as_ref()) else {
+        return;
+    };
+    let rows: Vec<(String, Option<Vec<TagDependency>>)> = changes
+        .iter()
+        .filter_map(|changed| changed.entry.as_deref())
+        .map(|key| (key.to_owned(), index.contains_tag(key).then(|| index.dependencies_of(key).to_vec())))
+        .collect();
+    for (key, references) in rows {
+        kit.set_tag_references(&key, references);
+    }
+}
+
 impl Baboon {
     /// Applies `WorkerMessage::FolderRefactorProgress` to the visible refactor state.
     pub(in crate::app) fn handle_folder_refactor_progress(
@@ -1997,8 +1989,21 @@ impl Baboon {
             }
         };
         // The kit was closed or reloaded while the job ran: the work on disk is
-        // done, but there is no longer anything here to apply it to.
+        // done, but there is no longer anything here to apply it to. One that
+        // was reloaded may have read the files before the job changed them.
         let Some(kit_index) = self.model.resolve_stamp(stamp) else {
+            if let Some(index) = self.model.kit_index(stamp.kit)
+                && let Some(source) = self.model.kits[index].source.as_ref()
+            {
+                let store = source.tags.store().id();
+                let changes: Vec<_> = done.changes.into_iter()
+                    .filter(|changed| changed.change.tag.store == store)
+                    .collect();
+                if !changes.is_empty() {
+                    self.queue_changes(stamp.kit, changes);
+                    self.refresh_entry_index_soon(index, ctx);
+                }
+            }
             self.model.info(done.status);
             return;
         };
@@ -2007,10 +2012,13 @@ impl Baboon {
             source.all_entries = done.all_entries.into();
             source.tree = done.tree;
             source.group_tree = crate::core::source::build_group_tree(&source.all_entries);
-            source.reverse_dependencies = done.reverse_dependencies.map(Arc::new);
+            // Rekey before installing the worker's links. The old row or an
+            // in-flight build may still describe references before the rewrite.
+            source.reverse_dependencies = None;
             // The worker already persisted changed rows. Saving full indexes
             // here would repeat O(all tags) work while blocking the UI.
         }
+        let generation = self.model.kits[kit_index].generation;
         if done.moved {
             let moved_folders: Vec<_> = if done.moved_folders.is_empty() {
                 done.moved_folder.iter().collect()
@@ -2030,16 +2038,10 @@ impl Baboon {
                 self.views[kit_id].browser.remap_folder_browser_paths(from, to);
             }
             self.kit_and_view(kit_index).remap_tag_keys(&done.old_to_new_keys);
-            // Keywords are filed by tag key: they move with the tags, and a
-            // folder's with the folder.
-            let root = self.model.loaded_tags_root_for(kit_index);
-            let keywords = &mut self.model.kits[kit_index].keywords;
-            keywords.rekey_tags(
-                done.old_to_new_keys
-                    .iter()
-                    .map(|(old, new)| (old.as_str(), new.as_str())),
-            );
-            if let Some(root) = root {
+            // A folder's keywords move with the folder, a tag's with the rest
+            // of what is filed under its key.
+            if let Some(root) = self.model.loaded_tags_root_for(kit_index) {
+                let keywords = &mut self.model.kits[kit_index].keywords;
                 for (from, to) in &moved_folders {
                     keywords.rekey_folder(
                         &crate::core::tag_key::folder_entry_key(&root, &tag_path::relative_tag_path(from)),
@@ -2047,26 +2049,38 @@ impl Baboon {
                     );
                 }
             }
-            keywords.save_if_dirty();
+            let mut moves: Vec<(&str, &str)> =
+                done.old_to_new_keys.iter().map(|(old, new)| (old.as_str(), new.as_str())).collect();
+            // One order every time, which the map does not have.
+            moves.sort_unstable();
+            let KitMut { kit, view } = self.kit_and_view(kit_index);
+            // A read under way for an old key is asked for again with the
+            // open tags below.
+            let _ = rename_in_place::rekey_tags_in_kit(kit, view, &moves);
+            kit.keywords.save_if_dirty();
         }
-        let kit = &mut self.model.kits[kit_index];
-        let view = &mut self.views[kit.id];
         // Keep the last rendered documents until replacement reads finish.
         // Clearing them first collapses every pane to a one-line placeholder,
-        // clamps its scroll offset, and never starts a new load.
-        let parsed = std::mem::take(&mut kit.parsed_tags);
-        kit.parsed_tags = parsed.into_iter().map(|(key, document)| {
-            let key = done.old_to_new_keys.get(&key).cloned().unwrap_or(key);
-            (key, document)
-        }).filter(|(key, _)| kit.open_tabs.contains(key)).collect();
+        // clamps its scroll offset, and never starts a new load. Pictures and
+        // previews stay as well: each follows the changes of the tags it read.
+        let mut both = self.kit_and_view(kit_index);
+        let unwanted: Vec<String> =
+            both.kit.parsed_tags.keys().filter(|key| !both.kit.document_is_wanted(key)).cloned().collect();
+        for key in unwanted {
+            both.drop_document(&key);
+        }
+        let KitMut { kit, view } = both;
+        if let Some(source) = kit.source.as_mut() {
+            source.reverse_dependencies = done.reverse_dependencies.map(Arc::new);
+        }
+        tell_reference_build(kit, &done.changes);
         kit.loading_tags.clear();
         kit.tag_load_epoch = kit.tag_load_epoch.wrapping_add(1);
-        view.caches.bitmap_previews.clear();
-        view.caches.model_previews.clear();
-        view.caches.shader_models.clear();
         view.edit_buffers.clear();
         view.find_filter_applied.clear();
-        kit.generation = kit.generation.wrapping_add(1);
+        if kit.generation == generation {
+            kit.entries_changed();
+        }
         // Every tree and search result names paths that just moved.
         for browser_view in view.browser.views_mut() {
             browser_view.filter_cache = FilterCache::default();
@@ -2080,18 +2094,33 @@ impl Baboon {
             pane.filter_cache = FilterCache::default();
             pane.date_cache = FolderDateCache::default();
         }
+        let mut held: Vec<&String> =
+            kit.held_documents.keys().filter(|key| !kit.open_tabs.contains(key)).collect();
+        held.sort();
+        let changed_files: HashSet<&str> = done.changes.iter()
+            .filter(|changed| matches!(changed.change.to, TagVersion::File(_)))
+            .filter_map(|changed| changed.entry.as_deref())
+            .collect();
         let open_tags: Vec<_> = kit
             .open_tabs
             .iter()
+            .chain(held)
             .filter(|key| {
                 kit.source
                     .as_ref()
                     .is_some_and(|source| source.entry_for_key(key).is_some())
             })
-            .cloned()
+            .filter_map(|key| {
+                let reload = changed_files.contains(key.as_str());
+                (reload || !kit.parsed_tags.contains_key(key)).then(|| (key.clone(), reload))
+            })
             .collect();
-        for key in open_tags {
-            self.load_tag_in(kit_index, key, &ctx.clone(), true);
+        // The file batch is authoritative even if a document is closed or a
+        // reload cannot parse the replacement. Invalidate the store before
+        // asking the loader for the new versions.
+        self.queue_changes(stamp.kit, done.changes);
+        for (key, reload) in open_tags {
+            self.load_tag_in(kit_index, key, ctx, reload);
         }
         let kit = self.model.kits[kit_index].id;
         self.push_terminal_lines_in(kit, done.lines);
@@ -2791,7 +2820,21 @@ mod tests {
         let mut app = app();
         kit.install(&mut app);
         let stamp = app.model.kit_stamp();
+        let old_key = &entry.key;
+        let new_key = kit.key(r"objects\props\renamed.render_model");
+        let expected_links = done.reverse_dependencies.as_ref().unwrap().dependencies_of(&new_key).to_vec();
+        let stale = TagDependency { group_tag: entry.group_tag, rel_path: "objects\\stale".to_owned() };
+        app.model.kits[0].index_jobs.building_references = true;
+        app.model.kits[0].set_tag_references(old_key, Some(vec![stale]));
+        assert_eq!(done.old_to_new_keys.get(old_key), Some(&new_key));
         app.handle_folder_refactor_finished(stamp, Ok(done), &ctx());
+        let installed = app.model.kits[0].source.as_ref().unwrap().reverse_dependencies.as_ref().unwrap();
+        assert!(!installed.contains_tag(old_key));
+        assert_eq!(installed.dependencies_of(&new_key).to_vec(), expected_links);
+        assert_eq!(
+            app.model.kits[0].index_jobs.references_changed_during_build.get(&new_key),
+            Some(&Some(expected_links)),
+        );
         let reads = crate::app::references::DEPENDENCY_READS.with(|reads| reads.borrow_mut().take().unwrap());
         let writes = crate::core::source::ENTRY_INDEX_WRITES.with(|writes| writes.borrow_mut().take().unwrap());
         let messages: Vec<_> = rx.try_iter().collect();
@@ -2905,29 +2948,24 @@ mod tests {
             &tx,
         ).unwrap();
         assert_eq!(done.status, "Moved tag, updated 3 reference(s) in 3 tag(s)");
+        // Told of: the tag at both of its paths, and those that name it.
+        let told = |rel: &str| {
+            let key = file_entry_key(&kit.path(rel));
+            let changed = done.changes.iter().find(|changed| changed.entry.as_deref() == Some(key.as_str()));
+            changed.map(|changed| changed.change.to.clone())
+        };
+        assert_eq!(done.changes.len(), 5);
+        assert!(matches!(told(RENDER), Some(TagVersion::Missing)));
+        assert!(matches!(told("moved\\crate.render_model"), Some(TagVersion::File(_))));
         for rel in [MODEL, BARREL, "external\\new_parent.model"] {
             assert_eq!(render_reference(&kit, rel).as_deref(), Some("moved\\crate"));
+            assert!(matches!(told(rel), Some(TagVersion::File(_))), "{rel}");
         }
         let saved = crate::core::source::load_reverse_dependency_index(kit.game, &kit.root).unwrap();
         assert!(!saved.contains_tag("obsolete-key"));
         assert!(!saved.contains_tag(&removed_key));
         assert_eq!(saved.dependents_for(mode, "moved\\crate").len(), 3);
         crate::core::source::remove_test_index_source(kit.game, &kit.root);
-    }
-
-    /// A needle set built once finds its paths in any letter case, across many
-    /// tags, and finds nothing in a tag that does not hold them.
-    #[test]
-    fn prebuilt_reference_needles_match_without_case_across_tags() {
-        let needles = ReferenceNeedles::new(&[
-            b"objects\\props\\crate".to_vec(),
-            b"levels\\test\\user".to_vec(),
-        ]);
-        assert!(needles.found_in(b"..OBJECTS\\Props\\Crate.."));
-        assert!(needles.found_in(b"xx levels\\test\\user"));
-        assert!(!needles.found_in(b"objects\\props\\barrel"));
-        assert!(!needles.found_in(b""));
-        assert!(!ReferenceNeedles::new(&[Vec::new()]).found_in(b"anything"));
     }
 
     /// With no entry list to save, nothing is saved: an empty list would load
@@ -3013,7 +3051,7 @@ mod tests {
         );
         assert!(kit.path(BARREL).is_file());
 
-        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().dirty.clear();
+        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().test_saved();
         app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
             kind: crate::app::shell::LockKind::Folder,
             label: "Moving".to_owned(),
@@ -3845,6 +3883,7 @@ mod tests {
                 all_entries: Vec::new(),
                 reverse_dependencies: None,
                 old_to_new_keys: HashMap::from([(old_key.clone(), new_key.clone())]),
+                changes: Vec::new(),
                 moved: true,
                 moved_folder: Some(("objects/brute".into(), "objects/elite".into())),
                 moved_folders: Vec::new(),
@@ -3917,23 +3956,20 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_reference_prefilter_matches_ascii_case_insensitively() {
+    fn rewrites_look_for_each_old_path_once_and_for_no_empty_one() {
         let shader = parse_group_tag("rmsh").unwrap();
-        let mut rewrites = HashMap::new();
-        rewrites.insert(
-            (shader, "objects\\characters\\bugger\\bugger".to_owned()),
-            "zoeph_test\\bugger\\bugger".to_owned(),
+        let bitmap = parse_group_tag("bitm").unwrap();
+        let old = |group, path: &str| ((group, path.to_owned()), "zoeph_test\\bugger".to_owned());
+        let rewrites = HashMap::from([
+            old(shader, "objects\\characters\\bugger\\bugger"),
+            old(bitmap, "Objects\\Characters\\Bugger\\Bugger"),
+            old(bitmap, "objects\\characters\\bugger\\arm"),
+            old(bitmap, ""),
+        ]);
+        assert_eq!(
+            rewrite_reference_needles(&rewrites),
+            ["objects\\characters\\bugger\\arm", "objects\\characters\\bugger\\bugger"]
         );
-        let needles = rewrite_reference_needles(&rewrites);
-
-        assert!(bytes_contain_any_ascii_case_insensitive(
-            b"xx OBJECTS\\CHARACTERS\\BUGGER\\BUGGER yy",
-            &needles
-        ));
-        assert!(!bytes_contain_any_ascii_case_insensitive(
-            b"objects\\characters\\dervish\\dervish",
-            &needles
-        ));
     }
 
     #[test]

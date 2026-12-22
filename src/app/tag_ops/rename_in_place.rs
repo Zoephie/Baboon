@@ -5,7 +5,11 @@
 //! modules; what lives here is the bookkeeping in between.
 
 use super::*;
+use crate::app::documents::changes::ChangedTag;
+use crate::app::mods::container_write::remake_reader;
 use crate::core::created_tags::{CreatedTagOrigin, create_duplicate_backup, package_id_for};
+use crate::core::source::store;
+use blam_tags::{ChangeCause, ChangedParts, TagChange, TagVersion};
 
 use super::container_folders::normalize_folder_rel;
 use super::duplicate::{
@@ -292,7 +296,8 @@ fn run_container_rename(mut input: ContainerRenameWorkerInput) -> ContainerRenam
     }))
 }
 
-/// Mark the renamed document saved when the rename wrote its edits into the
+/// Take `stored`, the version the tag has at its new place, into the renamed
+/// document, and mark it saved when the rename wrote its edits into the
 /// container and it has not been edited since.
 ///
 /// The edits are on disk once the rename lands, so leaving the document dirty
@@ -300,14 +305,20 @@ fn run_container_rename(mut input: ContainerRenameWorkerInput) -> ContainerRenam
 /// would leave edits in the pak the user believes were discarded. The editor
 /// is not locked while the write runs, so a document edited again in the
 /// meantime keeps its dirty flag: those later edits are not in the pak.
-fn settle_carried_edits(kit: &mut Kit, key: &str, carried: Option<crate::core::document::ContentStamp>) {
-    let Some(carried) = carried else {
+fn settle_carried_edits(
+    kit: &mut Kit,
+    key: &str,
+    carried: Option<crate::core::document::ContentStamp>,
+    stored: TagVersion,
+) {
+    let Some(document) = kit.parsed_tags.get_mut(key) else {
         return;
     };
-    if let Some(document) = kit.parsed_tags.get_mut(key)
-        && document.content_stamp() == carried
-    {
-        document.mark_saved();
+    match carried {
+        Some(carried) => {
+            document.mark_saved(carried, stored);
+        }
+        None => document.note_stored(stored),
     }
 }
 
@@ -349,9 +360,9 @@ pub(in crate::app) fn rekey_tag_in_kit(kit: &mut Kit, view: &mut KitView, old: &
 
 /// [`rekey_tag_in_kit`] for several tags at once, in order, returning each
 /// one's read in flight. The keyword sidecar is rekeyed, saved and reindexed
-/// once for the lot, and the shared caches dropped and the generation moved
-/// once: a folder renamed in letter case moves every tag in it, and doing
-/// each alone scanned the whole sidecar and rebuilt its index once per tag.
+/// once for the lot, and the generation moved once: a folder renamed in
+/// letter case moves every tag in it, and doing each alone scanned the whole
+/// sidecar and rebuilt its index once per tag.
 #[must_use = "a read in flight for an old key has to be asked again under the new one"]
 pub(in crate::app) fn rekey_tags_in_kit(
     kit: &mut Kit,
@@ -366,21 +377,26 @@ pub(in crate::app) fn rekey_tags_in_kit(
     kit.keywords.rekey_tags(moves.iter().copied());
     kit.keywords.save_if_dirty();
 
-    // Both are keyed by the path of the tag being *referred to*, not by the tag
-    // holding the reference — so a renamed render-method definition leaves a
-    // cached hit under a path that no longer resolves. They are pure caches, so
-    // dropping them costs one re-resolve and cannot be wrong.
-    view.caches.forget_render_methods();
-    view.caches.render_methods.h2_templates = H2TemplateCache::default();
+    // What the kit knows of a tag (its references, its text) goes with it,
+    // unless a tag is still listed under the old key: a Save As leaves the
+    // original where it was, with a row of its own.
+    let mut gone: HashSet<&str> = moves.iter().map(|&(old, _)| old).collect();
+    if let Some(source) = &kit.source {
+        for entry in source.full_entry_set() {
+            gone.remove(entry.key.as_str());
+        }
+    }
+    for &(old, new) in moves.iter().filter(|(old, new)| old != new && gone.contains(old)) {
+        kit.rename_tag_row(old, new);
+    }
 
     // `modified_tags` maps keys to entries, so it has to be rebuilt; its
     // signature holds the generation moved below, which sees to that.
 
-    // Last, and what makes the rest visible: the browser's memoised filter, the
-    // deletable-key set and the field-value index are all keyed on the
-    // generation, so without this the browser keeps answering with the old key.
-    kit.generation = kit.generation.wrapping_add(1);
-    kit.field_index.invalidate();
+    // Last, and what makes the rest visible: the browser's memoised filter and
+    // the deletable-key set are keyed on the generation, so without this the
+    // browser keeps answering with the old key.
+    kit.entries_changed();
     in_flight
 }
 
@@ -403,6 +419,7 @@ fn carry_tag_state(kit: &mut Kit, view: &mut KitView, old: &str, new: &str) -> O
     move_key(&mut view.caches.model_previews, old, new);
     move_key(&mut view.caches.objectives, old, new);
     move_key(&mut view.caches.shader_models, old, new);
+    move_key(&mut view.caches.grids, old, new);
     move_key(&mut view.caches.ce_sound_bindings, old, new);
     move_key(&mut view.pending_expand, old, new);
     move_key(&mut view.find_filter_applied, old, new);
@@ -1007,12 +1024,32 @@ impl Baboon {
         // state below removes it, and the lookup by key would then find
         // nothing and leave the overlay behind.
         self.forget_campaign_overlay(kit_index, &result.old_key);
-        {
+        // What the app is told below: no tag at the old path, this one at the
+        // new. The version is the one the kit's reader gives everybody else.
+        let (stored, changes) = {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
                 self.model.warning("Rename completed after its source was unloaded");
                 self.note_ledger_error(ledger_error.as_deref());
                 return;
             };
+            let version_of = |source: &LoadedSourceData, entry: &TagEntry| {
+                source.tags.store().backend().tag_version(&store::tag_file_name(&source.source, entry))
+            };
+            let renamed = |source: &LoadedSourceData, entry: &TagEntry, from: TagVersion, to: TagVersion| ChangedTag {
+                change: TagChange {
+                    tag: store::tag_key(&source.tags, entry),
+                    from,
+                    to,
+                    parts: ChangedParts::Whole,
+                    cause: ChangeCause::Rename,
+                    settled: true,
+                },
+                entry: Some(Arc::from(entry.key.as_str())),
+            };
+            // Asked while the source still has the tag there.
+            let left = source
+                .entry_for_key(&result.old_key)
+                .map(|entry| renamed(source, entry, version_of(source, entry), TagVersion::Missing));
             let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source else {
                 self.model.warning("Rename completed against a non-container source");
                 self.note_ledger_error(ledger_error.as_deref());
@@ -1045,7 +1082,11 @@ impl Baboon {
                 self.note_ledger_error(ledger_error.as_deref());
                 return;
             }
-        }
+            remake_reader(source);
+            let stored = version_of(source, &result.entry);
+            let arrived = renamed(source, &result.entry, TagVersion::Missing, stored.clone());
+            (stored, left.into_iter().chain([arrived]).collect::<Vec<_>>())
+        };
 
         // What the tag refers to, under its new key. The source state moved the
         // indexed row already; a loaded document is used instead when there is
@@ -1073,7 +1114,8 @@ impl Baboon {
         }
         let KitMut { kit, view } = self.kit_and_view(kit_index);
         let in_flight = rekey_tag_in_kit(kit, view, &result.old_key, &new_key);
-        settle_carried_edits(kit, &new_key, result.carried_stamp);
+        settle_carried_edits(kit, &new_key, result.carried_stamp, stored);
+        self.queue_changes(stamp.kit, changes);
         if let Some(reload) = in_flight {
             self.reread_rekeyed_tag(kit_index, &new_key, reload, ctx);
         }
@@ -1129,8 +1171,11 @@ mod tests {
         assert!(destination.package.contains("Marine_Copy"), "{}", destination.package);
     }
     use crate::app::browser::KitBrowser;
+    use crate::app::editor::shader::grid_forms::GridInputs;
     use crate::app::editor::{AppliedFindFilter, EditorCaches, PendingExpand};
     use crate::app::kits::{KitView, tag_tree_id};
+    use crate::app::loose_fixture::LooseKit;
+    use crate::app::model_preview::state::PreviewTab;
     use crate::app::mods::TagHistory;
     use crate::app::shell::session::LastSessionTag;
     use crate::app::shell::session::RestorePlan;
@@ -1221,7 +1266,11 @@ mod tests {
             view.caches.bitmap_previews
                 .insert(key.to_owned(), BitmapPreviewState::default());
             view.caches.model_previews
-                .insert(key.to_owned(), ModelPreviewState::default());
+                .insert(key.to_owned(), PreviewTab::default());
+            view.caches.grids.insert(
+                key.to_owned(),
+                GridInputs { forms: Arc::default(), reads: Default::default(), number: 1 },
+            );
             view.caches.ce_sound_bindings.insert(
                 key.to_owned(),
                 std::sync::Arc::new(crate::core::source::ce_audio::CeSoundBinding::default()),
@@ -1253,8 +1302,6 @@ mod tests {
             tag_tree_id(kit.id, crate::app::shell::WindowId(0)),
             vec![OLD.to_owned(), BYSTANDER.to_owned()],
         );
-        view.caches.render_methods.rmdf.insert("shaders\\foo".to_owned(), None);
-        view.caches.render_methods.rmop.insert("shaders\\bar".to_owned(), None);
         view.browser.modified_signature = Some(1);
         (kit, view)
     }
@@ -1288,6 +1335,7 @@ mod tests {
         assert!(kit.restore.pending_history.contains_key(NEW));
         assert!(view.caches.bitmap_previews.contains_key(NEW));
         assert!(view.caches.model_previews.contains_key(NEW));
+        assert!(view.caches.grids.contains_key(NEW) && !view.caches.grids.contains_key(OLD));
         assert!(view.caches.ce_sound_bindings.contains_key(NEW));
         assert_eq!(view.pending_expand.get(NEW).map(|pending| pending.open), Some(true));
         assert_eq!(
@@ -1313,8 +1361,36 @@ mod tests {
         );
 
         // The generation is what makes any of it visible: the browser's filter
-        // cache, the deletable-key set and the field index are all keyed on it.
+        // cache and the deletable-key set are keyed on it.
         assert_ne!(kit.generation, before);
+    }
+
+    /// A tag that left its old key takes what the kit knows of it along. A
+    /// Save As leaves the original listed, and its references with it.
+    #[test]
+    fn a_tags_row_moves_only_when_nothing_is_listed_under_the_old_key() {
+        let files = LooseKit::new("rekey-row", "halo3_mcc");
+        files.write_mcc("objects\\a", "model", |_| {});
+        let old = files.key("objects\\a.model");
+        let new = file_entry_key(&files.path("objects\\b.model"));
+        let (mut kit, mut view) = kit_with_state();
+        let mut source = files.source();
+        source.reverse_dependencies = Some(Arc::new(TagDependencies::default()));
+        kit.source = Some(source);
+        let refers_to = TagDependency { group_tag: u32::from_be_bytes(*b"mode"), rel_path: "objects\\a".to_owned() };
+        kit.set_tag_references(&old, Some(vec![refers_to]));
+        let known = |kit: &Kit, key: &str| {
+            kit.source.as_ref().unwrap().reverse_dependencies.as_ref().unwrap().contains_tag(key)
+        };
+
+        let _ = rekey_tag_in_kit(&mut kit, &mut view, &old, &new);
+        assert!(known(&kit, &old) && !known(&kit, &new), "the original keeps its own");
+
+        let source = kit.source.as_mut().unwrap();
+        source.entries.clear();
+        source.all_entries = Vec::new().into();
+        let _ = rekey_tag_in_kit(&mut kit, &mut view, &old, &new);
+        assert!(!known(&kit, &old) && known(&kit, &new), "the moved tag takes it along");
     }
 
     /// Rekeying several tags at once leaves the kit as rekeying each in turn
@@ -1372,7 +1448,7 @@ mod tests {
         let (mut kit, mut view) = kit_with_state();
         let carried = kit.parsed_tags[OLD].content_stamp();
         let _ = rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
-        settle_carried_edits(&mut kit, NEW, Some(carried));
+        settle_carried_edits(&mut kit, NEW, Some(carried), TagVersion::Missing);
         assert!(!kit.parsed_tags[NEW].dirty.is_set());
     }
 
@@ -1381,9 +1457,9 @@ mod tests {
     fn an_edit_made_during_the_rename_stays_unsaved() {
         let (mut kit, mut view) = kit_with_state();
         let carried = kit.parsed_tags[OLD].content_stamp();
-        kit.parsed_tags.get_mut(OLD).unwrap().dirty.touch();
+        kit.parsed_tags.get_mut(OLD).unwrap().test_touch();
         let _ = rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
-        settle_carried_edits(&mut kit, NEW, Some(carried));
+        settle_carried_edits(&mut kit, NEW, Some(carried), TagVersion::Missing);
         assert!(kit.parsed_tags[NEW].dirty.is_set());
     }
 
@@ -1392,7 +1468,7 @@ mod tests {
     fn a_rename_without_edits_does_not_mark_a_document_saved() {
         let (mut kit, mut view) = kit_with_state();
         let _ = rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
-        settle_carried_edits(&mut kit, NEW, None);
+        settle_carried_edits(&mut kit, NEW, None, TagVersion::Missing);
         assert!(kit.parsed_tags[NEW].dirty.is_set());
     }
 
@@ -1488,10 +1564,11 @@ mod tests {
             held_documents: _,
             keywords: _,
 
-            // Dropped or invalidated by it, deliberately.
+            // The tag's row moves with it, unless the old key is still listed.
+            values: _,
+            // Moved on by it, or told of the row.
             index_jobs: _,
             generation: _,
-            field_index: _,
 
             // The source's own entries, tree and indices, which the rename moves
             // through `apply_container_rename_source_state` rather than here: it
@@ -1539,9 +1616,9 @@ mod tests {
             // Measured again under the new key on its first draw.
             row_heights: _,
 
-            // The Bitmap and Model Libraries' snapshots and thumbnail caches. Keyed
-            // on the kit generation, which a rename bumps, so both are rebuilt
-            // against the new key rather than carried across it.
+            // The Bitmap and Model Libraries: their search and the size of their
+            // cards. Their pictures are kept by the store, by what each was
+            // drawn from, so nothing here is filed under a tag key.
             bitmap_browser: _,
             model_browser: _,
             git_review: _,
@@ -1620,10 +1697,10 @@ mod tests {
             model_previews: _,
             objectives: _,
             shader_models: _,
+            grids: _,
             ce_sound_bindings: _,
-            // Dropped or invalidated by it, deliberately.
-            render_methods: _,
-            render_method_epoch: _,
+            // Made again under the new key the next time one is opened.
+            menus: _,
         } = EditorCaches::default();
     }
 
@@ -2026,9 +2103,9 @@ mod tests {
         apply(&mut source);
         let index = source.reverse_dependencies.as_ref().expect("the index is kept");
         assert!(!index.contains_tag(OLD_KEY));
-        assert_eq!(index.dependencies_of(NEW_KEY), std::slice::from_ref(&target));
+        assert_eq!(index.dependencies_of(NEW_KEY).to_vec(), std::slice::from_ref(&target));
         assert_eq!(
-            index.dependents_for(target.group_tag, &target.rel_path),
+            index.dependents_for(target.group_tag, &target.rel_path).to_vec(),
             [NEW_KEY.to_owned()]
         );
     }

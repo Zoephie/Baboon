@@ -197,7 +197,8 @@ mod tests {
                 if language != 1 { assert_eq!(*text, None); }
             }
             doc.journal.end_edit_window();
-            assert_eq!(doc.journal_undo().unwrap().0.test_bytes(), before);
+            let _ = doc.step(false, |bytes| TagFile::read_from_bytes(bytes).map_err(|error| error.to_string())).unwrap().unwrap();
+            assert_eq!(doc.tag().write_to_bytes().unwrap(), before);
         }
         fs::remove_dir_all(folder).unwrap();
     }

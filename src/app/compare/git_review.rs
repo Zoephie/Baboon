@@ -765,7 +765,7 @@ impl Baboon {
                 if let Some(source) = self.model.kits[kit].source.as_mut() {
                     source.upsert_entry(entry, &folder_seeds);
                 }
-                self.model.kits[kit].generation = self.model.kits[kit].generation.wrapping_add(1);
+                self.model.kits[kit].entries_changed();
             }
         }
         self.focus_kit(kit);

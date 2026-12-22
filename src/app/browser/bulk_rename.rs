@@ -224,11 +224,47 @@ fn ancestor_key_ends(key: &str) -> Option<impl Iterator<Item = usize> + '_> {
     Some(std::iter::once(key.len()).chain(separators).chain(std::iter::once(root)))
 }
 
-/// What a [`RenameReferences`] is built for: the kit's generation and
-/// whether its reference index was being built, then the index's tag count,
-/// the entry count and whether the scan is complete. A list built for an
-/// older stamp is thrown away when it lands.
-type ReferencesStamp = ((u64, bool), (usize, usize, bool));
+/// What a [`RenameReferences`] is built for: the kit's generation and whether
+/// its reference index was being built, that index, the entry count and
+/// whether the scan is complete. A list built for an older stamp is thrown
+/// away when it lands.
+#[derive(Clone)]
+struct ReferencesStamp {
+    generation: u64,
+    building: bool,
+    /// A tag that references something else than it did changes the index in
+    /// place, with no entry coming or going. Nothing counts that, but an index
+    /// something points at is changed at another address
+    /// ([`std::sync::Arc::make_mut`]), and this pointer, which does not keep
+    /// the index alive, keeps its address from being given out again.
+    index: std::sync::Weak<TagDependencies>,
+    entries: usize,
+    complete_scan: bool,
+}
+
+impl PartialEq for ReferencesStamp {
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation
+            && self.building == other.building
+            && self.index.ptr_eq(&other.index)
+            && self.entries == other.entries
+            && self.complete_scan == other.complete_scan
+    }
+}
+
+impl ReferencesStamp {
+    /// `None` while the kit has no reference index.
+    fn of(kit: &crate::app::kits::Kit) -> Option<Self> {
+        let source = kit.source.as_ref()?;
+        Some(Self {
+            generation: kit.generation,
+            building: kit.index_jobs.building_references,
+            index: std::sync::Arc::downgrade(source.reverse_dependencies.as_ref()?),
+            entries: source.full_entry_set().len(),
+            complete_scan: source.complete_scan,
+        })
+    }
+}
 
 /// What [`RenameReferences::build`] reads of the kit, taken on the UI thread
 /// without copying (the entries and the index are shared), so the build can
@@ -236,7 +272,7 @@ type ReferencesStamp = ((u64, bool), (usize, usize, bool));
 struct ReferencesSnapshot {
     entries: std::sync::Arc<Vec<TagEntry>>,
     names: TagNameIndex,
-    index: std::sync::Arc<crate::core::source::TagDependencies>,
+    index: std::sync::Arc<TagDependencies>,
     complete_scan: bool,
 }
 
@@ -268,13 +304,6 @@ struct RenameReferences {
     inside: Vec<usize>,
 }
 impl RenameReferences {
-    fn signature(source: &LoadedSourceData) -> Option<(usize, usize, bool)> {
-        Some((
-            source.reverse_dependencies.as_ref()?.len(),
-            source.full_entry_set().len(),
-            source.complete_scan,
-        ))
-    }
     /// The list for `items` as `source` stands, built here and now.
     #[cfg(test)]
     fn new(items: &[RenameItem], source: &LoadedSourceData) -> Option<Self> {
@@ -360,12 +389,7 @@ impl RenameReferences {
             }
             let reference = crate::app::references::dependency_entry_reference_path(entry, &snapshot.names);
             for &item in &selected {
-                keys[item].extend(
-                    index
-                        .dependents_for(entry.group_tag, &reference)
-                        .iter()
-                        .map(String::as_str),
-                );
+                keys[item].extend(index.dependents_for(entry.group_tag, &reference));
             }
         }
         // Only the referrers found need their paths, not every entry's.
@@ -577,13 +601,13 @@ impl BulkRenameDialog {
     /// Take the referrer list the worker built, if it has landed and is for
     /// `current` (the stamp the kit is at now); one for an older stamp is
     /// dropped, the newer job being already on its way.
-    fn poll_references(&mut self, current: Option<ReferencesStamp>) {
+    fn poll_references(&mut self, current: Option<&ReferencesStamp>) {
         let Some(job) = &self.references_job else {
             return;
         };
         match job.receiver.try_recv() {
             Ok(built) => {
-                if Some(job.stamp) == current {
+                if Some(&job.stamp) == current {
                     self.references = built;
                 }
                 self.references_job = None;
@@ -604,7 +628,8 @@ impl BulkRenameDialog {
         self.preview_cache = Some((self.options.clone(), rows.clone()));
         rows
     }
-    /// Index refreshes advance generation without replacing the editing kit.
+    /// An index refresh that finds or loses a tag advances the generation
+    /// without replacing the editing kit.
     /// Stay attached to its stable identity, root and engine; apply revalidates
     /// the selected paths and reference index before changing any files.
     fn kit_index(&self, model: &Model) -> Option<usize> {
@@ -662,21 +687,20 @@ impl Dialog for BulkRenameDialog {
         if let Some(index) = kit_index {
             let kit = &cx.model.kits[index];
             let source = kit.source.as_ref().unwrap();
-            let revision = (kit.generation, kit.index_jobs.building_references);
-            let stamp = RenameReferences::signature(source).map(|signature| (revision, signature));
-            if let Some(stamp) = stamp {
-                if self.references_for != Some(stamp) {
+            let stamp = ReferencesStamp::of(kit);
+            if let Some(stamp) = &stamp {
+                if self.references_for.as_ref() != Some(stamp) {
                     // A job for an older stamp is let go: its result, if it
                     // lands, has no receiver.
-                    self.references_job = RenameReferences::spawn(&self.items, source, stamp, cx.egui);
-                    self.references_for = Some(stamp);
+                    self.references_job = RenameReferences::spawn(&self.items, source, stamp.clone(), cx.egui);
+                    self.references_for = Some(stamp.clone());
                 }
             } else {
                 // Keep the last known list while a new index is being built.
                 self.references_for = None;
                 self.references_job = None;
             }
-            self.poll_references(stamp);
+            self.poll_references(stamp.as_ref());
             refreshing_references = source.reverse_dependencies.is_none()
                 || kit.index_jobs.building_references
                 || (self.references.is_some() && self.references_job.is_some());
@@ -1151,6 +1175,7 @@ impl Baboon {
                         completed: Vec::new(),
                         deleted: Vec::new(),
                         deleted_folders: Vec::new(),
+                        changes: Vec::new(),
                         renamed: true,
                     })),
                 },
@@ -1320,25 +1345,36 @@ mod tests {
     }
 
     /// A list built for an older stamp is dropped when it lands: only the
-    /// one asked for last is shown.
+    /// one asked for last is shown. Older is also an index that one tag's
+    /// references were changed in, which moves nothing else.
     #[test]
     fn a_referrer_list_for_an_older_stamp_is_dropped() {
         let (sender, receiver) = std::sync::mpsc::channel();
         let built = || RenameReferences { complete: true, paths: vec![("old.model".to_owned(), 0)], inside: Vec::new() };
-        let older: ReferencesStamp = ((1, false), (1, 1, true));
-        let current: ReferencesStamp = ((2, false), (1, 1, true));
+        let mut index = std::sync::Arc::new(TagDependencies::default());
+        let stamp = |index: &std::sync::Arc<TagDependencies>| ReferencesStamp {
+            generation: 1,
+            building: false,
+            index: std::sync::Arc::downgrade(index),
+            entries: 1,
+            complete_scan: true,
+        };
+        let older = stamp(&index);
+        assert!(older == stamp(&index), "an index left alone is the same one");
+        std::sync::Arc::make_mut(&mut index).set_tag_dependencies("user".to_owned(), Vec::new());
+        let current = stamp(&index);
         let mut dialog = BulkRenameDialog::for_smoke(app().model.kit_stamp());
         dialog.references_job = Some(ReferencesJob { stamp: older, receiver });
         sender.send(Some(built())).unwrap();
-        dialog.poll_references(Some(current));
+        dialog.poll_references(Some(&current));
         assert!(dialog.references.is_none() && dialog.references_job.is_none(), "the older list is dropped");
 
         let (sender, receiver) = std::sync::mpsc::channel();
-        dialog.references_job = Some(ReferencesJob { stamp: current, receiver });
-        dialog.poll_references(Some(current));
+        dialog.references_job = Some(ReferencesJob { stamp: current.clone(), receiver });
+        dialog.poll_references(Some(&current));
         assert!(dialog.references_job.is_some(), "a job that has not landed is kept");
         sender.send(Some(built())).unwrap();
-        dialog.poll_references(Some(current));
+        dialog.poll_references(Some(&current));
         assert!(dialog.references.is_some() && dialog.references_job.is_none(), "the current list is taken");
     }
 
@@ -1807,7 +1843,7 @@ mod tests {
             .options
             .replacement = "new_{name}".into();
         app.model.kits[0].source = Some(replacement.source());
-        app.model.kits[0].generation += 1;
+        app.model.kits[0].entries_changed();
         app.apply_bulk_rename(false, &ctx());
         assert!(app.tag_ops.folder_refactor.is_none());
         assert!(
@@ -1867,8 +1903,9 @@ mod tests {
                 .iter()
                 .any(|path| path == "a_user.model")
         );
-        // A real periodic refresh patches references and advances generation,
-        // even when the entry and reference counts remain exactly the same.
+        // A real periodic refresh patches the references of the tags it read
+        // again; with the same entries and as many references as before, that
+        // is all that tells the dialog.
         kit.write_mcc("a_user", "model", |_| {});
         kit.write_mcc("b_user", "model", |tag| {
             set_reference(tag, "render model", group, "crate")
@@ -2066,6 +2103,7 @@ mod tests {
                 completed: Vec::new(),
                 deleted: Vec::new(),
                 deleted_folders: Vec::new(),
+                changes: Vec::new(),
                 renamed: true,
             }),
             &ctx,

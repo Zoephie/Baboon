@@ -4,6 +4,32 @@
 use super::*;
 use crate::app::documents::saving::load_new_tag_groups;
 use crate::app::tag_ops::new_tag::normalize_container_tag_rel;
+use crate::core::source::store::tag_file_name;
+
+/// A file picked for Import Tag, read and compared with every profile on a
+/// worker.
+pub(in crate::app) struct ReadImportTag {
+    source_path: PathBuf,
+    /// Where the dialog starts: the folder Import Tag was asked for in.
+    folder_rel: String,
+    tag: TagFile,
+    profile_verdicts: Vec<(GameId, ProfileFit)>,
+    mode: ImportMode,
+}
+
+/// Read the tag at `source_path` and work out how it has to be landed in
+/// `target_game`. The error is what the status line says instead.
+fn read_import_tag(source_path: PathBuf, folder_rel: String, target_game: GameId) -> Result<ReadImportTag, Status> {
+    let bytes = fs::read(&source_path)
+        .map_err(|error| Status::error(format!("Could not read {}: {error}", source_path.display())))?;
+    let tag = TagFile::read_from_bytes(&bytes)
+        .map_err(|error| Status::error(format!("Not a valid MCC tag file: {error}")))?;
+    if tag.classic_engine().is_some() || tag.endian != Endian::Le {
+        return Err(Status::warning("Only little-endian MCC tags can be imported"));
+    }
+    let (profile_verdicts, mode) = classify_import_source_for(target_game, tag.header.group_tag, &tag);
+    Ok(ReadImportTag { source_path, folder_rel, tag, profile_verdicts, mode })
+}
 
 /// The tag an import lands: the converted draft's in Convert mode, the
 /// picked file's otherwise. Taken only once nothing can refuse the import.
@@ -16,9 +42,10 @@ fn take_import_tag(dialog: &mut ImportTagDialog) -> Option<TagFile> {
 }
 
 impl Baboon {
-    /// Open the "Import tag" dialog: pick a self-describing MCC/Reach tag file,
-    /// parse it, validate its schema against our JSON, and seed the dialog.
-    /// `folder_rel` pre-fills the destination folder (from a right-clicked node).
+    /// Import Tag: pick a self-describing MCC/Reach tag file and read it on a
+    /// worker, which also compares it with our JSON; the dialog opens once it
+    /// is read ([`Self::handle_import_tag_read`]). `folder_rel` pre-fills the
+    /// destination folder (from a right-clicked node).
     pub(in crate::app) fn begin_import_tag(&mut self, folder_rel: Option<String>) {
         if self.refuse_read_only_edit(self.model.active) {
             return;
@@ -30,41 +57,54 @@ impl Baboon {
         let Some(picked) = rfd::FileDialog::new().set_title("Import Tag").pick_file() else {
             return;
         };
-        let bytes = match fs::read(&picked) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.model.error(format!("Could not read {}: {error}", picked.display()));
-                return;
-            }
-        };
-        let tag = match TagFile::read_from_bytes(&bytes) {
-            Ok(tag) => tag,
-            Err(error) => {
-                self.model.error(format!("Not a valid MCC tag file: {error}"));
-                return;
-            }
-        };
-        if tag.classic_engine().is_some() || tag.endian != Endian::Le {
-            self.model.warning("Only little-endian MCC tags can be imported");
+        let kit = self.model.active_kit_id();
+        let target_game = self.model.source().and_then(|source| source.game).unwrap_or(GameId::CampaignEvolved);
+        let folder_rel = folder_rel.unwrap_or_default();
+        self.model.info(format!("Reading {}", picked.display()));
+        self.spawn_job(
+            move || WorkerMessage::ImportTagRead {
+                kit,
+                result: read_import_tag(picked, folder_rel, target_game).map(Box::new),
+            },
+            move |error| WorkerMessage::ImportTagRead {
+                kit,
+                result: Err(Status::error(format!("Reading the tag to import crashed: {error}"))),
+            },
+        );
+    }
+
+    /// Applies `WorkerMessage::ImportTagRead`: open Import Tag on the file, in
+    /// the workspace it was picked for, whichever has the focus now. For one
+    /// that closed meanwhile there is nothing to ask.
+    pub(in crate::app) fn handle_import_tag_read(&mut self, kit: KitId, result: Result<Box<ReadImportTag>, Status>) {
+        let Some(index) = self.model.resolve_kit(kit) else {
             return;
-        }
+        };
+        let ReadImportTag { source_path, folder_rel, tag, profile_verdicts, mode } = match result {
+            Ok(read) => *read,
+            Err(status) => {
+                self.model.set_status(status);
+                return;
+            }
+        };
         let group_tag = tag.header.group_tag;
-        let group_name = self
-            .model.source()
-            .and_then(|s| s.names.name_for(group_tag))
+        let group_name = self.model.kits[index]
+            .source
+            .as_ref()
+            .and_then(|source| source.names.name_for(group_tag))
             .map(str::to_owned)
             .or_else(|| group_tag_to_extension(group_tag).map(str::to_owned))
             .unwrap_or_else(|| format_group_tag(group_tag));
-        let (profile_verdicts, mode) = self.model.classify_import_source(group_tag, &tag);
-        let name = picked
+        let name = source_path
             .file_stem()
-            .and_then(|s| s.to_str())
+            .and_then(|stem| stem.to_str())
             .unwrap_or("imported")
             .to_owned();
+        self.model.info(format!("Read {}", source_path.display()));
         self.dialogs.open(ImportTagDialog {
-            kit: self.model.active_kit_id(),
-            source_path: picked,
-            folder_rel: folder_rel.unwrap_or_default(),
+            kit,
+            source_path,
+            folder_rel,
             name,
             group_tag,
             group_name,
@@ -275,11 +315,20 @@ impl Baboon {
         if self.refuse_read_only_edit(self.model.active) {
             return;
         }
-        self.kit_and_view(self.model.active).open_tag_pane(key);
-        self.model.kits[self.model.active].selected_key = Some(key.to_owned());
-        self.model.kits[self.model.active]
-            .parsed_tags
-            .insert(key.to_owned(), TagDocument::modified(tag));
+        let active = self.model.active;
+        self.kit_and_view(active).open_tag_pane(key);
+        let kit = &mut self.model.kits[active];
+        kit.selected_key = Some(key.to_owned());
+        let mut document = TagDocument::modified(tag);
+        // The tag it lies over is still in its package: closed unsaved, that
+        // is what the tag is again.
+        if let Some(source) = kit.source.as_ref()
+            && let Some(entry) = kit.entry_for_key(key)
+        {
+            let saved = source.tags.store().saved_only();
+            document.note_stored(saved.version(&tag_file_name(&source.source, entry)));
+        }
+        kit.parsed_tags.insert(key.to_owned(), document);
         let label = self.model.tag_path_label(key);
         self.model.info(format!("Imported over {label} (unsaved)"));
     }
@@ -472,26 +521,41 @@ impl Model {
             _ => None,
         }
     }
-
-    /// Work out how a picked file has to be landed, against the active source's
-    /// game as the destination.
-    pub(in crate::app) fn classify_import_source(
-        &self,
-        group_tag: u32,
-        imported: &TagFile,
-    ) -> (Vec<(GameId, ProfileFit)>, ImportMode) {
-        let target_game = self
-            .source()
-            .and_then(|s| s.game)
-            .unwrap_or(GameId::CampaignEvolved);
-        classify_import_source_for(target_game, group_tag, imported)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::documents::saving::load_new_tag_groups;
+
+    /// Import Tag opens for the workspace the file was picked in, though
+    /// another has the focus by the time it is read; a file that cannot be
+    /// imported opens nothing and says why.
+    #[test]
+    fn a_picked_file_opens_import_tag_for_the_workspace_it_was_picked_in() {
+        let folder = crate::core::test_kits::guarded_temp_dir("import-tag-read");
+        let picked = folder.join("rifle.weapon");
+        TagFile::new(locate_definitions_root().join("haloce_evolved").join("weapon.json"))
+            .expect("a Campaign Evolved weapon")
+            .write(&picked)
+            .unwrap();
+        let read = |path: PathBuf| read_import_tag(path, "objects".to_owned(), GameId::CampaignEvolved).map(Box::new);
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let focused = app.add_kit();
+        let ctx = egui::Context::default();
+
+        app.apply_worker_message(WorkerMessage::ImportTagRead { kit, result: read(folder.join("gone.weapon")) }, &ctx);
+        assert!(app.dialogs.get::<ImportTagDialog>().is_none());
+        assert!(app.model.status.text().contains("Could not read"), "{}", app.model.status);
+
+        app.apply_worker_message(WorkerMessage::ImportTagRead { kit, result: read(picked) }, &ctx);
+        let dialog = app.dialogs.get::<ImportTagDialog>().expect("Import Tag is open");
+        assert_eq!(dialog.kit, kit);
+        assert_eq!((dialog.folder_rel.as_str(), dialog.name.as_str()), ("objects", "rifle"));
+        assert!(matches!(dialog.mode, ImportMode::Native { .. }), "its own game's tag");
+        assert_eq!(app.model.active_kit_id(), focused);
+    }
 
     /// A new tag whose path is refused stays in the dialog: the user can
     /// change the name and try again, rather than meeting "No tag to import".

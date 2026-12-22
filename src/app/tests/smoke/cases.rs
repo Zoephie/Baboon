@@ -1708,7 +1708,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             |h| {
                 // Ctrl+G or the context menu's "Snap camera…" opens it so.
                 let key = open_level_view(h);
-                crate::app::model_preview::next::host::input::with_viewport_state(&h.ctx, &key, |state| state.snap = Some([1.0, 2.0, 3.0]));
+                level_tab(h, &key).unwrap().input.snap = Some([1.0, 2.0, 3.0]);
             },
             &["Snap Camera", "The camera stands 2.5 wu back from the point, looking the way it looks now.", "Go"],
         ),
@@ -1720,7 +1720,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             |h| {
                 // `?` opens the bindings overlay so.
                 let key = open_level_view(h);
-                crate::app::model_preview::next::host::input::with_viewport_state(&h.ctx, &key, |state| state.help = true);
+                level_tab(h, &key).unwrap().input.help = true;
             },
             &["Viewport bindings"],
         ),
@@ -1732,7 +1732,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             |h| {
                 // The AI card's "AI Objectives…" button opens it so.
                 let key = open_level_view(h);
-                crate::app::model_preview::next::host::sidebar::ai_objectives::open(&h.ctx, &key);
+                crate::app::model_preview::next::host::sidebar::ai_objectives::open(level_tab(h, &key).unwrap());
             },
             &["AI Objectives", "The scenario has no AI objectives."],
         ),
@@ -1745,7 +1745,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                 // Edit > Reset object Z… (Cmd/Ctrl+Alt+Z) opens it so; the
                 // Scenario menu's dialogs share its window.
                 let key = open_level_view(h);
-                crate::app::model_preview::next::editor::edit::open_dialog(&h.ctx, &key, crate::app::model_preview::next::editor::edit::DialogKind::ResetZ);
+                level_tab(h, &key).unwrap().edits.dialog(crate::app::model_preview::next::editor::edit::DialogKind::ResetZ);
             },
             &["Reset object z", "Max distance", "OK"],
         ),
@@ -1760,6 +1760,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
 /// [`every_window_has_a_smoke_case`].
 pub(in crate::app::tests) const NOT_WINDOWS: &[(&str, &str)] = &[
     ("window_state", "native window geometry tracker"),
+    ("next_message", "a worker's answer that waits for the next frame"),
     ("shell.cross_drag", "a tab or kit held off its window this frame, for the window under it to highlight"),
     ("shell.cross_drag_shown", "the last frame's tab or kit held off its window, that highlight's input"),
     ("native_clock", "the clock of the latest input"),
@@ -1795,10 +1796,8 @@ pub(in crate::app::tests) const NOT_WINDOWS: &[(&str, &str)] = &[
     ),
     ("documents.window_focused", "focus tracker for the disk check"),
     ("kit_tools.kit_tool_drag", "drag-and-drop tracker"),
-    ("ce_usmap", "parsed mappings cache"),
     ("export.pending_sound_extract", "a queued request"),
     ("export.pending_string_tool_reload", "background tool completion bookkeeping; reloads clean documents and has no window"),
-    ("editor.pending_ce_sound_ref", "a queued request"),
     ("references.pending_open", "a queued request"),
     ("kit_tools.pending_tool_import", "a queued request"),
     ("editor.block_clipboard", "clipboard contents"),
