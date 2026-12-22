@@ -12,7 +12,7 @@
 //! - The load warnings count, which opens the Log card.
 
 use blam_render::render::render_debug_structure::DebugColor;
-use blam_render::render::render_structure::starting_camera;
+use blam_render::render::render_structure::level_camera;
 use blam_sim::game::game_rules::GameRules;
 use blam_sim::scenario::scenario_zone_sets::BspSelection;
 use blam_sim::scenario::scenario_zone_state::Level;
@@ -202,12 +202,11 @@ fn draw_level(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, level: &Level) -> bool
     true
 }
 
-/// The camera the level opens with: the first player start, else a place that
-/// looks at the level.
+/// Return to the level's initial camera.
 fn to_player_start(cx: &mut CardCx<'_, '_>) {
     let Some(shown) = &cx.tab.shown else { return };
-    let start = cx.level().and_then(|level| level.start.as_ref());
-    let mut camera = starting_camera(start, &shown.world.assets.bounds);
+    let Some(level) = cx.level() else { return };
+    let mut camera = level_camera(level, &shown.world.assets.bounds);
     camera.field_of_view = cx.tab.input.fov_degrees.unwrap_or(GameRules::of(cx.page.game).camera.field_of_view);
     cx.tab.camera = Some(ViewCamera::Fly(camera));
     cx.ctx.request_repaint();

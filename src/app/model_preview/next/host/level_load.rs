@@ -8,7 +8,7 @@
 //! numbers of loads.
 
 use blam_render::main::preview_load::{LevelRequest, LoadError, LoadOptions, LoadedPreview, PreviewLoad};
-use blam_render::render::render_structure::starting_camera;
+use blam_render::render::render_structure::level_camera;
 use blam_sim::game::game_rules::GameRules;
 use blam_sim::game::world_clock::Discontinuity;
 use blam_sim::scenario::scenario_zone_sets::BspSelection;
@@ -227,12 +227,12 @@ impl LevelTab {
         held.or_else(|| self.level()).map(|level| level.selection)
     }
 
-    /// The camera of a level that is shown for the first time: the first player start, else a place that looks at the level, with the field of view the
+    /// The camera of a level that is shown for the first time, with the field of view the
     /// Camera card has, else that of the game's Sapien.
     fn opening_camera(&self) -> Option<ViewCamera> {
         let shown = self.shown.as_ref()?;
         let level = shown.level.as_ref()?;
-        let mut camera = starting_camera(level.start.as_ref(), &shown.world.assets.bounds);
+        let mut camera = level_camera(level, &shown.world.assets.bounds);
         camera.field_of_view = self.input.fov_degrees.unwrap_or(GameRules::of(Some(level.scenario.game)).camera.field_of_view);
         Some(ViewCamera::Fly(camera))
     }
