@@ -14,7 +14,7 @@ use blam_render::main::preview_load::LoadError;
 use blam_sim::scenario::scenario::PlacementSource;
 use blam_sim::scenario::scenario_pvs_generate::{zone_set_pvs_index as pvs_index, zone_sets_pvs_generate};
 use blam_sim::tag_files::{TagKit, Tags};
-use blam_tags::TagFile;
+use blam_tags::{TagFile, TagReadList};
 use blam_tags::game::GameId;
 use eframe::egui;
 
@@ -44,6 +44,15 @@ pub fn why_not_offered(game: Option<GameId>) -> Option<&'static str> {
 pub struct GeneratedPvs {
     pub ops: DeferredOps,
     pub notes: Vec<String>,
+    reads: TagReadList,
+}
+
+impl GeneratedPvs {
+    /// The worker checked every source before returning. At receipt, also
+    /// check the versions the level has observed since that answer.
+    pub(in crate::app) fn matches_observed(&self, current: &TagReadList) -> bool {
+        self.reads.iter().all(|(key, version)| current.get(key).is_none_or(|current| current.same(version)))
+    }
 }
 
 /// Generate the PVS of each of `zone_sets` on a thread, from the scenario as
@@ -62,7 +71,11 @@ pub(in crate::app) fn generate_pvs(ctx: &egui::Context, shown: &ShownLevel, tags
         if !document.version.same(&version) {
             return Err(LoadError::Failed("the scenario changed before PVS generation; ask again".to_owned()));
         }
-        let generated = generate_pvs_ops(&document, game, &tags, &zone_sets).map_err(LoadError::Failed)?;
+        let mut generated = generate_pvs_ops(&document, game, &tags, &zone_sets).map_err(LoadError::Failed)?;
+        generated.reads = tags.finish();
+        if !generated.reads.stale(tags.view().store()).is_empty() {
+            return Err(LoadError::Failed("the scenario or a BSP changed during PVS generation; ask again".to_owned()));
+        }
         job.cancel.check()?;
         Ok(generated)
     })
@@ -96,7 +109,7 @@ fn generate_pvs_ops(document: &TagFile, game: GameId, tags: &Tags, zone_sets: &[
             ops.pending.extend(field_edit_ops(&format!("zone sets[{zone_set}]/pvs index"), &after.to_string()).pending);
         }
     }
-    Ok(GeneratedPvs { ops, notes: generated.notes })
+    Ok(GeneratedPvs { ops, notes: generated.notes, reads: TagReadList::default() })
 }
 
 #[cfg(test)]
@@ -108,6 +121,18 @@ mod tests {
     use blam_sim::structures::structures::StructureBspModel;
     use blam_sim::tag_files::test_kits;
     use blam_sim::visibility::structure_visibility::{StructureVisibility, portal_graph};
+
+    #[test]
+    fn a_generated_result_rejects_newly_observed_bsp_content() {
+        let kit = test_kits::documents(GameId::Halo3, Vec::new());
+        let key = kit.tags().key((b"sbsp", "levels\\test\\bsp")).expect("BSP key");
+        let mut reads = TagReadList::default();
+        reads.set(&key, blam_tags::TagVersion::Document { id: 5, revision: 1 });
+        let result = GeneratedPvs { ops: DeferredOps::default(), notes: Vec::new(), reads: reads.clone() };
+        assert!(result.matches_observed(&reads));
+        reads.set(&key, blam_tags::TagVersion::Document { id: 5, revision: 2 });
+        assert!(!result.matches_observed(&reads));
+    }
 
     fn apply(tag: TagFile, game: GameId, mut ops: DeferredOps) -> TagFile {
         let mut doc = crate::core::document::TagDocument::clean(tag);

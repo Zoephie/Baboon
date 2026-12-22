@@ -5,6 +5,7 @@
 
 use blam_render::main::preview_load::LoadedPreview;
 use blam_render::main::screenshot::SnapshotBackground;
+use blam_render::render::views::render_view::ViewportResources;
 use eframe::egui::{self, RichText, Ui};
 
 use crate::app::model_preview::next::host::state::host;
@@ -25,6 +26,15 @@ const SLIDER_SCALES: std::ops::RangeInclusive<f32> = 0.1..=10.0;
 /// its main half, which copies the picture on screen, and a chevron that
 /// opens the scale menu.
 pub(in crate::app::model_preview) fn draw_snapshot_controls(ui: &mut Ui, tab: &mut PreviewTab, prefs: &mut ViewportPrefs) {
+    draw_snapshot_controls_for(ui, tab, None, prefs);
+}
+
+pub(super) fn draw_snapshot_controls_for(
+    ui: &mut Ui,
+    tab: &mut PreviewTab,
+    mesh: Option<&LoadedPreview>,
+    prefs: &mut ViewportPrefs,
+) {
     let picture = picture_size(&tab.views);
     let size = picture.map(|picture| snapshot_size(picture, prefs.snapshot_scale));
     let ready = size.is_some() && !tab.snapshot.busy();
@@ -52,7 +62,7 @@ pub(in crate::app::model_preview) fn draw_snapshot_controls(ui: &mut Ui, tab: &m
     {
         // Out of the tab while it reads the rest of it.
         let mut phase = std::mem::take(&mut tab.snapshot);
-        let said = phase.press(&tab.views, tab.shown(), size, prefs.snapshot_scale, SnapshotBackground::Transparent);
+        let said = phase.press(&tab.views, mesh.or_else(|| tab.shown()), size, prefs.snapshot_scale, SnapshotBackground::Transparent);
         tab.snapshot = phase;
         if said.is_some() {
             tab.asks.status = said;
@@ -76,7 +86,7 @@ pub(in crate::app::model_preview) fn draw_level_snapshot_menu(ui: &mut Ui, of: L
     ui.set_width(MENU_WIDTH);
     draw_progress(ui, of.phase);
     let picture = picture_size(of.views);
-    let most = host(ui.ctx()).map(|host| host.gpu().limits.max_texture_dimension_2d);
+    let most = host(ui.ctx()).and_then(|host| host.with_viewport(ViewportResources::snapshot_max_side));
     draw_scale_menu(ui, picture, &mut prefs.snapshot_scale, most);
     let busy = of.phase.busy();
     let Some(picture) = picture else {

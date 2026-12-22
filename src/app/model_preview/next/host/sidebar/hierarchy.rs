@@ -5,24 +5,21 @@
 //! - **The tree** is the game's own (`editor::catalog`, plan §1.6), each node
 //!   with its element count; a folder counts what is under it. A node's
 //!   checkbox shows or hides it: a hidden node's placements leave the view
-//!   ([`hidden_types`], which the panel publishes after its walk) and its markers the
-//!   overlays ([`hides`], for P2), a hidden folder hiding all under it.
+//!   ([`HierarchyState::hidden_types`]) and its markers the overlays, a hidden
+//!   folder hiding all under it.
 //!   Picking a node lists its elements; a node that switches Sapien's tool
 //!   (`aiob`, `deco`, `pvs!`, `rul!`, …) opens the card that holds it.
 //! - **The instance list** is virtualized (only the rows in view are laid
 //!   out: a Halo 3 level's scenery runs to thousands). A placement row's name
 //!   is its object name, an element's its `name` field, else the label the
-//!   game's editor gives the element. Placements come from the loaded level
-//!   (resource tags and Halo 4 child scenarios merged, as Sapien loads them), every
-//!   other block from the document; before the level loads, placements come
-//!   from the document too.
+//!   game's editor gives the element. Rows come from the shown level, in the
+//!   order of their owning layers.
 //! - **Selection, both ways.** A click selects the row's subject in the
 //!   viewport through the editor's selection (`editor::selection`, Sapien's
 //!   modifiers: Shift adds, Cmd on macOS / Ctrl elsewhere toggles); when the
 //!   viewport's selection moves to another subject, the card opens its node
-//!   and scrolls to its row. A double-click, or Go To, puts the camera 2.5
-//!   world units back from the selection (CE's Go To Selection; the button
-//!   is hidden in every later Sapien, live here).
+//!   and scrolls to its row. A double-click, or Go To, frames the selected
+//!   subject in the viewport.
 //! - **Find** (Edit > Find, Ctrl+F, Halo 4's Find window) filters the
 //!   node's rows by name or index. **Folders** shows the placements under
 //!   their `editor folders` (Halo 2 on), read-only; Halo CE's filter folders
@@ -40,22 +37,28 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use blam_render::main::preview_load::LoadError;
+use blam_sim::camera::flying_camera::STAND_OFF_DISTANCE;
 use blam_sim::objects::object_placement::ObjectType;
-use blam_sim::scenario::scenario::{EditorFolder, PlacementSource};
-use blam_sim::scenario::scenario_zone_state::Level;
+use blam_sim::scenario::scenario::{EditorFolder, PlacementSource, ScenarioModel};
+use blam_sim::scenario::scenario_edit::{subject_paths, target_for_new, target_of};
+use blam_sim::scenario::scenario_layers::Category;
+use blam_sim::scenario::scenario_subjects::{ElementIndex, SubjectRef};
+use blam_sim::tag_files::{TagKit, Tags};
 use blam_tags::game::GameId;
-use blam_tags::{TagBlock, TagField, TagFieldData, TagStruct, TagStructDefinition};
+use blam_tags::{TagBlock, TagField, TagFieldData, TagFile, TagKey, TagStruct, TagStructDefinition};
 use eframe::egui;
 
-use super::{CardCx, CardDef, CardId, GameSet, LogLevel, REGISTRY, ToolbarMenu, palettes};
-use blam_sim::camera::flying_camera::STAND_OFF_DISTANCE;
-use crate::app::model_preview::next::editor::catalog::{self, CatalogRow, ElementPath, NodeKind};
+use super::{CardCx, CardDef, CardId, GameSet, LogLevel, REGISTRY, ToolbarMenu, focus_of, go_to, note, palettes};
+use crate::app::editor::shader::OpenTagLookup;
+use crate::app::model_preview::load::job::{JobKind, LoadJob};
+use crate::app::model_preview::next::editor::catalog::{self, CatalogRow, NodeKind};
 use crate::app::model_preview::next::editor::edit;
-use crate::app::model_preview::next::editor::selection::{ClickModifier, EditorTabState, Selection};
-use blam_sim::scenario::scenario_subjects::{SubjectRef, SubjectSource};
-use crate::app::ui_kit::{CheckboxUi as _, ThemedCheckbox};
+use crate::app::model_preview::next::editor::lists;
+use crate::app::model_preview::next::editor::selection::{ClickModifier, Selection};
+use crate::app::ui_kit::{CheckboxUi as _, ThemedCheckbox, ValueComboBox};
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, shortcut_menu_button};
 use crate::app::ui_kit::style::text_dark;
 use crate::core::document::apply::DeferredOps;
@@ -68,12 +71,12 @@ pub const CARD: CardDef = CardDef {
     icon: ButtonIcon::Group,
     games: GameSet::ALL,
     default_open: true,
-    // The tree and the document's blocks need no level; placements and Go
-    // To use it once it is there.
-    needs_level: false,
+    needs_level: true,
     header: Some(draw_header),
     body: draw_body,
     menu: Some(draw_menu),
+    reset: None,
+    shown: None,
 };
 
 /// The tallest the tree grows before it scrolls.
@@ -83,87 +86,71 @@ const LIST_HEIGHT: f32 = 260.0;
 /// A tree level's indent.
 const INDENT: f32 = 14.0;
 
-#[cfg(test)]
-thread_local! {
-    /// Instance rows laid out this thread, for the virtualization test.
-    static ROWS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// One instance row.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Entry {
+struct Entry {
     /// What selecting it selects; `None` for a block the engine's subject
     /// table does not read (squads, zones, hints, palettes): listed, not
     /// selectable.
-    pub subject: Option<SubjectRef>,
-    /// Where it sits in the document; `None` for a merged placement.
-    pub position: Option<ElementPath>,
+    subject: Option<SubjectRef>,
+    source: PlacementSource,
+    position: ElementIndex,
     /// Its object name or `name` field, if it has one.
-    pub name: Option<String>,
+    name: Option<String>,
     /// Its editor folder's path (`outer/inner`), placements only.
-    pub folder: Option<String>,
-    /// The tag a merged placement lives in.
-    pub lives_in: Option<String>,
+    folder: Option<String>,
 }
 
 impl Entry {
     /// The row's index text: its own index, a nested element's parents'
     /// before it (`3/1`).
-    pub fn index_text(&self) -> String {
-        match self.position {
-            Some(position) => {
-                let mut text = String::new();
-                for (i, index) in position.as_slice().iter().enumerate() {
-                    if i > 0 {
-                        text.push('/');
-                    }
-                    let _ = write!(text, "{index}");
-                }
-                text
+    fn index_text(&self) -> String {
+        let mut text = String::new();
+        for (i, index) in self.position.as_slice().iter().enumerate() {
+            if i > 0 {
+                text.push('/');
             }
-            None => self.subject.and_then(|subject| subject.index()).map(|i| i.to_string()).unwrap_or_default(),
+            let _ = write!(text, "{index}");
         }
+        text
     }
 
     /// Whether the row matches the Find text (lower case): its name, its
     /// index, or the tag it lives in.
-    fn matches(&self, needle: &str) -> bool {
+    fn matches(&self, model: &ScenarioModel, needle: &str) -> bool {
         needle.is_empty()
             || self.name.as_ref().is_some_and(|name| name.to_ascii_lowercase().contains(needle))
             || self.index_text() == needle
-            || self.lives_in.as_ref().is_some_and(|tag| tag.to_ascii_lowercase().contains(needle))
+            || model.layer(self.source).key.name.as_str().contains(needle)
     }
 }
 
-/// What the card lists: every node's count, and the current node's rows.
+/// What the card lists: every node's count and its owning layers' rows.
 #[derive(Debug, Default)]
-pub struct Listing {
-    pub counts: HashMap<&'static str, usize>,
-    pub node: Option<&'static str>,
-    pub entries: Vec<Entry>,
+struct Listing {
+    counts: HashMap<&'static str, usize>,
+    entries: HashMap<&'static str, Vec<Entry>>,
 }
 
 impl Listing {
     /// A node's count.
-    pub fn count(&self, key: &str) -> usize {
+    fn count(&self, key: &str) -> usize {
         self.counts.get(key).copied().unwrap_or(0)
     }
 }
 
-/// When the listing was built: the document's revision (and address, for a
-/// caller with no edit context), the level, the game and the node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ListingKey {
-    document: (u64, u64),
-    tag: usize,
-    level: Option<u64>,
-    game: GameId,
-    node: Option<&'static str>,
+#[derive(Default)]
+struct ListingCache {
+    generation: u64,
+    job: Option<LoadJob<Listing>>,
+    listing: Option<Arc<Listing>>,
+    failed: bool,
 }
 
 /// One line of the instance list: a folder heading or an entry.
 #[derive(Debug, Clone, PartialEq)]
 enum Line {
+    Layer(PlacementSource),
     Folder(String),
     Entry(usize),
 }
@@ -172,6 +159,7 @@ enum Line {
 struct InstanceLines {
     rows: Vec<Line>,
     matches: usize,
+    subjects: HashMap<SubjectRef, usize>,
 }
 
 /// The card's per-tab state.
@@ -195,8 +183,9 @@ pub struct HierarchyState {
     last_anchor: Option<SubjectRef>,
     /// Scroll the list to this subject's row next pass.
     scroll_to: Option<SubjectRef>,
-    listing: Option<(ListingKey, Arc<Listing>)>,
-    lines: Option<(usize, String, bool, Arc<InstanceLines>)>,
+    listing: Arc<Mutex<ListingCache>>,
+    lines: Option<(u64, &'static str, String, bool, Arc<InstanceLines>)>,
+    folder_tools: FolderTools,
 }
 
 impl HierarchyState {
@@ -246,62 +235,157 @@ impl HierarchyState {
     }
 }
 
-/// The placement types the tab's hierarchy hides.
-pub fn hidden_types(ctx: &egui::Context, tab_key: &str, game: GameId) -> Vec<ObjectType> {
-    crate::app::model_preview::next::host::state::with_tab_state::<HierarchyState, _>(ctx, tab_key, |state| state.hidden_types(game))
-}
-
-/// Build what the card lists for `node` of `game`: counts for every node,
-/// rows for `node`. Placement nodes read `level`'s placements when there is
-/// a level, the document's blocks when not; every other node reads the
-/// document `root`.
-pub fn build_listing(root: TagStruct<'_>, game: GameId, level: Option<&Level>, node: Option<&'static str>) -> Listing {
-    let rows: Vec<&'static CatalogRow> = catalog::rows(game).collect();
-    let mut counts = HashMap::with_capacity(rows.len());
-    for row in &rows {
-        let count = match (row.kind, level) {
-            (NodeKind::Folder, _) => 0,
-            (NodeKind::Objects(kind), Some(level)) => level.scenario.placements.iter().filter(|p| p.kind == kind).count(),
-            _ => row.block.and_then(|path| catalog::count(root, path)).unwrap_or(0),
+fn listing_from_model(
+    model: &ScenarioModel,
+    tags: &Tags,
+    cancelled: impl Fn() -> bool,
+) -> Result<Listing, LoadError> {
+    let game = model.game;
+    let rows: Vec<_> = catalog::rows(game).collect();
+    let kinds: HashMap<_, _> = rows.iter().filter_map(|row| Some((row.object_type()?, row.key))).collect();
+    let blocks: HashMap<_, _> = rows.iter().filter_map(|row| Some((row.subject?, row.key))).collect();
+    let mut listing = Listing::default();
+    for (_, placement) in model.placements.living() {
+        let Some(&key) = kinds.get(&placement.kind) else { continue };
+        let subject = SubjectRef::of_placement(placement);
+        let name = placement.name.and_then(|index| model.object_names.get(usize::from(index)))
+            .map(|name| name.name.clone()).filter(|name| !name.is_empty());
+        listing.entries.entry(key).or_default().push(Entry {
+            subject: Some(subject),
+            position: ElementIndex::new(&[placement.block_index]),
+            source: placement.source,
+            name: name.or_else(|| placement.definition.as_ref().map(|tag| super::leaf(&tag.path).to_owned())),
+            folder: placement.editor_folder.map(|index| folder_path(&model.editor_folders, index)),
+        });
+    }
+    for block in &model.subjects.blocks {
+        if matches!(block.row.id, blam_sim::scenario::scenario_subjects::SubjectBlockId::Object(_)) {
+            continue;
+        }
+        let Some(&key) = blocks.get(&block.row.id) else { continue };
+        let entries = listing.entries.entry(key).or_default();
+        for element in &block.elements {
+            let subject = SubjectRef::element(element.source, block.row.id, element.index);
+            entries.push(Entry {
+                subject: Some(subject),
+                position: element.index,
+                source: element.source,
+                name: element.name.clone().filter(|name| !name.is_empty())
+                    .or_else(|| element.definition.as_ref().map(|tag| super::leaf(&tag.path).to_owned())),
+                folder: None,
+            });
+        }
+    }
+    let unselectable: Vec<_> = rows.iter().filter(|row| row.subject.is_none())
+        .filter_map(|row| row.block(game).map(|path| (*row, path))).collect();
+    let labels = crate::app::editor::element_labels(Some(tags.kit().definitions_root()), Some(game));
+    let mut limits = HashMap::new();
+    for entries in listing.entries.values_mut() {
+        entries.sort_by_key(|entry| (entry.source, entry.position));
+    }
+    for layer in model.layers.iter() {
+        if cancelled() {
+            return Err(LoadError::Cancelled);
+        }
+        let tag = lists::read_layer(tags, layer)?;
+        let root = tag.root();
+        let label = |path: &str, position: &ElementIndex| {
+            let (block, index) = catalog::element_block_path(root, path, position)?;
+            let context = blam_tags::element_label::Context { group: Some(layer.key.group) };
+            let label = labels.as_ref()?.label_at_in(context, root, &block, index as i64)?;
+            let text = label.split_once(". ").filter(|(prefix, _)| prefix.parse::<usize>().is_ok()).map_or(label.as_str(), |(_, text)| text);
+            Some(text.to_owned())
         };
-        counts.insert(row.key, count);
+        for (row, path) in &unselectable {
+            if !layer.categories.contains(&catalog_category(path)) {
+                continue;
+            }
+            // Halo 4 appends to the first tag's block capacity (0x1408E2740).
+            let path = owner_block_path(path, layer.kind);
+            let limit = if GameSet::H4.contains(game) && !path.starts_with("scripting data") {
+                let top = path.split('/').next().unwrap_or(&path);
+                let Some(block) = root.field(top).and_then(|field| field.as_block()) else { continue };
+                let (offset, capacity) = limits.entry(row.key).or_insert((0usize, block.definition().max_count() as usize));
+                let remaining = capacity.saturating_sub(*offset);
+                *offset += block.len().min(remaining);
+                remaining
+            } else {
+                usize::MAX
+            };
+            let entries = listing.entries.entry(row.key).or_default();
+            lists::each_element(root, &path, |position, element| {
+                if position.as_slice().first().is_some_and(|index| (*index as usize) < limit) {
+                    entries.push(Entry {
+                        subject: None,
+                        position,
+                        source: layer.source,
+                        name: lists::element_name(element).or_else(|| label(&path, &position)),
+                        folder: None,
+                    });
+                }
+            });
+        }
+        if labels.is_some() {
+            for row in rows.iter().filter(|row| row.subject.is_some()) {
+                let Some(entries) = listing.entries.get_mut(row.key) else { continue };
+                let start = entries.partition_point(|entry| entry.source < layer.source);
+                let end = entries.partition_point(|entry| entry.source <= layer.source);
+                let Some(path) = row.block(game) else { continue };
+                let path = owner_block_path(&path, layer.kind);
+                for entry in entries[start..end].iter_mut().filter(|entry| entry.name.is_none()) {
+                    entry.name = label(&path, &entry.position);
+                }
+            }
+        }
+    }
+    for row in &rows {
+        let count = listing.entries.get(row.key).map_or(0, Vec::len);
+        listing.counts.insert(row.key, count);
     }
     // A folder counts its children; a child row always comes after its
     // parent, so walking backwards sums inner folders first.
     for row in rows.iter().rev() {
         if row.kind == NodeKind::Folder {
-            let sum = catalog::children(game, row.key).map(|child| counts.get(child.key).copied().unwrap_or(0)).sum();
-            counts.insert(row.key, sum);
+            let sum = catalog::children(game, row.key).map(|child| listing.count(child.key)).sum();
+            listing.counts.insert(row.key, sum);
         }
     }
-    let entries = node
-        .and_then(|key| catalog::row(game, key))
-        .map(|row| match (row.kind, level) {
-            (NodeKind::Objects(kind), Some(level)) => placement_entries(level, kind),
-            _ => document_entries(root, game, row),
-        })
-        .unwrap_or_default();
-    Listing { counts, node, entries }
+    Ok(listing)
 }
 
-/// The level's placements of `kind`, merged ones included.
-fn placement_entries(level: &Level, kind: ObjectType) -> Vec<Entry> {
-    let model = &level.scenario;
-    model
-        .placements
-        .iter()
-        .filter(|p| p.kind == kind)
-        .map(|p| Entry {
-            subject: Some(SubjectRef::of_placement(p)),
-            position: (p.source == PlacementSource::Scenario).then(|| ElementPath::top(p.block_index)),
-            name: p.name.and_then(|i| model.object_names.get(usize::from(i))).map(|n| n.name.clone()).filter(|n| !n.is_empty()),
-            folder: p.editor_folder.map(|i| folder_path(&model.editor_folders, i)),
-            lives_in: match p.source {
-                PlacementSource::Merged(i) => model.merges.sources.get(usize::from(i)).map(|source| source.path.clone()),
-                PlacementSource::Scenario => None,
-            },
-        })
-        .collect()
+fn catalog_category(path: &str) -> Category {
+    match path.split('/').next().unwrap_or(path) {
+        "squads" | "squad groups" | "zones" | "ai objectives" | "mission scenes" | "character palette" | "ai conversations"
+        | "ai animation references" | "ai script references" | "ai recording references" | "scripting data" | "squad patrols"
+        | "Orders" | "Triggers" | "flocks" => Category::Ai,
+        "skies" => Category::Skies,
+        "cinematics" | "recorded animations" => Category::Cinematics,
+        "thespian" | "performances" => Category::Performances,
+        "device groups" => Category::Devices,
+        "decorator palette" | "decorators" => Category::Decorators,
+        "decal palette" => Category::Decals,
+        "structure bsp lighting" => Category::StructureLighting,
+        "scenario cluster data" | "background sound palette" | "acoustics palette" | "sound environment palette"
+        | "weather palette" | "atmospheric fog palette" | "atmosphere" | "camera fx palette" => Category::ClusterData,
+        _ => Category::Scenario,
+    }
+}
+
+fn owner_block_path(path: &str, kind: blam_sim::scenario::scenario_layers::LayerKind) -> std::borrow::Cow<'_, str> {
+    use blam_sim::scenario::scenario_layers::LayerKind;
+    if matches!(kind, LayerKind::Scenario | LayerKind::Child) {
+        return path.into();
+    }
+    let (top, rest) = path.split_once('/').map_or((path, None), |(top, rest)| (top, Some(rest)));
+    let field = match top {
+        "ai objectives" => "objectives",
+        "mission scenes" => "mission dialogue scenes",
+        "scenario cluster data" => "cluster data",
+        "structure bsp lighting" => "structure lighting",
+        "atmosphere" => "atmosphere palette",
+        _ => return path.into(),
+    };
+    rest.map_or_else(|| field.into(), |rest| format!("{field}/{rest}").into())
 }
 
 /// An editor folder's path, outermost first.
@@ -318,22 +402,6 @@ fn folder_path(folders: &[EditorFolder], index: u16) -> String {
     names.join("/")
 }
 
-/// The document's elements of `row`'s block.
-fn document_entries(root: TagStruct<'_>, game: GameId, row: &CatalogRow) -> Vec<Entry> {
-    let Some(path) = row.block else { return Vec::new() };
-    let names = root.field("object names").and_then(|field| field.as_block());
-    let mut entries = Vec::new();
-    catalog::for_each_element(root, path, |position, element| {
-        let name = match row.kind {
-            NodeKind::Objects(_) => object_name(names, element),
-            _ => element.field("name").and_then(field_text),
-        };
-        let subject = catalog::subject_of(game, row, &position);
-        entries.push(Entry { subject, position: Some(position), name, folder: None, lives_in: None });
-    });
-    entries
-}
-
 /// A text field's text: a string, a long string or a string id; `None`
 /// when empty or not text.
 fn field_text(field: TagField<'_>) -> Option<String> {
@@ -345,41 +413,6 @@ fn field_text(field: TagField<'_>) -> Option<String> {
     .filter(|text| !text.is_empty())
 }
 
-/// A document placement's object name: its `name` index into `object names`.
-fn object_name(names: Option<TagBlock<'_>>, element: TagStruct<'_>) -> Option<String> {
-    let value = element.field("name")?.value()?;
-    // A block index (older layouts: a short integer); -1 is NONE.
-    let index = value.block_index().or(match value {
-        TagFieldData::ShortInteger(v) => Some(i64::from(v)),
-        _ => None,
-    })?;
-    let index = usize::try_from(index).ok()?;
-    names?.element(index)?.field("name").and_then(field_text)
-}
-
-/// The world point Go To stands back from: a placement's position from the
-/// level, an element's `position` field from the document.
-pub fn subject_point(root: TagStruct<'_>, game: GameId, level: Option<&Level>, subject: &SubjectRef) -> Option<[f32; 3]> {
-    if let SubjectRef::Placement { kind, block_index, source } = *subject
-        && let Some(level) = level
-    {
-        let placement = level
-            .scenario
-            .placements
-            .iter()
-            .find(|p| p.kind == kind && p.block_index == block_index && SubjectSource::from(p.source) == source)?;
-        return Some([placement.position.x, placement.position.y, placement.position.z]);
-    }
-    let (block_path, index) = catalog::locate(root, game, subject)?;
-    let element = root.field_path(&block_path)?.as_block()?.element(index)?;
-    // Placements keep it under `object data` from Halo 2 on.
-    let field = element.field("position").or_else(|| element.field_path("object data/position"))?;
-    match field.value()? {
-        TagFieldData::RealPoint3d(p) => Some([p.x, p.y, p.z]),
-        _ => None,
-    }
-}
-
 /// The click modifier for a row click: Shift adds, Cmd (macOS) / Ctrl
 /// toggles (Halo 3 on, `sapien_selection_click_mcc` 0x1400E5EE0).
 fn row_modifier(modifiers: egui::Modifiers) -> ClickModifier {
@@ -387,15 +420,11 @@ fn row_modifier(modifiers: egui::Modifiers) -> ClickModifier {
 }
 
 fn draw_header(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
-    let selected = cx.tab_state::<EditorTabState, _>(|state| !state.selection.is_empty());
-    let can = selected && cx.loaded.is_some();
-    if icon_button(ui, ButtonIcon::JumpTo, "Go To Selection (F): the camera 2.5 units back from the selection", can, text_dark()).clicked() {
+    let can = !cx.tab.editor.selection.is_empty() && cx.level().is_some();
+    if icon_button(ui, ButtonIcon::JumpTo, "Go To Selection", can, text_dark()).clicked() {
         go_to_selection(cx);
     }
-    let mut folders = cx.tab_state::<HierarchyState, _>(|state| state.folders);
-    if ui.baboon_checkbox(&mut folders, "Folders").changed() {
-        cx.tab_state::<HierarchyState, _>(|state| state.folders = folders);
-    }
+    ui.baboon_checkbox(&mut cx.tab.hierarchy.folders, "Folders");
 }
 
 fn draw_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>) {
@@ -403,7 +432,7 @@ fn draw_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>) {
         return;
     }
     if shortcut_menu_button(ui, "Find", Some(ButtonIcon::Find), egui::Modifiers::COMMAND, egui::Key::F, true).clicked() {
-        cx.tab_state::<HierarchyState, _>(|state| state.focus_search = true);
+        cx.tab.hierarchy.focus_search = true;
         cx.reveal(CardId::HIERARCHY);
         close_menu(ui);
     }
@@ -411,63 +440,86 @@ fn draw_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>) {
 
 /// Put the camera back from the selection's anchor.
 fn go_to_selection(cx: &mut CardCx<'_, '_>) {
-    let Some(game) = cx.game else { return };
-    let Some(loaded) = cx.loaded.clone() else { return };
-    let Some(anchor) = cx.tab_state::<EditorTabState, _>(|state| state.selection.anchor()) else { return };
-    match subject_point(cx.tag.root(), game, Some(&loaded.level), &anchor) {
-        Some(point) => {
-            let mut camera = match cx.view.camera {
-                Some((id, camera)) if id == loaded.id => camera,
-                _ => loaded.start_camera(),
-            };
-            camera.stand_off(point, STAND_OFF_DISTANCE);
-            cx.view.camera = Some((loaded.id, camera));
-        }
+    let Some(anchor) = cx.tab.editor.selection.anchor() else { return };
+    match focus_of(cx, &anchor) {
+        Some(focus) => go_to(cx, focus),
         None => cx.log(LogLevel::Warning, format!("Go To: {} has no position to go to", anchor.label())),
     }
 }
 
 fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
-    let Some(game) = cx.game else {
-        ui.label(egui::RichText::new("The tag's game is not known.").weak());
-        return;
-    };
-    let selection = cx.tab_state::<EditorTabState, _>(|state| state.selection.clone());
-    let level_id = cx.loaded.as_ref().map(|loaded| loaded.id);
-    let key_base = ListingKey {
-        document: cx.edit.as_ref().map_or((0, 0), |edit| edit.document_revision),
-        tag: std::ptr::from_ref(cx.tag) as usize,
-        level: level_id,
-        game,
-        node: None,
-    };
-    let revealed = cx.revealed;
-    let mut state = cx.tab_state::<HierarchyState, _>(|state| {
-        if !state.opened {
-            state.opened = true;
-            if let Some(root) = catalog::root(game) {
-                state.expanded.insert(root.key);
-                state.expanded.insert("obj ");
+    let Some(shown) = cx.shown() else { return };
+    let scenario = &shown.level.scenario;
+    let game = scenario.game;
+    let mut state = std::mem::take(&mut cx.tab.hierarchy);
+    if !state.opened {
+        state.opened = true;
+        if let Some(root) = catalog::root(game) {
+            state.expanded.insert(root.key);
+            state.expanded.insert("obj ");
+        }
+    }
+    state.follow(game, &cx.tab.editor.selection);
+    state.focus_search |= cx.revealed;
+    let listing = hierarchy_listing(cx, &state, shown.generation, scenario);
+    if GameSet::H4.contains(game) {
+        draw_layers(ui, cx, scenario);
+    }
+    if let Some(listing) = listing {
+        draw_listing(ui, cx, scenario, &mut state, shown.generation, &listing);
+    } else {
+        let cache = state.listing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        note(ui, if cache.failed { "Could not read the hierarchy." } else { "Reading the hierarchy…" });
+    }
+    cx.tab.hierarchy = state;
+}
+
+fn hierarchy_listing(cx: &mut CardCx<'_, '_>, state: &HierarchyState, generation: u64, model: &Arc<ScenarioModel>) -> Option<Arc<Listing>> {
+    let mut cache = state.listing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.generation != generation {
+        *cache = ListingCache { generation, ..ListingCache::default() };
+    }
+    if cache.job.is_none() && cache.listing.is_none() && !cache.failed {
+        let model = Arc::clone(model);
+        let kit: TagKit = cx.page.tags.clone();
+        cache.job = Some(LoadJob::start(&cx.ctx, JobKind::Small, true, move |job| {
+            listing_from_model(&model, &kit.tags(), || job.cancel.is_set())
+        }));
+    }
+    if let Some(answer) = cache.job.as_mut().and_then(LoadJob::poll) {
+        cache.job = None;
+        match answer {
+            Ok(listing) => cache.listing = Some(Arc::new(listing)),
+            Err(error) => {
+                cache.failed = true;
+                cx.log(LogLevel::Warning, format!("Hierarchy: {error}"));
             }
         }
-        state.follow(game, &selection);
-        if revealed {
-            state.focus_search = true;
-        }
-        std::mem::take(state)
-    });
-    let key = ListingKey { node: state.node, ..key_base };
-    let listing = match &state.listing {
-        Some((held, listing)) if *held == key => Arc::clone(listing),
-        _ => {
-            let level = cx.loaded.as_ref().map(|loaded| &loaded.level);
-            let listing = Arc::new(build_listing(cx.tag.root(), game, level, state.node));
-            state.listing = Some((key, Arc::clone(&listing)));
-            state.lines = None;
-            listing
-        }
-    };
+    }
+    cache.listing.clone()
+}
 
+fn draw_layers(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, scenario: &ScenarioModel) {
+    let active = &mut cx.tab.editor.active_layer;
+    let label = |source| {
+        let path = scenario.layer(source).key.name.as_str();
+        if source == PlacementSource::Scenario { format!("{path} (root)") } else { path.to_owned() }
+    };
+    let before = *active;
+    ui.label("Scenario Layers");
+    ValueComboBox::from_id_salt("hierarchy-scenario-layers").selected_text(label(*active)).width(ui.available_width()).show_ui(ui, |ui| {
+        for layer in scenario.layers.iter() {
+            ui.selectable_value(active, layer.source, label(layer.source));
+        }
+    });
+    if before != *active {
+        cx.tab.palettes.entry = None;
+        cx.tab.palettes.confirm_delete = None;
+    }
+}
+
+fn draw_listing(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, scenario: &ScenarioModel, state: &mut HierarchyState, generation: u64, listing: &Listing) {
+    let game = scenario.game;
     // Find.
     let search = ui.add(egui::TextEdit::singleline(&mut state.search).hint_text("Find (Ctrl+F)").desired_width(f32::INFINITY));
     if std::mem::take(&mut state.focus_search) {
@@ -476,9 +528,9 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
 
     // The tree.
     let mut picked_node = None;
-    egui::ScrollArea::vertical().id_salt("scenario-hierarchy-tree").max_height(TREE_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+    crate::app::ScrollArea::vertical().id_salt("scenario-hierarchy-tree").max_height(TREE_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
         if let Some(root) = catalog::root(game) {
-            draw_node(ui, game, root, 0, &listing, &mut state, &mut picked_node);
+            draw_node(ui, game, root, 0, listing, state, &mut picked_node);
         }
     });
     if let Some(row) = picked_node {
@@ -496,20 +548,19 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
 
     ui.separator();
     if state.folders {
-        draw_folder_tools(ui, cx, game, &selection);
+        draw_folder_tools(ui, cx, scenario, generation, &mut state.folder_tools);
         ui.separator();
     }
-    draw_instance_actions(ui, cx, game, listing.node.and_then(|key| catalog::row(game, key)), &selection);
-    draw_instances(ui, cx, game, &listing, &mut state, &selection);
-    ui.label(egui::RichText::new(format!("Instances Selected: {}", selection.len())).weak());
-    cx.tab_state::<HierarchyState, _>(|held| *held = state);
+    let row = state.node.and_then(|key| catalog::row(game, key));
+    draw_instance_actions(ui, cx, scenario, row);
+    draw_instances(ui, cx, scenario, generation, listing, state, row);
+    note(ui, format!("Instances Selected: {}", cx.tab.editor.selection.len()));
 }
 
 /// The objective (and task) a row of the Objectives node (`aiob`) or of its
 /// tasks (`tsk0`) names, by where it sits.
-fn objective_row(node: &str, position: Option<ElementPath>) -> Option<(usize, Option<usize>)> {
-    let at = position?;
-    let at = at.as_slice();
+fn objective_row(node: &str, position: ElementIndex) -> Option<(usize, Option<usize>)> {
+    let at = position.as_slice();
     match (node, at) {
         ("aiob", [objective]) => Some((*objective as usize, None)),
         ("tsk0", [objective, task]) => Some((*objective as usize, Some(*task as usize))),
@@ -534,9 +585,8 @@ fn draw_node(
         if children.is_empty() {
             ui.add_space(ui.spacing().interact_size.y);
         } else {
-            let arrow = if open { "⏷" } else { "⏵" };
-            let button = egui::Button::new(arrow).frame(false).min_size(egui::vec2(ui.spacing().interact_size.y, 0.0));
-            if ui.add(button).on_hover_text(if open { "Collapse" } else { "Expand" }).clicked() {
+            let (icon, tip) = if open { (ButtonIcon::FolderOpen, "Collapse") } else { (ButtonIcon::FolderClosed, "Expand") };
+            if icon_button(ui, icon, tip, true, text_dark()).clicked() {
                 if open {
                     state.expanded.remove(row.key);
                 } else {
@@ -555,7 +605,7 @@ fn draw_node(
         }
         let text = match row.kind {
             NodeKind::Folder | NodeKind::Objects(_) | NodeKind::Elements => format!("{} ({})", row.label, listing.count(row.key)),
-            NodeKind::Tool(card) if row.block.is_some() => format!("{} ({}) ▸ {}", row.label, listing.count(row.key), card.title()),
+            NodeKind::Tool(card) if row.block(game).is_some() => format!("{} ({}) ▸ {}", row.label, listing.count(row.key), card.title()),
             NodeKind::Tool(card) => format!("{} ▸ {}", row.label, card.title()),
         };
         let mut label = egui::RichText::new(text);
@@ -575,35 +625,43 @@ fn draw_node(
 
 /// The lines the list shows: the entries matching Find, under folder
 /// headings when the folders view is on.
-fn list_lines(entries: &[Entry], search: &str, folders: bool) -> InstanceLines {
+fn list_lines(model: &ScenarioModel, entries: &[Entry], search: &str, folders: bool) -> InstanceLines {
     let needle = search.trim().to_ascii_lowercase();
-    let matching = entries.iter().enumerate().filter(|(_, entry)| entry.matches(&needle));
-    if !folders {
-        let rows: Vec<_> = matching.map(|(i, _)| Line::Entry(i)).collect();
-        return InstanceLines { matches: rows.len(), rows };
+    let mut grouped: Vec<_> = entries.iter().enumerate().filter(|(_, entry)| entry.matches(model, &needle)).collect();
+    if folders {
+        grouped.sort_by_key(|(index, entry)| (entry.source, entry.folder.as_deref(), *index));
     }
-    let mut grouped: Vec<(&str, usize)> = matching.map(|(i, entry)| (entry.folder.as_deref().unwrap_or(""), i)).collect();
-    grouped.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
     let matches = grouped.len();
     let mut rows = Vec::with_capacity(matches + 8);
-    let mut current: Option<&str> = None;
-    for (folder, i) in grouped {
-        if current != Some(folder) {
-            current = Some(folder);
-            rows.push(Line::Folder(if folder.is_empty() { "(no folder)".to_owned() } else { folder.to_owned() }));
+    let mut subjects = HashMap::new();
+    let mut layer = None;
+    let mut current = None;
+    for (index, entry) in grouped {
+        if model.layers.len() > 1 && layer != Some(entry.source) {
+            layer = Some(entry.source);
+            current = None;
+            rows.push(Line::Layer(entry.source));
         }
-        rows.push(Line::Entry(i));
+        let folder = entry.folder.as_deref().filter(|folder| !folder.is_empty()).unwrap_or("(no folder)");
+        if folders && current != Some(folder) {
+            current = Some(folder);
+            rows.push(Line::Folder(folder.to_owned()));
+        }
+        if let Some(subject) = entry.subject {
+            subjects.insert(subject, rows.len());
+        }
+        rows.push(Line::Entry(index));
     }
-    InstanceLines { rows, matches }
+    InstanceLines { rows, matches, subjects }
 }
 
 /// The current node's rows, virtualized.
-fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, listing: &Arc<Listing>, state: &mut HierarchyState, selection: &Selection) {
-    let Some(row) = listing.node.and_then(|key| catalog::row(game, key)) else {
-        ui.label(egui::RichText::new("Pick a node to list its elements.").weak());
+fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, model: &ScenarioModel, generation: u64, listing: &Listing, state: &mut HierarchyState, row: Option<&CatalogRow>) {
+    let Some(row) = row else {
+        note(ui, "Pick a node to list its elements.");
         return;
     };
-    if row.block.is_none() {
+    if row.block(model.game).is_none() {
         let text = match row.kind {
             NodeKind::Tool(card) => format!("{} works in the {} card.", row.label, card.title()),
             _ => format!("{}: {} under it.", row.label, listing.count(row.key)),
@@ -611,96 +669,87 @@ fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, list
         ui.label(egui::RichText::new(text).weak());
         return;
     }
-    let listing_id = Arc::as_ptr(listing) as usize;
+    let entries = listing.entries.get(row.key).map_or(&[][..], Vec::as_slice);
     let lines = match &state.lines {
-        Some((id, search, folders, lines)) if *id == listing_id && *search == state.search && *folders == state.folders => Arc::clone(lines),
+        Some((held, node, search, folders, lines))
+            if *held == generation && *node == row.key && *search == state.search && *folders == state.folders => Arc::clone(lines),
         _ => {
-            let lines = Arc::new(list_lines(&listing.entries, &state.search, state.folders));
-            state.lines = Some((listing_id, state.search.clone(), state.folders, Arc::clone(&lines)));
+            let lines = Arc::new(list_lines(model, entries, &state.search, state.folders));
+            state.lines = Some((generation, row.key, state.search.clone(), state.folders, Arc::clone(&lines)));
             lines
         }
     };
-    let caches_off = blam_render::render::render::frame_caches_off("campaign_ui");
-    let matches = if caches_off {
-        lines.rows.iter().filter(|line| matches!(line, Line::Entry(_))).count()
-    } else {
-        lines.matches
-    };
-    let lines = &lines.rows;
-    ui.label(egui::RichText::new(format!("{}: {} of {}", row.label, matches, listing.entries.len())).strong());
-    if lines.is_empty() {
-        ui.label(egui::RichText::new(if listing.entries.is_empty() { "No elements." } else { "Nothing matches." }).weak());
+    ui.label(egui::RichText::new(format!("{}: {} of {}", row.label, lines.matches, entries.len())).strong());
+    if lines.rows.is_empty() {
+        note(ui, if entries.is_empty() { "No elements." } else { "Nothing matches." });
         return;
     }
-    // Labels for unnamed rows, from the game's editor rules: built once per
-    // pass, used for the rows in view only.
-    let definitions_root = cx.edit.as_ref().and_then(|edit| edit.definitions_root);
-    let rules = crate::app::editor::element_labels(definitions_root, Some(game));
-    let tag = cx.tag;
-    let root = tag.root();
     let row_height = ui.spacing().interact_size.y;
-    let mut area = egui::ScrollArea::vertical().id_salt(("scenario-hierarchy-list", row.key)).max_height(LIST_HEIGHT).auto_shrink([false, true]);
+    let mut area = crate::app::ScrollArea::vertical().id_salt(("scenario-hierarchy-list", row.key)).max_height(LIST_HEIGHT).auto_shrink([false, true]);
     if let Some(target) = state.scroll_to.take()
-        && let Some(line) = lines.iter().position(|line| matches!(line, Line::Entry(i) if listing.entries[*i].subject == Some(target)))
+        && let Some(&line) = lines.subjects.get(&target)
     {
         let spacing = ui.spacing().item_spacing.y;
         let top = line as f32 * (row_height + spacing);
         area = area.vertical_scroll_offset((top - LIST_HEIGHT * 0.5).max(0.0));
     }
     let mut clicked: Option<(SubjectRef, egui::Modifiers, bool)> = None;
-    // An objective's or a task's row: shown in the AI Objectives window.
-    let mut show_objective: Option<(usize, Option<usize>)> = None;
-    // A row's context menu moves it (or the selection it is in) into a
-    // folder (P3-E).
-    let folder_menu = std::cell::LazyCell::new(|| document_folders(root));
-    if caches_off {
-        std::cell::LazyCell::force(&folder_menu);
-    }
+    let mut show_objective = None;
+    let open = cx.edit.as_ref().and_then(|edit| edit.open_tags);
+    let root_tag: &TagFile = cx.page.tag;
+    let selection = &cx.tab.editor.selection;
+    let rows_ready = cx.tab.rows_ready();
+    let edit_allowed = card_refusal(cx, &[], false).is_none();
+    let mut hold = None;
     let mut move_to: Option<(SubjectRef, Option<usize>)> = None;
-    area.show_rows(ui, row_height, lines.len(), |ui, range| {
+    area.show_rows(ui, row_height, lines.rows.len(), |ui, range| {
         // Justified: every row spans the list, its text at the left.
         ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
-        for line in &lines[range] {
-            #[cfg(test)]
-            ROWS_BUILT.with(|built| built.set(built.get() + 1));
+        for line in &lines.rows[range] {
             match line {
+                Line::Layer(source) => {
+                    ui.label(egui::RichText::new(model.layer(*source).key.name.as_str()).strong());
+                }
                 Line::Folder(name) => {
                     ui.label(egui::RichText::new(name).strong());
                 }
                 Line::Entry(i) => {
-                    let entry = &listing.entries[*i];
-                    let text = entry_text(root, row, entry, rules.as_deref());
+                    let entry = &entries[*i];
+                    let text = format!("{}. {}", entry.index_text(), entry.name.as_deref().unwrap_or(row.label));
                     let selected = entry.subject.is_some_and(|subject| selection.contains(&subject));
                     let response = ui.add(egui::Button::selectable(selected, text));
-                    let response = match &entry.lives_in {
-                        Some(tag) => response.on_hover_text(format!("Lives in {tag}: open it to edit")),
-                        None => response,
-                    };
                     let objective = objective_row(row.key, entry.position);
                     let response = match (entry.subject, objective) {
                         (None, Some(_)) => response.on_hover_text("Edit it in the AI Objectives window"),
                         (None, None) => response.on_hover_text("Not selectable in the view yet"),
                         _ => response,
                     };
-                    if let (None, Some((objective, task))) = (entry.subject, objective)
+                    if rows_ready && let (None, Some((objective, task))) = (entry.subject, objective)
                         && response.clicked()
                     {
-                        show_objective = Some((objective, task));
+                        show_objective = Some((entry.source, objective, task));
                     }
-                    if let Some(subject) = entry.subject {
+                    if rows_ready && let Some(subject) = entry.subject {
                         if response.double_clicked() {
                             clicked = Some((subject, ui.input(|input| input.modifiers), true));
                         } else if response.clicked() {
                             clicked = Some((subject, ui.input(|input| input.modifiers), false));
                         }
-                        if entry.position.is_some() {
+                        if edit_allowed {
                             response.context_menu(|ui| {
                                 ui.menu_button("Move to folder", |ui| {
+                                    let Some(tag) = owner_document(root_tag, open, model, entry.source) else {
+                                        if ui.button("Load this layer's folders").clicked() {
+                                            hold = Some(entry.source);
+                                        }
+                                        return;
+                                    };
+                                    let folder_menu = state.folder_tools.folders_of(generation, entry.source, tag.root());
                                     if ui.button("(root)").clicked() {
                                         move_to = Some((subject, None));
                                         close_menu(ui);
                                     }
-                                     for folder in folder_menu.iter() {
+                                    for folder in folder_menu.iter() {
                                         if ui.button(&folder.path).clicked() {
                                             move_to = Some((subject, Some(folder.index)));
                                             close_menu(ui);
@@ -718,64 +767,43 @@ fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, list
         }
         });
     });
-    if let Some((objective, task)) = show_objective {
-        super::ai_objectives::show(&cx.ctx, cx.tab_key, objective, task);
+    if let Some((source, objective, task)) = show_objective {
+        if source.is_scenario() {
+            super::ai_objectives::show(cx.tab, objective, task);
+        } else if let Some(layer) = model.layers.get(source.layer()) {
+            super::ai_objectives::show_layer(cx.tab, layer.key.clone(), objective, task);
+        }
     }
-    if let Some((subject, folder)) = move_to {
-        // The row's own element, or the whole selection when it is in it.
-        let subjects: Vec<SubjectRef> = if selection.contains(&subject) { selection.subjects().to_vec() } else { vec![subject] };
-        let elements: Vec<(String, usize)> = subjects.iter().filter_map(|subject| catalog::locate(root, game, subject)).collect();
+    if let Some(source) = hold {
+        hold_owner(cx, model, source);
+    }
+    if let Some((subject, folder)) = move_to
+        && let Some(source) = subject.source()
+        && let Some(tag) = owner_document(root_tag, open, model, source)
+    {
+        let root = tag.root();
+        let selection = &cx.tab.editor.selection;
+        let subjects = if selection.contains(&subject) { selection.subjects() } else { std::slice::from_ref(&subject) };
+        let elements = selected_elements(root, model, source, subjects);
         let (ops, skipped) = move_to_folder_ops(root, &elements, folder);
         for why in &skipped {
             cx.log(LogLevel::Warning, format!("Move to folder: {why}"));
         }
         if !ops.pending.is_empty() {
             let count = ops.pending.len();
-            let into = folder.and_then(|i| folder_menu.get(i)).map_or("(root)".to_owned(), |folder| folder.path.clone());
-            submit(cx, "Move to folder", ops, &format!("{count} element(s) into {into}"));
+            submit(cx, source, "Move to folder", ops, &format!("{count} element(s)"));
         }
     }
     if let Some((subject, modifiers, double)) = clicked {
         // A double-click's first click already selected the row: go to it.
         let modifier = if double { ClickModifier::Replace } else { row_modifier(modifiers) };
-        cx.tab_state::<EditorTabState, _>(|editor| editor.click(Some(subject), modifier));
+        cx.tab.editor.click(Some(subject), modifier);
         // The card made this selection: it does not need to follow it.
-        state.last_anchor = cx.tab_state::<EditorTabState, _>(|editor| editor.selection.anchor());
+        state.last_anchor = cx.tab.editor.selection.anchor();
+        cx.ctx.request_repaint();
         if double {
             go_to_selection(cx);
         }
-    }
-}
-
-/// A row's text: its index, then its name, else the game's label for the
-/// element; a merged row says where it lives.
-fn entry_text(root: TagStruct<'_>, row: &CatalogRow, entry: &Entry, rules: Option<&blam_tags::element_label::ElementLabels>) -> String {
-    let mut text = entry.index_text();
-    text.push_str(". ");
-    match (&entry.name, rules, row.block) {
-        (Some(name), _, _) => text.push_str(name),
-        (None, Some(rules), Some(path)) if entry.position.is_some() => {
-            let position = entry.position.unwrap_or_default();
-            let label = catalog::element_block_path(root, path, &position).and_then(|(block_path, index)| {
-                let context = blam_tags::element_label::Context { group: Some(u32::from_be_bytes(*b"scnr")) };
-                rules.label_at_in(context, root, &block_path, index as i64)
-            });
-            text.push_str(label.as_deref().map(strip_index).unwrap_or(row.label));
-        }
-        _ => text.push_str(row.label),
-    }
-    if let Some(tag) = &entry.lives_in {
-        let short = tag.rsplit('\\').next().unwrap_or(tag);
-        let _ = write!(text, "  ({short})");
-    }
-    text
-}
-
-/// A label without the `N. ` the editors' fallback starts with.
-fn strip_index(label: &str) -> &str {
-    match label.split_once(". ") {
-        Some((index, rest)) if !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) => rest,
-        _ => label,
     }
 }
 
@@ -1070,6 +1098,20 @@ struct FolderTools {
     /// A delete waiting for its answer: the folder, its elements and its
     /// folders.
     confirm: Option<(usize, usize, usize)>,
+    owner: Option<(PlacementSource, TagKey, u64)>,
+    folders: HashMap<PlacementSource, (u64, Arc<[FolderInfo]>)>,
+}
+
+impl FolderTools {
+    fn folders_of(&mut self, generation: u64, source: PlacementSource, root: TagStruct<'_>) -> Arc<[FolderInfo]> {
+        let kept = self.folders.entry(source).or_insert_with(|| (generation, document_folders(root).into()));
+        if kept.0 == generation {
+            return Arc::clone(&kept.1);
+        }
+        let folders = document_folders(root).into();
+        *kept = (generation, Arc::clone(&folders));
+        folders
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1078,16 +1120,42 @@ enum Naming {
     Rename,
 }
 
-/// The tab's selection as document elements (merged ones and clusters left
-/// out).
-fn selected_elements(root: TagStruct<'_>, game: GameId, selection: &Selection) -> Vec<(String, usize)> {
-    selection.iter().filter_map(|subject| catalog::locate(root, game, subject)).collect()
+/// Resolve only subjects owned by the document containing the destination folder.
+fn selected_elements(root: TagStruct<'_>, model: &ScenarioModel, source: PlacementSource, selection: &[SubjectRef]) -> Vec<(String, usize)> {
+    selection.iter().filter_map(|subject| {
+        let target = target_of(model, subject)?;
+        if target.source != source {
+            return None;
+        }
+        let path = subject_paths(model.game, subject.block_id()?, target.role)?.element_path(&subject.element_index()?);
+        let (block, index) = path.rsplit_once('[')?;
+        let index = index.strip_suffix(']')?.parse::<usize>().ok()?;
+        root.field_path(block)?.as_block()?.element(index)?;
+        Some((block.to_owned(), index))
+    }).collect()
+}
+
+pub(super) fn owner_document<'a>(root: &'a TagFile, open: Option<&'a dyn OpenTagLookup>, model: &ScenarioModel, source: PlacementSource) -> Option<&'a TagFile> {
+    if source == PlacementSource::Scenario {
+        return Some(root);
+    }
+    let key = &model.layer(source).key;
+    open?.open_tag(key.group, key.name.as_str())
+}
+
+pub(super) fn hold_owner(cx: &mut CardCx<'_, '_>, model: &ScenarioModel, source: PlacementSource) {
+    if let Some(edit) = cx.edit.as_deref_mut() {
+        let key = &model.layer(source).key;
+        if !edit.out.hold_documents.contains(key) {
+            edit.out.hold_documents.push(key.clone());
+        }
+    }
 }
 
 /// Submit `ops` as one labelled step, logging `what` on success (the
 /// session logs a refusal).
-fn submit(cx: &mut CardCx<'_, '_>, label: &'static str, ops: DeferredOps, what: &str) -> bool {
-    let queued = edit::submit_ops(cx, label, ops).is_ok();
+fn submit(cx: &mut CardCx<'_, '_>, source: PlacementSource, label: &'static str, ops: DeferredOps, what: &str) -> bool {
+    let queued = edit::submit_ops(cx, label, source, ops).is_ok();
     if queued {
         cx.log(LogLevel::Info, format!("{label}: {what}"));
     }
@@ -1098,24 +1166,40 @@ fn submit(cx: &mut CardCx<'_, '_>, label: &'static str, ops: DeferredOps, what: 
 /// (under it), Rename, Delete (asks: move its contents up, or delete them
 /// too), and Move the selection into it. Buttons only: nothing needs a
 /// wheel or a middle button.
-fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, selection: &Selection) {
-    let tag = cx.tag;
+fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, model: &ScenarioModel, generation: u64, tools: &mut FolderTools) {
+    let source = if GameSet::H4.contains(model.game) {
+        cx.tab.editor.active_layer
+    } else {
+        cx.tab.editor.selection.anchor().and_then(|subject| target_of(model, &subject)).map_or(PlacementSource::Scenario, |target| target.source)
+    };
+    let owner = (source, model.layer(source).key.clone(), generation);
+    if tools.owner.as_ref() != Some(&owner) {
+        tools.owner = Some(owner);
+        tools.picked = None;
+        tools.naming = None;
+        tools.confirm = None;
+    }
+    let Some(tag) = owner_document(cx.page.tag, cx.edit.as_ref().and_then(|edit| edit.open_tags), model, source) else {
+        if ui.add_enabled(cx.edit.is_some(), egui::Button::new("Load this layer's folders")).clicked() {
+            hold_owner(cx, model, source);
+        }
+        return;
+    };
     let root = tag.root();
     if root.field(FOLDERS_BLOCK).is_none() {
-        ui.label(egui::RichText::new("Halo CE keeps its folders in Sapien's preferences, not the scenario: none to edit.").weak());
+        note(ui, if model.game == GameId::HaloCe { "Halo CE keeps its folders in Sapien's preferences." } else { "This layer has no editor folders." });
         return;
     }
-    let folders = document_folders(root);
-    let mut tools = cx.tab_state::<FolderTools, _>(|tools| tools.clone());
+    let folders = tools.folders_of(generation, source, root);
     if tools.picked.is_some_and(|i| i >= folders.len()) {
         tools.picked = None;
     }
-    let structural = edit::why_refused(cx, &[], true);
-    let values = edit::why_refused(cx, &[], false);
+    let structural = card_refusal(cx, &[], true);
+    let values = card_refusal(cx, &[], false);
     let picked_path = tools.picked.and_then(|i| folders.get(i)).map_or("(root)".to_owned(), |folder| folder.path.clone());
     ui.horizontal(|ui| {
         ui.label("Folder");
-        egui::ComboBox::from_id_salt(("scenario-hierarchy-folder", cx.tab_key)).selected_text(picked_path.clone()).width(ui.available_width() - 4.0).show_ui(ui, |ui| {
+        ValueComboBox::from_id_salt(("scenario-hierarchy-folder", cx.page.key)).selected_text(picked_path.clone()).width(ui.available_width() - 4.0).show_ui(ui, |ui| {
             if ui.selectable_label(tools.picked.is_none(), "(root)").clicked() {
                 tools.picked = None;
             }
@@ -1144,16 +1228,16 @@ fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, s
             let (elements, below) = folder_contents(root, index);
             tools.confirm = Some((index, elements, below));
         }
-        let selected = selected_elements(root, game, selection);
-        let move_tip = tip(&format!("Move the {} selected into {picked_path}", selected.len()), &values);
-        if ui.add_enabled(values.is_none() && !selected.is_empty(), egui::Button::new("Move selection here")).on_hover_text(move_tip).clicked() {
+        let move_tip = tip(&format!("Move the selection in this layer into {picked_path}"), &values);
+        if ui.add_enabled(values.is_none() && !cx.tab.editor.selection.is_empty(), egui::Button::new("Move selection here")).on_hover_text(move_tip).clicked() {
+            let selected = selected_elements(root, model, source, cx.tab.editor.selection.subjects());
             let (ops, skipped) = move_to_folder_ops(root, &selected, tools.picked);
             for why in &skipped {
                 cx.log(LogLevel::Warning, format!("Move to folder: {why}"));
             }
             if !ops.pending.is_empty() {
                 let count = ops.pending.len();
-                submit(cx, "Move to folder", ops, &format!("{count} element(s) into {picked_path}"));
+                submit(cx, source, "Move to folder", ops, &format!("{count} element(s) into {picked_path}"));
             }
         }
     });
@@ -1170,7 +1254,7 @@ fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, s
                 };
                 match result {
                     Ok((label, ops)) => {
-                        if submit(cx, label, ops, &format!("\"{}\"", tools.text.trim())) {
+                        if submit(cx, source, label, ops, &format!("\"{}\"", tools.text.trim())) {
                             tools.naming = None;
                         }
                     }
@@ -1201,13 +1285,13 @@ fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, s
                 tools.confirm = None;
                 match folder_delete_ops(root, index, mode) {
                     Ok(ops) => {
-                        if submit(cx, "Delete folder", ops, &format!("{name} ({mode:?})")) {
+                        if submit(cx, source, "Delete folder", ops, &format!("{name} ({mode:?})")) {
                             tools.picked = None;
                             if mode == FolderDelete::DeleteContents && elements > 0 {
                                 // Its elements went: the selection would
                                 // name the elements that moved into their
                                 // places.
-                                cx.tab_state::<EditorTabState, _>(|editor| editor.select(Selection::new()));
+                                cx.tab.editor.select(Selection::new());
                             }
                         }
                     }
@@ -1216,42 +1300,39 @@ fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, s
             }
         });
     }
-    cx.tab_state::<FolderTools, _>(|held| *held = tools);
 }
 
 /// New Instance and Delete over the instance list (Sapien's hierarchy
 /// buttons): New Instance creates the node's type with the palette's current
 /// entry 2.5 units in front of the camera; Delete deletes the selection.
-fn draw_instance_actions(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameId, row: Option<&'static CatalogRow>, selection: &Selection) {
+fn draw_instance_actions(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, model: &ScenarioModel, row: Option<&'static CatalogRow>) {
     let kind = match row.map(|row| row.kind) {
         Some(NodeKind::Objects(kind)) => Some(kind),
         _ => None,
     };
-    let selected: Vec<SubjectRef> = selection.subjects().to_vec();
-    let create_refused = edit::why_refused(cx, &[], true);
-    let delete_refused = if selected.is_empty() { Some("nothing is selected".to_owned()) } else { edit::why_refused(cx, &selected, true) };
+    let selected = cx.tab.editor.selection.subjects();
+    let create_refused = card_refusal(cx, &[], true);
+    let delete_refused = if selected.is_empty() { Some("nothing is selected".to_owned()) } else { card_refusal(cx, selected, true) };
     ui.horizontal(|ui| {
-        let palette = kind.and_then(|kind| palettes::palette_of(game, kind));
-        let entries = palette.as_ref().and_then(|palette| palettes::palette_entries(cx.tag.root(), palette)).map_or(0, |entries| entries.len());
+        let entries = kind.map_or(0, |kind| {
+            let target = target_for_new(model, Category::of_object(kind), None, cx.tab.editor.active_layer);
+            model.palettes.get(target.source, kind).len()
+        });
         let new_why = match (kind, &create_refused) {
             (None, _) => Some("pick an object type's node".to_owned()),
             (_, Some(why)) => Some(why.clone()),
             (Some(_), None) if entries == 0 => Some("its palette is empty: add a tag in Edit Types".to_owned()),
-            _ if cx.loaded.is_none() => Some("the level is not loaded".to_owned()),
+            _ if cx.tab.flying().is_none() => Some("the flying camera is unavailable".to_owned()),
             _ => None,
         };
         let tooltip = new_why.as_ref().map_or_else(|| "New Instance: the current palette entry, in front of the camera".to_owned(), |why| format!("New Instance: {why}"));
         if ui.add_enabled(new_why.is_none(), egui::Button::new("New Instance")).on_hover_text(tooltip).clicked()
             && let Some(kind) = kind
-            && let Some(loaded) = cx.loaded.clone()
+            && let Some(camera) = cx.tab.flying()
         {
-            let entry = match palettes::current_entry(&cx.ctx, cx.tab_key) {
+            let entry = match cx.tab.palettes.current_entry() {
                 Some((current, index)) if current == kind && index < entries => index,
                 _ => 0,
-            };
-            let camera = match cx.view.camera {
-                Some((id, camera)) if id == loaded.id => camera,
-                _ => loaded.start_camera(),
             };
             let forward = camera.forward();
             let position = blam_tags::math::RealPoint3d {
@@ -1267,29 +1348,34 @@ fn draw_instance_actions(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, game: GameI
                 origin_bsp: None,
             };
             // A refusal is logged by the session.
-            let _ = edit::run(cx, &action);
+            let _ = edit::run(cx, action);
         }
         if entries == 0 && kind.is_some() && ui.small_button("Edit Types…").clicked() {
             if let Some(kind) = kind {
-                palettes::set_current_entry(&cx.ctx, cx.tab_key, kind, None);
+                cx.tab.palettes.set_current_entry(kind, None);
             }
             cx.reveal(palettes::PALETTES);
         }
-        let tooltip = delete_refused.as_ref().map_or_else(|| format!("Delete the {} selected", selected.len()), |why| format!("Delete: {why}"));
+        let tooltip = delete_refused.as_ref().map_or_else(|| format!("Delete the {} selected", cx.tab.editor.selection.len()), |why| format!("Delete: {why}"));
         if icon_button(ui, ButtonIcon::Remove, &tooltip, delete_refused.is_none(), text_dark()).clicked() {
-            let _ = edit::run(cx, &edit::EditAction::Delete(selected.clone()));
+            let action = edit::EditAction::Delete(cx.tab.editor.selection.subjects().to_vec());
+            let _ = edit::run(cx, action);
         }
     });
+}
+
+fn card_refusal(cx: &CardCx<'_, '_>, subjects: &[SubjectRef], structural: bool) -> Option<String> {
+    if !cx.tab.rows_ready() {
+        return Some("the scenario is updating".to_owned());
+    }
+    edit::why_refused(cx, subjects, structural)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blam_sim::scenario::scenario_subjects::ElementIndex;
     use blam_sim::scenario::scenario_subjects::SubjectBlockId;
-    use crate::app::model_preview::next::host::panel::LevelViewInner;
-    use crate::app::model_preview::next::host::sidebar::PanelRequests;
-    use blam_tags::TagFile;
+    use blam_sim::tag_files::test_kits;
     use std::path::{Path, PathBuf};
 
     fn definitions_root() -> PathBuf {
@@ -1324,10 +1410,19 @@ mod tests {
         tag
     }
 
+    fn model_and_listing(game: GameId, tag: TagFile) -> (ScenarioModel, Listing) {
+        let path = "test";
+        let kit = test_kits::documents(game, vec![(b"scnr", path, tag)]);
+        let tags = kit.tags();
+        let model = ScenarioModel::load(&tags, path).expect("a scenario model from the document");
+        let listing = listing_from_model(&model, &tags, || false).expect("a listing from the model");
+        (model, listing)
+    }
+
     #[test]
     fn counts_are_the_documents_and_folders_sum_their_children() {
         let tag = sample();
-        let listing = build_listing(tag.root(), GameId::Halo3, None, None);
+        let (_, listing) = model_and_listing(GameId::Halo3, tag);
         assert_eq!(listing.count("scen"), 4);
         assert_eq!(listing.count("bipd"), 2);
         assert_eq!(listing.count("unit"), 2, "Units: bipeds + vehicles + giants");
@@ -1346,11 +1441,11 @@ mod tests {
         use blam_sim::scenario::scenario_subjects::read_subjects;
         let tag = sample();
         let game = GameId::Halo3;
-        let listing = build_listing(tag.root(), game, None, None);
+        let (_, listing) = model_and_listing(game, tag.clone());
         let table = read_subjects(tag.root(), game);
         let mut compared = 0;
         for row in catalog::rows(game) {
-            let Some(id) = catalog::engine_subject(game, row) else { continue };
+            let Some(id) = row.subject else { continue };
             if table.block(id).is_none() {
                 continue;
             }
@@ -1376,27 +1471,31 @@ mod tests {
             (GameId::Halo4, "levels\\multi\\wraparound\\wraparound"),
         ];
         for (game, path) in levels {
-            let Some(tags) = crate::app::model_preview::harness::kit::kit_root(game) else { continue };
-            let provider = crate::core::source::store::loose_tags(&tags, game, &definitions_root());
-            let tag = match provider.read_tag("scenario", path) {
+            let Some(kit) = test_kits::kit(game) else { continue };
+            let tags = kit.tags();
+            let tag = match tags.tag((b"scnr", path)) {
                 Ok(tag) => tag,
                 Err(error) => {
                     println!("{game:?} {path}: skipped, {error:?}");
                     continue;
                 }
             };
-            let listing = build_listing(tag.root(), game, None, None);
+            let model = ScenarioModel::load(&tags, path).expect("the kit scenario model");
+            let listing = listing_from_model(&model, &tags, || false).expect("the kit scenario's hierarchy");
             let table = read_subjects(tag.root(), game);
             let mut compared = 0;
             for row in catalog::rows(game) {
-                if let Some(id) = catalog::engine_subject(game, row)
-                    && table.block(id).is_some()
+                if let Some(id) = row.subject
+                    && let Some(root) = table.block(id)
+                    && model.layers[0].categories.contains(&root.row.category)
+                    && !model.layers.iter().skip(1).any(|layer| layer.categories.contains(&root.row.category))
+                    && !matches!(id, SubjectBlockId::Object(_))
                 {
                     assert_eq!(listing.count(row.key), table.count(id), "{game:?} {path}: {:?} ({})", row.key, row.label);
                     compared += 1;
                 }
             }
-            let total: usize = catalog::rows(game).filter(|row| row.block.is_some()).map(|row| listing.count(row.key)).sum();
+            let total: usize = catalog::rows(game).filter(|row| row.block(game).is_some()).map(|row| listing.count(row.key)).sum();
             println!("{game:?} {path}: {compared} nodes equal the subject table; {total} elements listed");
         }
     }
@@ -1405,33 +1504,33 @@ mod tests {
     fn a_nested_row_selects_its_index_per_hop_and_locates_back() {
         let tag = sample();
         let game = GameId::Halo3;
-        let listing = build_listing(tag.root(), game, None, Some("aspt"));
-        assert_eq!(listing.entries.len(), 5);
-        let third = &listing.entries[2];
-        let expected = SubjectRef::element(SubjectSource::Scenario, SubjectBlockId::SquadStartingLocation, ElementIndex::new(&[1, 0, 2]));
+        let (model, listing) = model_and_listing(game, tag.clone());
+        let start_points = &listing.entries["aspt"];
+        assert_eq!(start_points.len(), 5);
+        let third = &start_points[2];
+        let expected = SubjectRef::element(PlacementSource::Scenario, SubjectBlockId::SquadStartingLocation, ElementIndex::new(&[1, 0, 2]));
         assert_eq!(third.subject, Some(expected));
         assert_eq!(third.index_text(), "1/0/2");
         assert_eq!(
-            catalog::locate(tag.root(), game, &expected),
-            Some(("squads[1]/fire-teams[0]/starting locations".to_owned(), 2))
+            selected_elements(tag.root(), &model, PlacementSource::Scenario, &[expected]),
+            [("squads[1]/fire-teams[0]/starting locations".to_owned(), 2)]
         );
         // A placement row is its own index in its block.
-        let scenery = build_listing(tag.root(), game, None, Some("scen"));
-        assert_eq!(scenery.entries[3].subject, Some(SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Scenery, block_index: 3 }));
+        assert_eq!(listing.entries["scen"][3].subject, Some(SubjectRef::Placement { source: PlacementSource::Scenario, kind: ObjectType::Scenery, block_index: 3 }));
         // A squad is listed but selects nothing: the subject table has no squads.
-        let squads = build_listing(tag.root(), game, None, Some("sqad"));
-        assert_eq!(squads.entries.len(), 2);
-        assert!(squads.entries.iter().all(|entry| entry.subject.is_none()));
+        let squads = &listing.entries["sqad"];
+        assert_eq!(squads.len(), 2);
+        assert!(squads.iter().all(|entry| entry.subject.is_none()));
         // The control: past the end locates nothing.
-        let past = SubjectRef::element(SubjectSource::Scenario, SubjectBlockId::SquadStartingLocation, ElementIndex::new(&[1, 0, 5]));
-        assert_eq!(catalog::locate(tag.root(), game, &past), None);
+        let past = SubjectRef::element(PlacementSource::Scenario, SubjectBlockId::SquadStartingLocation, ElementIndex::new(&[1, 0, 5]));
+        assert!(selected_elements(tag.root(), &model, PlacementSource::Scenario, &[past]).is_empty());
     }
 
     #[test]
     fn the_viewport_selection_opens_its_node_and_scrolls_to_it() {
         let game = GameId::Halo3;
         let mut state = HierarchyState::default();
-        let subject = SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Vehicle, block_index: 1 };
+        let subject = SubjectRef::Placement { source: PlacementSource::Scenario, kind: ObjectType::Vehicle, block_index: 1 };
         assert!(state.follow(game, &Selection::single(subject)));
         assert_eq!(state.node, Some("vehi"));
         assert!(state.expanded.contains("unit") && state.expanded.contains("obj ") && state.expanded.contains("miss"));
@@ -1459,117 +1558,52 @@ mod tests {
         assert!(!state.is_hidden(game, "trvl"), "the control: Game Data is not under Objects");
     }
 
-    /// One headless pass of the card's body over `tag`.
-    fn run_body(ctx: &egui::Context, tag: &TagFile, input: egui::RawInput) -> egui::FullOutput {
-        let mut view = LevelViewInner::default();
-        let mut requests = PanelRequests::default();
-        crate::app::run_ui_test(ctx, input, |ui| {
-            let mut cx = CardCx {
-                ctx: ui.ctx().clone(),
-                tab_key: "test-tab",
-                game: Some(GameId::Halo3),
-                tag,
-                loaded: None,
-                view: &mut view,
-                edit: None,
-                revealed: false,
-                in_flyout: false,
-                requests: &mut requests,
-            };
-            draw_body(ui, &mut cx);
-        })
-    }
-
-    fn frame(time: f64, events: Vec<egui::Event>) -> egui::RawInput {
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 900.0))),
-            time: Some(time),
-            events,
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn a_long_list_lays_out_only_the_rows_in_view() {
-        let mut tag = fresh(GameId::Halo3);
-        add(&mut tag, "player starting locations", 5000);
-        let ctx = egui::Context::default();
-        crate::app::model_preview::next::host::state::with_tab_state::<HierarchyState, _>(&ctx, "test-tab", |state| state.node = Some("pstp"));
-        let _ = run_body(&ctx, &tag, frame(0.0, Vec::new()));
-        ROWS_BUILT.with(|built| built.set(0));
-        let _ = run_body(&ctx, &tag, frame(1.0 / 60.0, Vec::new()));
-        let built = ROWS_BUILT.with(std::cell::Cell::get);
-        println!("{built} of 5000 rows laid out");
-        assert!(built > 0, "the control: the list draws rows at all");
-        assert!(built < 100, "{built} rows laid out of 5000");
-    }
-
-    #[test]
-    fn clicking_a_row_selects_its_subject_in_the_viewport() {
-        let tag = sample();
-        let ctx = egui::Context::default();
-        let key = "test-tab";
-        crate::app::model_preview::next::host::state::with_tab_state::<HierarchyState, _>(&ctx, key, |state| state.node = Some("trvl"));
-        let mut time = 0.0;
-        let mut step = |events: Vec<egui::Event>| {
-            let output = run_body(&ctx, &tag, frame(time, events));
-            time += 1.0 / 60.0;
-            output
-        };
-        step(Vec::new());
-        let output = step(Vec::new());
-        let before = crate::app::model_preview::next::host::state::with_tab_state::<EditorTabState, _>(&ctx, key, |state| state.selection.clone());
-        assert!(before.is_empty(), "the control: drawing the list selects nothing");
-        // The list's only row: find it from the painted text.
-        let target = text_centre(&output, "0. ").expect("the trigger volume's row");
-        // Slide onto it over three frames, then press and release.
-        for k in 1..=3 {
-            let t = k as f32 / 3.0;
-            let at = egui::pos2(target.x - 40.0 * (1.0 - t), target.y);
-            step(vec![egui::Event::PointerMoved(at)]);
-        }
-        let press = |pressed| egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        step(vec![press(true)]);
-        step(vec![press(false)]);
-        let selection = crate::app::model_preview::next::host::state::with_tab_state::<EditorTabState, _>(&ctx, key, |state| state.selection.clone());
-        let volume = SubjectRef::element(SubjectSource::Scenario, SubjectBlockId::TriggerVolume, ElementIndex::new(&[0]));
-        assert_eq!(selection.subjects(), [volume]);
-        // The card made that selection, so it did not jump to another node.
-        let state = crate::app::model_preview::next::host::state::with_tab_state::<HierarchyState, _>(&ctx, key, |state| state.node);
-        assert_eq!(state, Some("trvl"));
-    }
-
-    /// The centre of the first painted text starting with `prefix`.
-    fn text_centre(output: &egui::FullOutput, prefix: &str) -> Option<egui::Pos2> {
-        crate::app::painted_texts(output).into_iter().find(|(text, _)| text.starts_with(prefix)).map(|(_, rect)| rect.center())
+    fn child_rows_keep_their_own_indices_and_folder_target() {
+        let game = GameId::Halo4;
+        let mut root = fresh(game);
+        let mut child = fresh(game);
+        add(&mut root, "child scenarios", 1);
+        let root = set_all(root, game, &[("child scenarios[0]/tag", "scnr:test_child")]);
+        add(&mut child, "trigger volumes", 1);
+        add(&mut child, "editor folders", 1);
+        let kit = test_kits::documents(game, vec![(b"scnr", "test", root.clone()), (b"scnr", "test_child", child.clone())]);
+        let tags = kit.tags();
+        let model = ScenarioModel::load(&tags, "test").expect("scenario with child");
+        let listing = listing_from_model(&model, &tags, || false).expect("hierarchy with child");
+        let volume = SubjectRef::element(PlacementSource::Merged(0), SubjectBlockId::TriggerVolume, ElementIndex::new(&[0]));
+        assert_eq!(listing.entries["trvl"][0].subject, Some(volume));
+        assert!(selected_elements(root.root(), &model, PlacementSource::Scenario, &[volume]).is_empty());
+        assert_eq!(selected_elements(child.root(), &model, PlacementSource::Merged(0), &[volume]), [("trigger volumes".to_owned(), 0)]);
     }
 
     #[test]
     fn find_filters_by_name_or_index_and_folders_group() {
+        let (model, _) = model_and_listing(GameId::Halo3, sample());
         let entry = |i: u32, name: Option<&str>, folder: Option<&str>| Entry {
-            subject: Some(SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Scenery, block_index: i }),
-            position: Some(ElementPath::top(i)),
+            subject: Some(SubjectRef::Placement { source: PlacementSource::Scenario, kind: ObjectType::Scenery, block_index: i }),
+            source: PlacementSource::Scenario,
+            position: ElementIndex::new(&[i]),
             name: name.map(str::to_owned),
             folder: folder.map(str::to_owned),
-            lives_in: None,
         };
         let entries = [entry(0, Some("crate_a"), Some("props")), entry(1, Some("Rock"), None), entry(2, None, Some("props"))];
-        assert_eq!(list_lines(&entries, "", false).rows, [Line::Entry(0), Line::Entry(1), Line::Entry(2)]);
-        assert_eq!(list_lines(&entries, "ROCK", false).rows, [Line::Entry(1)]);
-        assert_eq!(list_lines(&entries, "2", false).rows, [Line::Entry(2)]);
-        assert!(list_lines(&entries, "nothing", false).rows.is_empty(), "the control: no match lists nothing");
+        assert_eq!(list_lines(&model, &entries, "", false).rows, [Line::Entry(0), Line::Entry(1), Line::Entry(2)]);
+        let rock = list_lines(&model, &entries, "ROCK", false);
+        assert_eq!(rock.rows, [Line::Entry(1)]);
+        assert_eq!(rock.subjects.get(&entries[1].subject.expect("Rock is selectable")), Some(&0));
+        assert_eq!(list_lines(&model, &entries, "2", false).rows, [Line::Entry(2)]);
+        assert!(list_lines(&model, &entries, "nothing", false).rows.is_empty(), "the control: no match lists nothing");
         assert_eq!(
-            list_lines(&entries, "", true).rows,
+            list_lines(&model, &entries, "", true).rows,
             [Line::Folder("(no folder)".to_owned()), Line::Entry(1), Line::Folder("props".to_owned()), Line::Entry(0), Line::Entry(2)]
         );
         for search in ["", "ROCK", "2", "nothing"] {
             for folders in [false, true] {
-                let lines = list_lines(&entries, search, folders);
+                let lines = list_lines(&model, &entries, search, folders);
                 assert_eq!(lines.matches, lines.rows.iter().filter(|line| matches!(line, Line::Entry(_))).count());
             }
         }
-        assert_eq!(strip_index("12. warthog"), "warthog");
-        assert_eq!(strip_index("v1. 2"), "v1. 2");
     }
 
     /// Apply `ops` as the pane would, with the definitions' index targets.

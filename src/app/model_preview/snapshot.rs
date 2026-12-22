@@ -129,11 +129,21 @@ pub(in crate::app) const NOTHING_DRAWN: &str = "The preview has drawn nothing to
 /// Carry `tab`'s snapshot on by an app frame: one tile, or the clipboard's
 /// answer. `Baboon::update_previews` calls it once for every tab.
 pub(in crate::app) fn advance(ctx: &egui::Context, tab: &mut PreviewTab, viewport: &mut ViewportResources) {
+    advance_with_mesh(ctx, tab, None, viewport);
+}
+
+/// A Chimp tab keeps its world beside the tab's state.
+pub(in crate::app) fn advance_with_mesh(
+    ctx: &egui::Context,
+    tab: &mut PreviewTab,
+    mesh: Option<&LoadedPreview>,
+    viewport: &mut ViewportResources,
+) {
     let next = match std::mem::take(&mut tab.snapshot) {
         SnapshotPhase::Drawing { still, .. } if host(ctx).is_some_and(|host| host.generation() != still.device) => {
             SnapshotPhase::Message(Status::warning("The graphics device was replaced before the snapshot finished"))
         }
-        SnapshotPhase::Drawing { mut still, .. } => match tab.shown() {
+        SnapshotPhase::Drawing { mut still, .. } => match mesh.or_else(|| tab.shown()) {
             Some(shown) => match still.snapshot.advance(&shown.world, viewport) {
                 SnapshotProgress::Drawing { done, total } => {
                     pace::answer(ctx);

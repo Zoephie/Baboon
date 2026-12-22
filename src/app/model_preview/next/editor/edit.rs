@@ -81,6 +81,8 @@ pub enum EditAction {
     SetTransforms { label: &'static str, edits: Vec<TransformEdit> },
     /// One new placement of `kind` with palette entry `palette_index`.
     Create { kind: ObjectType, palette_index: u16, position: RealPoint3d, rotation: RealEulerAngles3d, origin_bsp: Option<u8> },
+    /// A tag dragged from this kit's library onto the owner's palette.
+    AddPaletteTag { owner: TagKey, kind: ObjectType, input: String, file: Option<std::path::PathBuf> },
     Delete(Vec<SubjectRef>),
     Duplicate(Vec<SubjectRef>),
     /// The clipboard takes them, then one delete step.
@@ -105,6 +107,7 @@ impl EditAction {
         match self {
             EditAction::SetTransforms { label, .. } => label,
             EditAction::Create { .. } => "Create object",
+            EditAction::AddPaletteTag { .. } => "Add palette tag",
             EditAction::Delete(_) => "Delete",
             EditAction::Duplicate(_) => "Duplicate",
             EditAction::Cut(_) => "Cut",
@@ -290,6 +293,12 @@ pub(in crate::app) fn targets_of(level: &ShownLevel, action: &EditAction, clipbo
     };
     match action {
         EditAction::Create { kind, .. } | EditAction::DropAtMarkers { kind, .. } => add(new_target(scenario, *kind, active_layer)),
+        EditAction::AddPaletteTag { owner, kind, .. } => {
+            let target = new_target(scenario, *kind, active_layer);
+            if target.key == *owner && scenario.layer(target.source).categories.contains(&Category::of_object(*kind)) {
+                add(target);
+            }
+        }
         EditAction::SetTransforms { edits, .. } => originals(&edits.iter().map(|edit| edit.subject).collect::<Vec<_>>(), false, None, &mut add),
         EditAction::Delete(subjects) | EditAction::Cut(subjects) | EditAction::ApplyTransform(subjects) | EditAction::Rename { targets: subjects, .. } => {
             originals(subjects, false, None, &mut add);
@@ -414,6 +423,24 @@ pub(in crate::app) fn build(env: &EditEnv<'_>, action: &EditAction) -> Result<Ed
         EditAction::SetTransforms { label, edits } => build_transforms(env, label, edits),
         EditAction::Create { kind, palette_index, position, rotation, origin_bsp } => {
             build_create(env, action.label(), *kind, *palette_index, [(*position, *rotation, *origin_bsp)])
+        }
+        EditAction::AddPaletteTag { owner, kind, input, file } => {
+            let scenario = &env.level.level.scenario;
+            let target = new_target(scenario, *kind, env.active_layer);
+            if target.key != *owner || !scenario.layer(target.source).categories.contains(&Category::of_object(*kind)) {
+                return Err("the palette's owner changed".into());
+            }
+            if file.as_ref().is_some_and(|path| !path.is_file()) {
+                return Err(format!("{input}: no such tag in the kit"));
+            }
+            let mut batch = BatchBuilder::new(&env.documents);
+            let tag = batch.tag(target.source)?;
+            let (ops, message) = crate::app::model_preview::next::host::sidebar::palettes::palette_drop_ops(tag, env.game, target.role, *kind, input)?;
+            if ops.is_empty() {
+                return Ok(EditBatch { label: action.label(), message, after: SelectionAfter::Keep, skipped: Vec::new(), steps: Vec::new() });
+            }
+            *batch.ops(target.source) = ops;
+            batch.finish(action.label(), message, SelectionAfter::Keep, Vec::new())
         }
         EditAction::Delete(subjects) | EditAction::Cut(subjects) => build_delete(env, action.label(), subjects),
         EditAction::Duplicate(subjects) => build_duplicate(env, subjects, None),
@@ -1124,6 +1151,9 @@ impl EditRequests {
 
 /// Run at most one queued request before drawing the level.
 pub(in crate::app) fn flush(cx: &mut CardCx<'_, '_>) {
+    if let Some(shown) = cx.tab.live.shown() {
+        cx.tab.palettes.follow_owner(&shown.level.scenario, cx.tab.editor.active_layer);
+    }
     finish_selection(cx);
     match cx.tab.edits.queue.pop_front() {
         Some(Pending::Action(action)) => { let _ = run(cx, action); }
@@ -1327,6 +1357,9 @@ pub(in crate::app) fn submit(cx: &mut CardCx<'_, '_>, batch: EditBatch) -> Resul
         return refuse(cx, label, "the kit is read-only".into());
     }
     if steps.is_empty() {
+        if !message.is_empty() {
+            cx.log(LogLevel::Info, message);
+        }
         return Ok(());
     }
     if let SelectionAfter::Select(rows) = after && let Some(shown) = cx.tab.live.shown() {
@@ -1579,6 +1612,27 @@ mod tests {
         let duplicate = EditAction::Duplicate(vec![scenery(4), scenery(1)]);
         let batch = build_for(&shown, &Open { scenario: &scenario, resource: Some(&resource) }, &duplicate).expect("duplicate");
         assert_eq!(batch.after, SelectionAfter::Select(vec![scenery(7), scenery(8)]));
+    }
+
+    #[test]
+    fn library_drop_waits_for_and_writes_only_the_palette_owner() {
+        let (shown, scenario, mut resource) = split_level();
+        let owner = shown.level.scenario.layer(PlacementSource::Merged(0)).key.clone();
+        let drop = |owner| EditAction::AddPaletteTag { owner, kind: ObjectType::Scenery, input: "scen:objects\\crate".into(), file: None };
+        let action = drop(owner.clone());
+        let targets = targets_of(&shown, &action, None, ROOT);
+        let missing = EditDocuments::of(&shown.level.scenario, &targets, &Open { scenario: &scenario, resource: None })
+            .err().expect("owner must be held");
+        assert_eq!(missing, [owner.clone()]);
+        let open = Open { scenario: &scenario, resource: Some(&resource) };
+        assert!(build_for(&shown, &open, &drop(shown.level.scenario.layer(ROOT).key.clone())).is_err(), "a stale drop cannot write the root");
+        let batch = build_for(&shown, &open, &action).expect("palette drop");
+        let [(key, _, ops)] = <[_; 1]>::try_from(batch.steps).ok().expect("one owner");
+        assert_eq!(key, owner);
+        let paths = placement_paths(resource.tag().root().definition(), GAME, ObjectType::Scenery, TagRole::Resource("scenario_scenery_resource")).expect("owner paths");
+        assert!(matches!(ops.block_ops.as_slice(), [BlockOp { path, kind: BlockEdit::GrowAndSet { index: 1, .. } }] if path == paths.palette));
+        apply(&mut resource, ops, batch.label);
+        assert_eq!(block_len(resource.tag(), paths.palette), Some(2));
     }
 
     #[test]
