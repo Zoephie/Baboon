@@ -117,7 +117,8 @@ fn native_options(viewport: eframe::egui::ViewportBuilder) -> eframe::NativeOpti
         depth_buffer: 0,
         wgpu_options: WgpuConfiguration {
             surface: SurfaceConfig {
-                present_mode: wgpu::PresentMode::AutoVsync,
+                // AutoVsync can select relaxed FIFO and tear on late Vulkan frames.
+                present_mode: wgpu::PresentMode::Fifo,
                 desired_maximum_frame_latency: Some(1),
             },
             wgpu_setup: WgpuSetup::CreateNew(WgpuSetupCreateNew {

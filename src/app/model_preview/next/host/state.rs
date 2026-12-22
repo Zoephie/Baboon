@@ -336,6 +336,10 @@ fn adapter_context(gpu: &Gpu) -> String {
     describe_adapter(&info.name, info.backend, info.device_type, &info.driver, &info.driver_info)
 }
 
+pub(in crate::app) fn graphics_adapter(ctx: &egui::Context) -> Option<String> {
+    host(ctx).map(|host| adapter_context(&host.gpu))
+}
+
 fn describe_adapter(name: &str, backend: wgpu::Backend, device_type: wgpu::DeviceType, driver: &str, driver_info: &str) -> String {
     let name = if name.trim().is_empty() { "an unnamed adapter" } else { name.trim() };
     let mut text = format!("{name} ({backend:?}, {device_type:?})");
@@ -418,6 +422,7 @@ pub(in crate::app) fn sync_render_state(ctx: &egui::Context, render_state: Optio
 
 fn install_generation(ctx: &egui::Context, render_state: &egui_wgpu::RenderState, generation: u64) {
     let gpu = Gpu::from_host(render_state.device.clone(), render_state.queue.clone(), &render_state.adapter);
+    eprintln!("Graphics adapter (generation {generation}): {}", adapter_context(&gpu));
     let mut viewport = ViewportResources::new(&gpu, render_state.target_format);
     viewport.decode_textures_on_workers(texture_decoders());
     // Pipelines, textures and read-backs land on workers: each lets the view
