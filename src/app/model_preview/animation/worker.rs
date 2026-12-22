@@ -1,9 +1,7 @@
 //! The clip picked on an object's page, read and decoded on a thread.
 
-use std::sync::Arc;
-
 use blam_render::main::preview_load::LoadError;
-use blam_sim::animations::clip_poses::{ClipPlay, PlaybackClock};
+use blam_sim::animations::clip_poses::ClipPlay;
 use blam_sim::models::models::LoadedObject;
 use blam_sim::models::render_model_markers::RenderModelPreviewNode;
 use blam_sim::models::render_models::SKINNING_NODE_LIMIT;
@@ -77,17 +75,7 @@ fn decode(object: &LoadedObject, name: &str, primary: Option<&str>, secondary: O
         let second = first.and_then(|first| held(holds.secondaries(first), secondary));
         return holds.play(&object.clips, chain, clip, first, second);
     }
-    Ok(ClipPlay {
-        clip: object.clips.load(chain, clip)?,
-        nodes: chain.node_map(clip.graph, nodes),
-        clock: PlaybackClock::Loop,
-        time: 0.0,
-        overlays: Vec::new(),
-        muted: Arc::from([]),
-        root_movement: false,
-        weapon_ik: Vec::new(),
-        hand_pose: None,
-    })
+    object.clips.play(chain, clip, nodes)
 }
 
 /// The one of `offered` that the page names `path`.
