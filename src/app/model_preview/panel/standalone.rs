@@ -23,8 +23,8 @@ use crate::app::ui_kit::style::subtle_dark;
 pub(in crate::app) fn standalone_mesh_preview(source_key: String, model: LoadedRenderModel) -> Result<LoadedPreview, String> {
     // A store of its own, which has no files: no tag of a kit has this key.
     let store = StoreId::of(Path::new("unreal meshes"), None, None);
-    let key = TagKey::of(store, &TagFileName::new(u32::from_be_bytes(*b"mesh"), "mesh", source_key.as_str()));
-    PreviewLoad::mesh(key, Arc::new(model), &Default::default()).map_err(|why| why.to_string())
+    let key = TagKey::of(store, &TagFileName::new(u32::from_be_bytes(*b"mesh"), "mesh", source_key));
+    PreviewLoad::mesh(&key, Arc::new(model), &Default::default()).map_err(|why| why.to_string())
 }
 
 /// Draw a standalone mesh with the same camera, shading, wireframe and

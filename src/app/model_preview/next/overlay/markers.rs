@@ -245,7 +245,7 @@ mod tests {
         assert_eq!(vertices.len(), 8);
         assert_eq!(vertices[7], [2.0, 3.0, 5.0]);
         assert_eq!(indices.len(), 36);
-        for side in indices.chunks_exact(6) {
+        for side in indices.as_chunks::<6>().0 {
             let first = vertices[side[0] as usize];
             assert_eq!((0..3).filter(|&axis| side.iter().all(|&i| vertices[i as usize][axis] == first[axis])).count(), 1);
         }

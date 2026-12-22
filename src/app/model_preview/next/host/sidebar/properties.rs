@@ -398,12 +398,14 @@ pub struct PropertiesDrawn {
     pub actions: Vec<(&'static str, DeferredOps)>,
 }
 
+type VariantLookup<'a> = dyn FnMut(&TagReference) -> Option<Arc<[Arc<str>]>> + 'a;
+
 /// What the custom rows take from beside the document.
 struct RowSources<'a> {
     /// The object tag that all selected placements place, if it is one.
     definition: Option<&'a TagReference>,
     /// Its variants' names; `None` while they are read.
-    variants: &'a mut dyn FnMut(&TagReference) -> Option<Arc<[Arc<str>]>>,
+    variants: &'a mut VariantLookup<'a>,
     new_name: &'a mut String,
 }
 
@@ -532,6 +534,7 @@ fn draw_rows(ui: &mut egui::Ui, element: TagStruct<'_>, element_path: &str, edit
 
 /// The custom rows, live: object name (one element only), type and
 /// variant (to every element of `others` too). Each change is one action.
+#[allow(clippy::too_many_arguments, reason = "the owner, anchor, and other selected rows have distinct roles in these edits")]
 fn draw_custom_rows_editable(
     ui: &mut egui::Ui,
     root: TagStruct<'_>,
@@ -863,6 +866,8 @@ fn split_element_path(path: &str) -> Option<(&str, usize)> {
 
 #[cfg(test)]
 mod tests {
+    use blam_sim::objects::object_placement::ObjectType;
+
     use super::*;
     use crate::app::editor::field_display_meta;
     use crate::app::help::DefEntry;

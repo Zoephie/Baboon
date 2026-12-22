@@ -52,7 +52,7 @@ use blam_render::render::render_visibility::VisibleLevel;
 use blam_render::render::render_world::WorldRef;
 use blam_render::render::views::render_view_frame::ViewId;
 use blam_sim::objects::object_definitions::ObjectDefinition;
-use blam_sim::scenario::scenario_subjects::{SubjectBlockId, SubjectElement, SubjectRef, row};
+use blam_sim::scenario::scenario_subjects::{SubjectBlockId, SubjectRef, row};
 use blam_sim::scenario::scenario_zone_state::LoadedLevel;
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
 use blam_sim::tag_files::TagKit;
@@ -64,7 +64,7 @@ use eframe::egui::{Rect, Ui};
 
 use self::ai::AiCardState;
 use self::ai_objectives::{AreaPicking, LayerObjective, ObjectiveFacts, ObjectiveInfo, ObjectivesWindow};
-pub use self::camera::{CameraPoint, camera_for, camera_points};
+pub use self::camera::{camera_for, camera_points};
 use self::clusters::PaletteRows;
 use self::level::LevelCardState;
 pub use self::log::LogLevel;
@@ -84,6 +84,7 @@ use crate::app::model_preview::next::editor::lists::{LevelList, ListRow, list_ro
 use crate::app::model_preview::next::editor::selection::Selection;
 use crate::app::model_preview::next::editor::subject_box;
 use crate::app::model_preview::next::editor::sync::ShownLevel;
+use crate::app::model_preview::next::overlay::element_list as element_rows;
 use crate::app::model_preview::prefs::ViewportPrefs;
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, icon_menu_button, selectable_icon_button};
 use crate::app::ui_kit::dock::{SidebarLimits, SidebarSplit, draw_sidebar_resize_handle, split_sidebar};
@@ -476,18 +477,9 @@ pub fn subject_list(ui: &mut Ui, cx: &mut CardCx<'_, '_>, subjects: &[SubjectRef
     subject_rows(ui, cx, ("subject-list", subjects.first()), subjects.len(), &|at| (subjects[at], name(&subjects[at])))
 }
 
-fn element_rows(ui: &mut Ui, cx: &mut CardCx<'_, '_>, id: SubjectBlockId, text: &dyn Fn(&SubjectElement) -> String) {
-    let Some(shown) = cx.shown() else { return };
-    let Some(block) = shown.level.scenario.subjects.block(id) else { return };
-    subject_rows(ui, cx, id, block.elements.len(), &|at| {
-        let element = &block.elements[at];
-        (SubjectRef::element(element.source, id, element.index), text(element))
-    });
-}
-
 /// [`subject_list`] with the caller's own text for each of `count` rows. Only
 /// the rows in sight are asked for; the list scrolls by its bar.
-fn subject_rows(
+pub(in crate::app::model_preview::next) fn subject_rows(
     ui: &mut Ui,
     cx: &mut CardCx<'_, '_>,
     salt: impl std::hash::Hash + std::fmt::Debug,

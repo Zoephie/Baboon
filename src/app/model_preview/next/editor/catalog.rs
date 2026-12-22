@@ -470,11 +470,6 @@ pub fn element_block_path(root: TagStruct<'_>, path: &str, index: &ElementIndex)
     None
 }
 
-/// `game`'s row listing the placements of `kind`.
-pub fn object_row(game: GameId, kind: ObjectType) -> Option<&'static CatalogRow> {
-    rows(game).find(|row| row.object_type() == Some(kind))
-}
-
 /// The row a subject is listed under. A cluster has none.
 pub fn row_of_subject(game: GameId, subject: &SubjectRef) -> Option<&'static CatalogRow> {
     let id = subject.block_id()?;

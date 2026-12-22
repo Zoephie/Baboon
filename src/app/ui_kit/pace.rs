@@ -78,16 +78,13 @@ pub(in crate::app) fn answer(ctx: &egui::Context) {
 /// reports it, or on Windows cloaked or fully behind others (asked at most
 /// once a second).
 pub(in crate::app) fn window_hidden(ctx: &egui::Context) -> bool {
-    if ctx.input(|input| input.viewport().visible()) == Some(false) {
-        return true;
-    }
     #[cfg(windows)]
     {
-        behind::window_behind(ctx)
+        ctx.input(|input| input.viewport().visible()) == Some(false) || behind::window_behind(ctx)
     }
     #[cfg(not(windows))]
     {
-        false
+        ctx.input(|input| input.viewport().visible()) == Some(false)
     }
 }
 

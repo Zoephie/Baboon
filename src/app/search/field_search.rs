@@ -390,7 +390,7 @@ fn unknown_places(values: &KitValues, entries: &[TagEntry]) -> Vec<usize> {
 
 /// Whether the values of the tag at `entry` are known.
 pub(super) fn values_known(values: &KitValues, entry: &TagEntry) -> bool {
-    values.unknown(std::slice::from_ref(entry)).next().is_none()
+    values.is_complete(std::slice::from_ref(entry))
 }
 
 impl Baboon {

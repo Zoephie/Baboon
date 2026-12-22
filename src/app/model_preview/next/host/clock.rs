@@ -201,7 +201,7 @@ pub(in crate::app) struct WorldMoments {
     pub(super) still: bool,
     /// This pane is ahead of its interval. Another pane may still take the
     /// tab's step in this app frame.
-    pub(super) early: bool,
+    pub(in crate::app::model_preview) early: bool,
 }
 
 impl WorldMoments {

@@ -248,7 +248,8 @@ impl KitChanges {
         let over: Vec<TagKey> = self
             .runs
             .iter()
-            .filter_map(|(tag, run)| (released || !is_open(run)).then(|| tag.clone()))
+            .filter(|(_, run)| released || !is_open(run))
+            .map(|(tag, _)| tag.clone())
             .collect();
         for tag in over {
             if let Some(mut run) = self.runs.remove(&tag) {

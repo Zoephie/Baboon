@@ -267,7 +267,7 @@ impl Baboon {
                 WorkerMessage::InPlaceOverwriteFinished {
                     job: Box::new(job),
                     lease,
-                    written,
+                    written: Box::new(written),
                 }
             },
             move |error| WorkerMessage::InPlaceOverwriteFinished {
@@ -275,11 +275,11 @@ impl Baboon {
                 lease,
                 // A panic may have come after the write: remount rather than
                 // trust the TOCs.
-                written: InPlaceOverwrite {
+                written: Box::new(InPlaceOverwrite {
                     write: Err(error),
                     reopened: None,
                     touched: true,
-                },
+                }),
             },
         );
     }

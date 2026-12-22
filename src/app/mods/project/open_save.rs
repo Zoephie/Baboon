@@ -3,7 +3,7 @@
 use super::*;
 
 impl Baboon {
-    pub(in crate::app) fn begin_open_campaign_project(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn begin_open_campaign_project(&mut self, ctx: &egui::Context) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Open Baboon Project")
             .add_filter("Baboon project", &["baboon"])
@@ -127,7 +127,7 @@ impl Baboon {
         self.record_last_session();
     }
 
-    pub(in crate::app) fn begin_open_campaign_project_path(&mut self, path: PathBuf, ctx: egui::Context) {
+    pub(in crate::app) fn begin_open_campaign_project_path(&mut self, path: PathBuf, ctx: &egui::Context) {
         let snapshot = match load_campaign_project(&path) {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -165,15 +165,15 @@ impl Baboon {
             })
         }) {
             self.focus_kit(index);
-            self.stage_project_open(index, path, snapshot, source_path, &ctx);
+            self.stage_project_open(index, path, snapshot, source_path, ctx);
             let now = ctx.input(|input| input.time);
-            self.apply_pending_campaign_project(index, now, &ctx);
+            self.apply_pending_campaign_project(index, now, ctx);
             return;
         }
         self.begin_load_folder_path(source_path.clone(), ctx.clone());
         // Staged after the load starts: the loader has routed to a kit and
         // left it active, so this lands on the kit the source will mount into.
-        self.stage_project_open(self.model.active, path, snapshot, source_path, &ctx);
+        self.stage_project_open(self.model.active, path, snapshot, source_path, ctx);
     }
 
     /// Stage a project for `kit`, to be opened there once `source` is mounted,

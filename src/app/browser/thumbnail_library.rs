@@ -421,6 +421,7 @@ pub(in crate::app) struct AssetGridRows<'a> {
 
 /// The kit's two thumbnail libraries, whose cells a folder's Asset Browser
 /// shares.
+#[derive(Clone, Copy)]
 pub(in crate::app) struct AssetLibraries<'a> {
     pub(in crate::app) bitmaps: &'a ThumbnailLibrary<Bitmaps>,
     pub(in crate::app) models: &'a ThumbnailLibrary<Models>,

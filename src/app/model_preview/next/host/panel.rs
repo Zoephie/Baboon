@@ -153,9 +153,11 @@ pub(in crate::app) fn draw_panel(ui: &mut egui::Ui, page: PreviewPage<'_, '_>) {
             return;
         };
         let PreviewTab { views, clock, level, notes, snapshot, asks, .. } = tab;
+        let level = level.get_or_insert_default();
+        sidebar::properties::note_unsaveable(level, crate::core::document::value::unsaveable_reason(entry, tag));
         let mut page = LevelPage {
             tag: PanelTag { kit, key, display_path: &entry.display_path, tag, stamp, tags, game: tags.game() },
-            level: level.get_or_insert_default(),
+            level,
             views,
             clock,
             notes,
@@ -296,7 +298,7 @@ impl<'e> LevelPage<'_, 'e> {
                 self.level.finish_switch();
             }
         }
-        let cx = LevelPageCx { ctx, tag: &self.tag, prefs: &*self.prefs, owner: self.views.owner() };
+        let cx = LevelPageCx { ctx, tag: &self.tag, owner: self.views.owner() };
         self.level.ensure_level(&cx);
     }
 
@@ -321,7 +323,7 @@ impl<'e> LevelPage<'_, 'e> {
         if self.level.job.is_some() || self.level.switching() {
             return;
         }
-        let cx = LevelPageCx { ctx, tag: &self.tag, prefs: &*self.prefs, owner: self.views.owner() };
+        let cx = LevelPageCx { ctx, tag: &self.tag, owner: self.views.owner() };
         let LevelTab { shown, live, editor, hierarchy, .. } = &mut *self.level;
         let Some(shown) = shown else { return };
         match live.step(shown, &cx, editor, hierarchy) {
@@ -495,8 +497,8 @@ impl<'e> LevelPage<'_, 'e> {
             let keyboard = !ctx.egui_wants_keyboard_input() && (response.contains_pointer() || gizmo.drag.is_some());
             for intent in intents {
                 // The gizmo and the placement tools take theirs first.
-                let tab = GizmoTab { editor, edits, palettes, input, sidebar, log };
-                let Some(intent) = with_gizmo(&ctx, &aim, eye, keyboard, tab, |cx| gizmo::route(cx, gizmo, intent, &mut outputs)) else {
+                let mut tab = GizmoTab { editor, edits, palettes, input, sidebar, log };
+                let Some(intent) = with_gizmo(&ctx, &aim, eye, keyboard, &mut tab, |cx| gizmo::route(cx, gizmo, intent, &mut outputs)) else {
                     continue;
                 };
                 match intent {
@@ -550,8 +552,8 @@ impl<'e> LevelPage<'_, 'e> {
                     | Intent::CreateAt { .. } => {}
                 }
             }
-            let tab = GizmoTab { editor, edits, palettes, input, sidebar, log };
-            with_gizmo(&ctx, &aim, eye, keyboard, tab, |cx| gizmo::frame(cx, gizmo, &mut outputs));
+            let mut tab = GizmoTab { editor, edits, palettes, input, sidebar, log };
+            with_gizmo(&ctx, &aim, eye, keyboard, &mut tab, |cx| gizmo::frame(cx, gizmo, &mut outputs));
         }
         for output in outputs {
             match output {
@@ -655,8 +657,8 @@ impl<'e> LevelPage<'_, 'e> {
         if stands == PanePicture::Current {
             if picking {
                 let aim = Aim { level: &level, world: world_ref(&shown.world), live, markers: &markers, drawn: None, snap: OnceCell::new() };
-                let tab = GizmoTab { editor, edits, palettes, input, sidebar, log };
-                with_gizmo(&ctx, &aim, eye, false, tab, |cx| gizmo::draw(ui, cx, gizmo));
+                let mut tab = GizmoTab { editor, edits, palettes, input, sidebar, log };
+                with_gizmo(&ctx, &aim, eye, false, &mut tab, |cx| gizmo::draw(ui, cx, gizmo));
             }
             draw_labels(ui, &eye, pane.id, overlays, &lines);
             let start = self.views.frame(pane.id).and_then(|frame| frame.visible.start);
@@ -711,7 +713,7 @@ impl<'e> LevelPage<'_, 'e> {
                 at.max.y = at.max.y.min(at.min.y + FAILURE_BAND);
             }
             if draw_failure(ui, at, &why) {
-                let cx = LevelPageCx { ctx: ui.ctx(), tag: &self.tag, prefs: &*self.prefs, owner: self.views.owner() };
+                let cx = LevelPageCx { ctx: ui.ctx(), tag: &self.tag, owner: self.views.owner() };
                 self.level.retry(&cx);
                 ui.ctx().request_repaint();
             }
@@ -863,7 +865,7 @@ struct GizmoTab<'a> {
 }
 
 /// Run `run` with the gizmo's view of the pane. `keyboard`: the view has it.
-fn with_gizmo<R>(ctx: &egui::Context, aim: &Aim<'_>, eye: Eye<'_>, keyboard: bool, tab: GizmoTab<'_>, run: impl FnOnce(&mut GizmoCx<'_>) -> R) -> R {
+fn with_gizmo<R>(ctx: &egui::Context, aim: &Aim<'_>, eye: Eye<'_>, keyboard: bool, tab: &mut GizmoTab<'_>, run: impl FnOnce(&mut GizmoCx<'_>) -> R) -> R {
     let scenario = &aim.level.level.scenario;
     let mode = tab.input.mode;
     let transform_of = |subject: &SubjectRef| aim.transform(subject);
@@ -1225,7 +1227,7 @@ mod tests {
         };
         assert_eq!(names(&frame, false), ["seen"]);
         assert_eq!(names(&frame, true), ["seen", "covered"]);
-        assert!(names(&FrameOverlay { labels: false, ..frame.clone() }, true).is_empty(), "labels are off");
+        assert!(names(&FrameOverlay { labels: false, ..frame }, true).is_empty(), "labels are off");
     }
 
     #[test]

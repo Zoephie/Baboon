@@ -4,9 +4,8 @@ use std::sync::{Arc, OnceLock};
 
 use blam_render::main::preview_load::{LoadError, LoadServices, LoadedPreview, PreviewLoad, Refresh, RefreshBase};
 use blam_sim::animations::clip_poses::ObjectClips;
-use blam_sim::models::models::{LoadedObject, LoadedRenderModel, ModelErrorPrimitive, load_error_reports, load_helpers};
+use blam_sim::models::models::{LoadedObject, ModelErrorPrimitive, load_error_reports, load_helpers};
 use blam_sim::objects::object_placement::ObjectIndex;
-use blam_sim::tag_files::TagKit;
 use blam_sim::units::units::{UnitHolds, kit_equippables};
 use blam_tags::{ChangeCause, ChangedParts, TagChange, TagKey, TagReadList, TagVersion};
 use eframe::egui;
@@ -222,7 +221,7 @@ fn request_work(model: &crate::app::model::Model, index: usize, key: &str, tab: 
         let tag = PanelTag { kit: kit.id, key, display_path: &entry.display_path, tag: &tag, stamp, tags: &tags, game: source.game };
         tab.changes.take();
         tab.object.load_again = false;
-        level.reload(&LevelPageCx { ctx, tag: &tag, prefs: &model.prefs.viewport, owner: tab.views.owner() });
+        level.reload(&LevelPageCx { ctx, tag: &tag, owner: tab.views.owner() });
         return true;
     }
     if !is_previewable_geometry_group_for_game(entry.group_tag, &kit.names, source.game) {

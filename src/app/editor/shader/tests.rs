@@ -38,9 +38,9 @@ fn new_tag(game: &str, group: &str) -> TagFile {
     .unwrap_or_else(|error| panic!("{game}/{group}.json: {error:?}"))
 }
 
-/// A shader naming `shaders\grid` as its definition, with one options slot
-/// per category, from `game`'s definitions.
-fn synthetic_shader(game: &str, categories: usize) -> TagFile {
+/// A shader naming `shaders\grid` as its definition, with `option_slots`
+/// slots, from `game`'s definitions.
+fn synthetic_shader(game: &str, option_slots: usize) -> TagFile {
     let mut tag = new_tag(game, "shader");
     let mut root = tag.root_mut();
     root.field_path_mut("render_method/definition")
@@ -53,7 +53,7 @@ fn synthetic_shader(game: &str, categories: usize) -> TagFile {
         .field_path_mut("render_method/options")
         .expect("shader has render_method/options");
     let mut options = field.as_block_mut().expect("options is a block");
-    for _ in 0..categories {
+    for _ in 0..option_slots {
         options.add_element();
     }
     tag
@@ -190,12 +190,12 @@ impl Grid {
     }
 
     fn new(categories: usize) -> Self {
-        Self::new_in(GAME, categories)
+        Self::new_in(GAME, categories, categories)
     }
 
-    /// [`Grid::new`] over a shader from `game`'s definitions.
-    fn new_in(game: &'static str, categories: usize) -> Self {
-        let shader = synthetic_shader(game, categories);
+    /// A grid whose shader may have fewer option slots than its definition has categories.
+    fn new_in(game: &'static str, categories: usize, option_slots: usize) -> Self {
+        let shader = synthetic_shader(game, option_slots);
         let ctx = egui::Context::default();
         ctx.set_fonts(foundation_fonts());
         egui_extras::install_image_loaders(&ctx);
@@ -488,15 +488,7 @@ fn choosing_a_category_option_writes_its_index() {
 /// one block op (it used to read "missing option slot" with no way to pick).
 #[test]
 fn a_missing_option_slot_is_picked_by_growing_the_options_block() {
-    let mut grid = Grid::new(3);
-    {
-        let mut root = grid.doc.tag_mut().root_mut();
-        let mut field = root.field_path_mut("render_method/options").unwrap();
-        let mut options = field.as_block_mut().unwrap();
-        options.delete_element(2).unwrap();
-        options.delete_element(1).unwrap();
-    }
-    grid.revision += 1;
+    let mut grid = Grid::new_in(GAME, 3, 1);
     grid.idle(2);
     assert_eq!(grid.count("missing option slot"), 0, "{:?}", grid.texts());
     let combo = rightmost_on_row(&grid, "grid_category_2", "option_0");
@@ -522,13 +514,7 @@ fn a_missing_option_slot_is_picked_by_growing_the_options_block() {
 /// (`a_missing_option_slot_is_picked_by_growing_the_options_block`).
 #[test]
 fn a_reach_shader_grows_its_options_with_unset_slots() {
-    let mut grid = Grid::new_in("haloreach_mcc", 3);
-    {
-        let mut root = grid.doc.tag_mut().root_mut();
-        let mut field = root.field_path_mut("render_method/options").unwrap();
-        field.as_block_mut().unwrap().clear();
-    }
-    grid.revision += 1;
+    let mut grid = Grid::new_in("haloreach_mcc", 3, 0);
     grid.idle(2);
     assert_eq!(grid.count("missing option slot"), 0, "{:?}", grid.texts());
     grid.click_at(rightmost_on_row(&grid, "grid_category_2", "Override Default").center());
@@ -898,7 +884,7 @@ fn a_grid_retained_while_it_waits_for_forms_cannot_edit_old_rows() {
     let mut grid = Grid::new(1);
     grid.idle(2);
     let override_button = grid.find("Override Default", 0);
-    grid.doc.test_edit(|tag| {
+    let _ = grid.doc.test_edit(|tag| {
         tag.root_mut()
             .field_path_mut("render_method/definition")
             .unwrap()
@@ -1020,9 +1006,7 @@ fn undoing_clear_restores_an_explicit_default_valued_override() {
     grid.click_at(rightmost_on_row(&grid, "p0_2", "×").center());
     grid.apply();
     assert!(grid.parameters().is_empty());
-    let (snapshot, _) = grid.doc.journal_undo().unwrap();
-    grid.doc.replace(snapshot.test_tag());
-    grid.doc.note_layout_change();
+    let _ = grid.doc.step(false, |_| Err("the undo step holds its tag".to_owned())).unwrap().unwrap();
     grid.revision += 1;
     grid.idle(2);
     assert_eq!(grid.parameters().len(), 1);

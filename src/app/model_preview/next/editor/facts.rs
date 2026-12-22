@@ -10,7 +10,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use blam_render::render::render_scene_patch::PlacementPose;
 use blam_sim::objects::object_placement::{LevelObjects, ObjectIndex, ObjectOrigin};
 use blam_sim::scenario::scenario::{Placement, PlacementSource, ScenarioModel};
 use blam_sim::scenario::scenario_constants::{BspIndex, PlacementSlot};
@@ -47,7 +46,6 @@ pub struct SelectionFacts {
 #[derive(Clone)]
 pub struct SubjectFact {
     pub subject: SubjectRef,
-    pub slot: Option<PlacementSlot>,
     /// The object the placement stands for now.
     pub object: Option<ObjectIndex>,
     /// Its own or its object name, else its kind and number.
@@ -55,9 +53,6 @@ pub struct SubjectFact {
     /// The tag that holds the element. `None`: nothing an edit can write (a
     /// cluster, a row the game replaces or makes itself).
     pub target: Option<WriteTarget>,
-    /// Of a placed object. The orientation of another element is not always
-    /// three angles; the subject table has it.
-    pub pose: Option<PlacementPose>,
     /// The element's path in the tag of [`Self::target`]:
     /// `squads[3]/spawn points[1]`.
     pub path: Option<Arc<str>>,
@@ -88,12 +83,10 @@ impl SelectionFacts {
             facts.has_target |= target.is_some();
             facts.subjects.push(SubjectFact {
                 subject: *subject,
-                slot,
                 object,
                 name: lookup.name(subject).into(),
                 path: target.as_ref().and_then(|target| element_path(scenario, subject, target)).map(Arc::from),
                 target,
-                pose: placement.map(PlacementPose::of),
             });
         }
         if !bounds.is_empty() {

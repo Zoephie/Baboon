@@ -2564,7 +2564,7 @@ mod tests {
             WorkerMessage::EntryIndexRefreshed {
                 stamp,
                 source_session,
-                result: Ok(crate::app::kits::loading::PreparedEntryIndexRefresh::new(refresh)),
+                result: Ok(Box::new(crate::app::kits::loading::PreparedEntryIndexRefresh::new(refresh))),
             },
             &ctx(),
         );

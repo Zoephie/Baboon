@@ -12,7 +12,7 @@ use eframe::egui::{self, Pos2, Response, Ui};
 
 use crate::app::model_preview::next::host::input::gestures::FrameInput;
 use crate::app::model_preview::next::host::view::Eye;
-use crate::app::model_preview::pose::{GizmoMode, PoseEdit, PoseGrab, PoseMove};
+use crate::app::model_preview::pose::{GizmoMode, PoseEdit, PoseGrab, PoseMove, earlier_parent};
 use crate::app::model_preview::state::ModelPreviewState;
 
 use super::handles::{self, Handle, HandleDrag, HandleFrame, HandleMove, JOINT};
@@ -24,8 +24,8 @@ const PICK_DISTANCE: f32 = 8.0;
 pub(in crate::app::model_preview) fn deepest_chain(nodes: &[RenderModelPreviewNode]) -> usize {
     let mut depths = Vec::with_capacity(nodes.len());
     let mut most = 0;
-    for node in nodes {
-        let depth = usize::try_from(node.parent).ok().and_then(|parent| depths.get(parent)).map_or(0, |parent| *parent + 1);
+    for (joint, node) in nodes.iter().enumerate() {
+        let depth = earlier_parent(node, joint).map_or(0, |parent| depths[parent] + 1);
         most = most.max(depth);
         depths.push(depth);
     }
@@ -54,7 +54,7 @@ fn limits_of(loaded: &LoadedPreview) -> &[JointLimit] {
 }
 
 fn transform(loaded: &LoadedPreview) -> [f32; 12] {
-    if loaded.world.objects.len() > 0 { loaded.world.objects.row(ROOT).transform } else { IDENTITY_TRANSFORM }
+    if loaded.world.objects.is_empty() { IDENTITY_TRANSFORM } else { loaded.world.objects.row(ROOT).transform }
 }
 
 fn place(posed: &PosedSkeleton, joint: usize) -> Option<[f32; 3]> {

@@ -238,8 +238,6 @@ pub(in crate::app) struct ModelPreviewState {
     /// Halo CE's and Halo 2's level of detail picked, lowest first; `None`
     /// for the highest. A view setting: never written to the tag.
     pub(in crate::app) detail_level: Option<usize>,
-    /// The weapon picker is open.
-    pub(in crate::app) list_weapons: bool,
     /// Draw the collision model.
     pub(in crate::app) show_collision: bool,
     /// Draw the physics model.
@@ -334,7 +332,7 @@ impl ObjectInputsOfLoad {
         let runs = |object: ObjectIndex, play: &ShieldPlay| {
             to.definition_of(object)
                 .and_then(|definition| definition.shield.as_ref())
-                .is_some_and(|rules| time as f32 - play.at <= rules.stun + rules.recharge + SHIELD_SETTLES)
+                .is_some_and(|rules| time - play.at <= f64::from(rules.stun + rules.recharge + SHIELD_SETTLES))
         };
         Self {
             functions: self.functions.into_iter().filter_map(|(object, inputs)| Some((moved(object)?, inputs))).collect(),
@@ -511,7 +509,6 @@ impl Default for ModelPreviewState {
             weapon: None,
             secondary_weapon: None,
             detail_level: None,
-            list_weapons: false,
             show_collision: false,
             show_physics: false,
             decorator_layout: Default::default(),
@@ -644,12 +641,6 @@ impl ModelPreviewState {
         }
     }
 
-    /// Whether permutations were picked that the selected variant does not give.
-    pub(in crate::app::model_preview) fn has_region_picks(&self) -> bool {
-        self.loaded_object()
-            .is_some_and(|object| !Offered::by(object).picks_beyond(self.selected_variant, &self.region_selections).is_empty())
-    }
-
     /// The selection for `object`, which has just been loaded, chosen before it takes the place of the one on show: what
     /// [`Self::next_picks`] names, else what is selected now, by name; the default variant for the first load. A permutation picked by
     /// hand stays picked where the model still has it.
@@ -699,7 +690,7 @@ impl ModelPreviewState {
     fn showing_for_test(entry_key: &str, model: LoadedRenderModel) -> Self {
         let key = key_for_test(entry_key);
         let object = LoadedObject::of_mesh(&key, model.clone());
-        let loaded = blam_render::main::preview_load::PreviewLoad::mesh(key, Arc::new(model), &Default::default());
+        let loaded = blam_render::main::preview_load::PreviewLoad::mesh(&key, Arc::new(model), &Default::default());
         let mut loaded = loaded.expect("a mesh of a few regions");
         loaded.object = Some(Arc::new(object));
         loaded.complete = true;

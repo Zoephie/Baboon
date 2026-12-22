@@ -17,10 +17,12 @@ use super::{BoundingSphere, deepest_chain};
 fn hiding_a_helper_changes_the_overlay_once_and_keeps_the_grid() {
     let loaded = ModelPreviewState::loaded_empty_for_test("test.model");
     let loaded = loaded.shown().expect("test preview");
-    let mut settings = ModelPreviewState::default();
-    settings.show_grid = true;
-    settings.show_bounding_sphere = true;
-    settings.bounding_sphere = Some(BoundingSphere { center: [0.0; 3], radius: 2.0 });
+    let mut settings = ModelPreviewState {
+        show_grid: true,
+        show_bounding_sphere: true,
+        bounding_sphere: Some(BoundingSphere { center: [0.0; 3], radius: 2.0 }),
+        ..Default::default()
+    };
     let mut helpers = ObjectHelpers::default();
     let view = View::default();
     let pane = Pane {

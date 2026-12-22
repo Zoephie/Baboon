@@ -577,12 +577,10 @@ fn moved_with(model: &SkeletonCache, joints: &[usize], active: usize) -> Vec<usi
         .collect()
 }
 
-/// The nodes above `joint`, nearest first: up to `links` of them. A parent
-/// counts only where it comes before its child, as the games store
-/// skeletons, so a malformed list ends rather than runs in a circle.
-pub(in crate::app::model_preview) fn chain_above(nodes: &[RenderModelPreviewNode], joint: usize, links: usize) -> Vec<usize> {
-    let parent = |node: usize| usize::try_from(nodes.get(node)?.parent).ok().filter(|&parent| parent < node);
-    std::iter::successors(parent(joint), |&node| parent(node)).take(links).collect()
+/// A parent counts only if it comes before its child, as the games store
+/// skeletons. A malformed list ends rather than running in a circle.
+pub(super) fn earlier_parent(node: &RenderModelPreviewNode, joint: usize) -> Option<usize> {
+    usize::try_from(node.parent).ok().filter(|&parent| parent < joint)
 }
 
 #[cfg(test)]
@@ -631,6 +629,11 @@ mod tests {
 
     fn at(edit: &PoseEdit, joint: usize) -> [f32; 3] {
         place_of(&edit.posed(), joint).unwrap_or_else(|| panic!("no joint {joint}"))
+    }
+
+    fn chain_above(nodes: &[RenderModelPreviewNode], joint: usize, links: usize) -> Vec<usize> {
+        let parent = |joint| earlier_parent(nodes.get(joint)?, joint);
+        std::iter::successors(parent(joint), |&joint| parent(joint)).take(links).collect()
     }
 
     #[test]

@@ -35,7 +35,6 @@ use crate::app::model_preview::next::editor::pvs::GeneratedPvs;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, Selection};
 use crate::app::model_preview::next::editor::sync::LiveSync;
 use crate::app::model_preview::next::overlay::OverlayTab;
-use crate::app::model_preview::prefs::ViewportPrefs;
 use crate::app::model_preview::snapshot::SnapshotPhase;
 use crate::app::status::Status;
 
@@ -154,7 +153,6 @@ pub(super) enum Retry {
 pub(in crate::app) struct LevelPageCx<'a> {
     pub(in crate::app) ctx: &'a egui::Context,
     pub(in crate::app) tag: &'a PanelTag<'a>,
-    pub(in crate::app) prefs: &'a ViewportPrefs,
     pub(in crate::app) owner: OwnerId,
 }
 

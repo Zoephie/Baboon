@@ -12,11 +12,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use blam_sim::tag_files::runtime_tag::RuntimeTags;
-use blam_sim::tag_files::{TagKit, Tags};
+use blam_sim::tag_files::TagKit;
+#[cfg(test)]
+use blam_sim::tag_files::Tags;
 use blam_tags::tag_files::TagFileName;
 use blam_tags::{OpenTags, TagInstances, TagInstancesPolicy, TagKey, TagStore, format_group_tag};
 
 use super::{TagEntry, TagEntryLocation, TagSource};
+#[cfg(test)]
 use crate::core::game::GameId;
 use crate::core::{tag_key as entry_key, tag_path};
 
@@ -182,9 +185,9 @@ pub(crate) fn note_batch(tags: &TagKit, changed: &[TagKey], paths: &[&Path]) {
     instances().mark_changed(backend.as_ref(), &spelled);
 }
 
-/// One job on the tags of `source` as they are saved, for tests and tools
-/// without a window. `game` is said for a loose folder that does not know its
-/// own; every other source answers for itself.
+/// One test job on the tags of `source` as they are saved. `game` is supplied
+/// for a loose folder that does not know its own; other sources answer for themselves.
+#[cfg(test)]
 pub(crate) fn source_tags(source: TagSource, game: GameId, definitions_root: &Path) -> Tags {
     let source = match source {
         TagSource::LooseFolder { root, game: None, definitions_root } => {
@@ -196,6 +199,7 @@ pub(crate) fn source_tags(source: TagSource, game: GameId, definitions_root: &Pa
 }
 
 /// [`source_tags`] for a loose kit's tags folder.
+#[cfg(test)]
 pub(crate) fn loose_tags(tags_root: impl Into<PathBuf>, game: GameId, definitions_root: &Path) -> Tags {
     let source =
         TagSource::LooseFolder { root: tags_root.into(), game: Some(game), definitions_root: definitions_root.to_path_buf() };

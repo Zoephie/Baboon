@@ -17,7 +17,7 @@ use blam_tags::paths::group_tag_to_extension;
 use blam_tags::{TagBlockElement, TagFieldData, TagFile, TagKey, TagReferenceData};
 use eframe::egui;
 
-use super::clipboard::{self, ClipEntry, ClipSource, ScenarioClipboard, block_path};
+use super::clipboard::{self, ClipEntry, ScenarioClipboard, block_path};
 use super::facts::SubjectLookup;
 use super::selection::Selection;
 use super::sync::ShownLevel;
@@ -201,7 +201,6 @@ pub(in crate::app) struct EditEnv<'a> {
     pub documents: EditDocuments<'a>,
     pub game: GameId,
     pub structure_locked: Option<&'static str>,
-    pub document_id: u64,
     pub clipboard: Option<&'a ScenarioClipboard>,
     pub copied: Option<CopiedTransform>,
     pub markers: &'a [MarkerSpot],
@@ -612,8 +611,7 @@ fn build_delete(env: &EditEnv<'_>, label: &'static str, subjects: &[SubjectRef])
 
 fn build_duplicate(env: &EditEnv<'_>, subjects: &[SubjectRef], to_bsp: Option<BspIndex>) -> Result<EditBatch, String> {
     let scenario = &env.level.level.scenario;
-    let source = ClipSource { tab_key: String::new(), document_id: env.document_id };
-    let (clip, skipped) = clipboard::copy(scenario, |target| env.documents.tag(target.source), source, subjects);
+    let (clip, skipped) = clipboard::copy(scenario, |target| env.documents.tag(target.source), subjects);
     let label = if to_bsp.is_some() { "Duplicate between BSPs" } else { "Duplicate" };
     build_paste(env, &clip, None, to_bsp, label, skipped)
 }
@@ -1195,7 +1193,6 @@ fn attempt_edit(cx: &mut CardCx<'_, '_>, work: WaitingEdit, since: Option<f64>) 
         }
     }
     let Some(open) = edit.open_tags else { return refuse(cx, label, "the tab has no document lookup".into()) };
-    let document_id = edit.document_revision.0;
     let structure_locked = edit.structure_locked.then_some(STRUCTURE_LOCKED);
     let targets = match &work {
         WaitingEdit::Action { action, clipboard, active } => targets_of(&shown, action, clipboard.as_deref(), *active),
@@ -1219,10 +1216,9 @@ fn attempt_edit(cx: &mut CardCx<'_, '_>, work: WaitingEdit, since: Option<f64>) 
             return Ok(());
         }
     };
-    let source = || ClipSource { tab_key: cx.page.key.to_owned(), document_id };
     match work {
         WaitingEdit::Copy(subjects) => {
-            let (clip, skipped) = clipboard::copy(scenario, |target| documents.tag(target.source), source(), &subjects);
+            let (clip, skipped) = clipboard::copy(scenario, |target| documents.tag(target.source), &subjects);
             for why in skipped {
                 cx.log(LogLevel::Warning, format!("Copy: {why}"));
             }
@@ -1236,7 +1232,7 @@ fn attempt_edit(cx: &mut CardCx<'_, '_>, work: WaitingEdit, since: Option<f64>) 
         WaitingEdit::Action { action, clipboard, active } => {
             let markers = if matches!(action, EditAction::DropAtMarkers { .. }) { markers_of(&shown) } else { Vec::new() };
             let env = EditEnv {
-                level: &shown, documents, game: scenario.game, structure_locked, document_id,
+                level: &shown, documents, game: scenario.game, structure_locked,
                 clipboard: clipboard.as_deref(), copied: cx.tab.edits.copied(), markers: &markers, active_layer: active,
             };
             let batch = match build(&env, &action) {
@@ -1246,7 +1242,7 @@ fn attempt_edit(cx: &mut CardCx<'_, '_>, work: WaitingEdit, since: Option<f64>) 
             let cut = if let (EditAction::Cut(subjects), SelectionAfter::Deleted(removed)) = (&action, &batch.after) {
                 let deleted: HashSet<_> = removed.iter().copied().collect();
                 let ordered: Vec<_> = subjects.iter().filter(|subject| deleted.contains(*subject)).copied().collect();
-                let (clip, missed) = clipboard::copy(scenario, |target| env.documents.tag(target.source), source(), &ordered);
+                let (clip, missed) = clipboard::copy(scenario, |target| env.documents.tag(target.source), &ordered);
                 if !missed.is_empty() {
                     return refuse(cx, label, missed.join("; "));
                 }
@@ -1545,7 +1541,7 @@ mod tests {
         let targets = targets_of(shown, action, None, ROOT);
         let docs = EditDocuments::of(&shown.level.scenario, &targets, open).map_err(|missing| format!("{missing:?}"))?;
         build(&EditEnv {
-            level: shown, documents: docs, game: GAME, structure_locked: None, document_id: open.scenario.id,
+            level: shown, documents: docs, game: GAME, structure_locked: None,
             clipboard: None, copied: None, markers: &[], active_layer: ROOT,
         }, action)
     }
@@ -1623,7 +1619,7 @@ mod tests {
         let targets = targets_of(&shown, &action, None, ROOT);
         let missing = EditDocuments::of(&shown.level.scenario, &targets, &Open { scenario: &scenario, resource: None })
             .err().expect("owner must be held");
-        assert_eq!(missing, [owner.clone()]);
+        assert_eq!(missing.as_slice(), std::slice::from_ref(&owner));
         let open = Open { scenario: &scenario, resource: Some(&resource) };
         assert!(build_for(&shown, &open, &drop(shown.level.scenario.layer(ROOT).key.clone())).is_err(), "a stale drop cannot write the root");
         let batch = build_for(&shown, &open, &action).expect("palette drop");

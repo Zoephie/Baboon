@@ -179,7 +179,8 @@ impl Thumbnails {
         drop(pictures);
     }
 
-    pub(in crate::app) fn bytes(&self) -> usize {
+    #[cfg(test)]
+    fn bytes(&self) -> usize {
         self.0.state().bytes
     }
 }
@@ -349,7 +350,7 @@ impl Shared {
         let mut state = self.state();
         let made = match decoded {
             Decoded::Picture(image) => {
-                let size = image.size;
+                let size = image.resolution();
                 let texture = self.ctx.load_texture_with_retention(
                     format!("thumbnail:{}", id.0.name),
                     image,

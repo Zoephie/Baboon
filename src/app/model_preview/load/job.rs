@@ -314,16 +314,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Free something big on one background thread (a level: hundreds of thousands of allocations). `bytes`: about how much it holds, 0
 /// when small. When more than 512 MiB wait, the caller frees it itself: memory that is asked for again must not wait in a line.
 pub(in crate::app) fn drop_off_thread<T: Send + 'static>(value: T, bytes: usize) {
+    type PendingDrop = (Box<dyn Send>, usize);
     const MOST_WAITING: usize = 512 << 20;
     static WAITING: AtomicUsize = AtomicUsize::new(0);
-    static WORKER: OnceLock<Option<Sender<(Box<dyn Send>, usize)>>> = OnceLock::new();
-    if WAITING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |waiting| {
+    static WORKER: OnceLock<Option<Sender<PendingDrop>>> = OnceLock::new();
+    if WAITING.try_update(Ordering::Relaxed, Ordering::Relaxed, |waiting| {
         waiting.checked_add(bytes).filter(|total| *total <= MOST_WAITING)
     }).is_err() {
         return;
     }
     let worker = WORKER.get_or_init(|| {
-        let (sender, receiver) = std::sync::mpsc::channel::<(Box<dyn Send>, usize)>();
+        let (sender, receiver) = std::sync::mpsc::channel::<PendingDrop>();
         let started = std::thread::Builder::new().name("preview drop".to_owned()).spawn(move || {
             for (value, bytes) in receiver {
                 let _ = catch_unwind(AssertUnwindSafe(|| drop(value)));

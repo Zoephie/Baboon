@@ -31,10 +31,6 @@ pub(in crate::app) use panel::{
 pub(in crate::app) use panel::SETUP_PANEL_PADDING;
 #[cfg(test)]
 pub(in crate::app) use panel::snapshot_chevron_id;
-pub(in crate::app) use state::DEFAULT_MODEL_SETUP_WIDTH;
-pub(in crate::app) use state::MAX_MODEL_SETUP_WIDTH;
-pub(in crate::app) use state::MIN_MODEL_SETUP_WIDTH;
-pub(in crate::app) use state::ModelPreviewState;
-pub(in crate::app) use state::ModelPreviewBackground;
-pub(in crate::app) use state::ModelShading;
+#[cfg(test)]
+pub(in crate::app) use state::{DEFAULT_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelShading};
 pub(in crate::app) use state::ModelTagPanelTab;

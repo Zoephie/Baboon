@@ -15,7 +15,7 @@ use blam_sim::objects::object_states::ObjectState;
 use blam_sim::render::render_view::View;
 use blam_sim::tag_files::object_load::{LayerMask, visible_batches};
 use blam_tags::math::intersections::{line_box, line_triangle};
-use blam_tags::math::matrix_math::{IDENTITY_TRANSFORM, affine_inverse, compose, transform_point, transform_vector};
+use blam_tags::math::matrix_math::{affine_inverse, compose, transform_point, transform_vector};
 use blam_tags::math::real_math::Aabb;
 use eframe::egui::{Color32, Pos2};
 
@@ -141,6 +141,12 @@ struct SurfaceRange {
     name: Arc<str>,
 }
 
+#[derive(Default)]
+struct SurfaceBatch {
+    indices: Vec<u32>,
+    ranges: Vec<SurfaceRange>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct FaceOutline {
     corners: [[f32; 3]; 3],
@@ -197,7 +203,7 @@ impl ObjectHelpers {
 
     pub fn build(&mut self, tab: &ModelPreviewState, loaded: &LoadedPreview, eye: &Eye<'_>) -> (Arc<OverlayInput>, Arc<[HelperText]>) {
         let world = &loaded.world;
-        let root = (world.objects.len() > 0).then(|| world.objects.row(ROOT));
+        let root = (!world.objects.is_empty()).then(|| world.objects.row(ROOT));
         let color = self.backdrop.unwrap_or_else(foundation_group_bg);
         let color = [color.r(), color.g(), color.b()].map(|channel| f32::from(channel) / 255.0);
         let grid = self.grid.update(tab.show_grid.then_some((world.assets.bounds, color)), |(bounds, color)| {
@@ -365,8 +371,8 @@ impl Shapes {
                 let Some((distance, _)) = line_triangle(origin, direction, [a, b, c]) else { continue };
                 if distance > 0.0 && distance < nearest {
                     nearest = distance;
-                    let [r, g, b, _] = mesh.fill;
                     let corners = [a, b, c].map(|at| transform_point(transform, at));
+                    let [r, g, b, _] = mesh.fill;
                     let outline = FaceOutline { corners, color: [r, g, b, 255] };
                     let range = ranges.partition_point(|range| range.first <= triangle * 3);
                     found = Some((outline, range.checked_sub(1).and_then(|index| ranges.get(index))));
@@ -419,7 +425,7 @@ fn shapes(mesh: &LoadedRenderModel, root: &ObjectState, key: &ShapeKey) -> Shape
     let rows = root.pose.as_deref();
     let rule = mesh.game.map_or(WeightRule::Normalized, WeightRule::of);
     let batches = visible_batches(mesh, &root.permutations, key.instances, LayerMask(key.layer));
-    let mut surfaces: BTreeMap<([u8; 3], bool), (Vec<u32>, Vec<SurfaceRange>)> = BTreeMap::new();
+    let mut surfaces: BTreeMap<([u8; 3], bool), SurfaceBatch> = BTreeMap::new();
     let position = |index: u32| mesh.vertices.get(index as usize).map(|vertex| rows.map_or(vertex.position, |rows| {
         skin_point(rows, vertex.node_indices.map(|node| node as u16), vertex.node_weights, vertex.position, rule)
     }));
@@ -429,15 +435,15 @@ fn shapes(mesh: &LoadedRenderModel, root: &ObjectState, key: &ShapeKey) -> Shape
         let Some(indices) = mesh.indices.get(start..end) else { continue };
         let tint = batch.flat_color.unwrap_or(if batch.layer == RenderModelLayer::Collision { COLLISION_COLOR } else { PHYSICS_COLOR });
         match batch.outline {
-            BatchOutline::Lines => for edge in indices.chunks_exact(2) {
-                if let (Some(a), Some(b)) = (position(edge[0]), position(edge[1])) {
+            BatchOutline::Lines => for &[from, to] in indices.as_chunks::<2>().0 {
+                if let (Some(a), Some(b)) = (position(from), position(to)) {
                     let [r, g, b_color] = tint;
                     out.lines.line(transform_point(&root.transform, a), transform_point(&root.transform, b), [r, g, b_color, 255]);
                 }
             },
             BatchOutline::Triangles | BatchOutline::Hidden => {
                 let key = (tint, batch.outline == BatchOutline::Triangles);
-                let (surface, ranges) = surfaces.entry(key).or_default();
+                let surface = surfaces.entry(key).or_default();
                 let name = if batch.layer == RenderModelLayer::Physics {
                     "Physics Model".into()
                 } else {
@@ -446,15 +452,15 @@ fn shapes(mesh: &LoadedRenderModel, root: &ObjectState, key: &ShapeKey) -> Shape
                     let name = names.into_iter().filter(|name| !name.is_empty()).collect::<Vec<_>>().join(" · ");
                     if name.is_empty() { "Collision Model".into() } else { name.into() }
                 };
-                ranges.push(SurfaceRange { first: surface.len(), name });
-                surface.extend_from_slice(indices.as_chunks::<3>().0.as_flattened());
+                surface.ranges.push(SurfaceRange { first: surface.indices.len(), name });
+                surface.indices.extend_from_slice(indices.as_chunks::<3>().0.as_flattened());
             }
         }
     }
     if !surfaces.is_empty() {
         let vertices: Arc<[[f32; 3]]> = (0..mesh.vertices.len() as u32).filter_map(position).collect();
         out.bounds = Some(Aabb::from_points(vertices.iter().copied()).transformed(&root.transform));
-        for (([r, g, b], outlined), (indices, ranges)) in surfaces {
+        for (([r, g, b], outlined), SurfaceBatch { indices, ranges }) in surfaces {
             out.meshes.push(OverlayMesh {
                 what: OverlaySource::Triangles { vertices: Arc::clone(&vertices), indices: indices.into(), transform: root.transform },
                 fill: [r, g, b, 90], edge: outlined.then_some([r, g, b, 255]), depth_test: false,
@@ -486,6 +492,8 @@ fn report_shapes(reports: &[ModelErrorPrimitive], root: &ObjectState, key: &Erro
 
 #[cfg(test)]
 mod tests {
+    use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
+
     use super::*;
 
     #[test]

@@ -37,6 +37,7 @@ use super::view_menu::{OPENED, draw_pose_tools, opened_definition};
 use crate::app::GameId;
 use crate::app::audio::publisher::SoundView;
 use crate::app::audio::scene::{ClipMotion, PlaybackKey};
+use crate::app::model_preview::decorators::Layout;
 use crate::app::model_preview::frame::object_feed::{ClipSpan, feed, until_next_frame};
 use crate::app::model_preview::material_editor::{MaterialKey, editor_materials_of, highlighted_parts};
 use crate::app::model_preview::next::camera::{Focus, ViewCamera};
@@ -611,6 +612,7 @@ fn studio_input(state: &ModelPreviewState, prefs: &ViewportPrefs, game: Option<G
     let behind = backdrop(prefs.background, visuals);
     let default_lights = rules.default_lights && state.default_lights;
     let mode = if draws_textures(game) { state.render_mode } else { state.render_mode.without_textures() };
+    let Layout { sway, fade, level, .. } = state.decorator_layout;
     StudioInput {
         backdrop: Backdrop::Theme([behind.r(), behind.g(), behind.b()].map(|value| f32::from(value) / 255.0)),
         exposure: StudioExposure::Default,
@@ -640,8 +642,8 @@ fn studio_input(state: &ModelPreviewState, prefs: &ViewportPrefs, game: Option<G
         },
         decorators: DecoratorPage {
             fade: 1.0,
-            sway: if state.decorator_layout.sway { 1.0 } else { 0.0 },
-            level: (!state.decorator_layout.fade).then_some(state.decorator_layout.level as u8),
+            sway: if sway { 1.0 } else { 0.0 },
+            level: (!fade).then_some(level as u8),
         },
     }
 }

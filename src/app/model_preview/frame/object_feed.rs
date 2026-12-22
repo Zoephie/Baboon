@@ -52,7 +52,7 @@ pub(in crate::app) fn feed(states: &mut ObjectStates, state: &mut ModelPreviewSt
     fed.begin(states, moments);
     match posed_nodes(states, fed.mesh.as_ref()) {
         Some(nodes) => state.pose.follow(nodes),
-        None if state.pose.skeleton().is_some_and(|skeleton| skeleton.len() > 0) => state.pose.follow(&Arc::default()),
+        None if state.pose.skeleton().is_some_and(|skeleton| !skeleton.is_empty()) => state.pose.follow(&Arc::default()),
         None => {}
     }
     fed.give_selection(states, state);
@@ -325,7 +325,7 @@ impl Fed {
         }
         let playback = &state.animation;
         let laid = state.pose.is_posed().then_some(&state.pose.laid);
-        let skeleton = state.pose.skeleton().filter(|skeleton| skeleton.len() > 0);
+        let skeleton = state.pose.skeleton().filter(|skeleton| !skeleton.is_empty());
         let clip = playback.clip.as_ref().filter(|clip| !playback.stopped && clip.clip.frames > 0);
         match (clip, skeleton) {
             (Some(clip), Some(skeleton)) => {

@@ -382,7 +382,7 @@ impl LoadedSourceData {
         if let Some(root) = self.source.loose_root() {
             if in_full_list && let Some(game) = self.game {
                 write_index_row_soon(
-                    IndexRowWrite::Upsert { game, root: root.to_path_buf(), entry: entry.clone(), row: None },
+                    IndexRowWrite::Upsert { game, root: root.to_path_buf(), entry: Box::new(entry.clone()), row: None },
                     &self.notices,
                 );
             }

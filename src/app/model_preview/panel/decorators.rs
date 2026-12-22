@@ -201,7 +201,8 @@ fn read_info(tags: &Tags, key: &TagKey, layout: Layout) -> Result<Info, TagLoadE
             count(&mut info.types, scatter_halo_2(&set, layout).into_iter().filter_map(|record| {
                 first.get(record.class).map(|first| first + record.permutation)
             }));
-            info.distance = "Permutations shrink away by their fade distance: close by 8 world units, medium by 16, far by 24.".to_owned();
+            "Permutations shrink away by their fade distance: close by 8 world units, medium by 16, far by 24."
+                .clone_into(&mut info.distance);
         }
         _ => {}
     }

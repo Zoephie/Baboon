@@ -37,7 +37,9 @@ use blam_sim::interface::chud::chud_sources::{
     HudChoice, SKIN_NAMES, ce_grenade_hud, grenade_names, may_reference_huds, object_huds, resting_values,
     tag_path_key, weapon_hud,
 };
-use blam_sim::interface::chud::hud_interfaces_halo1::{GRHI, UNHI, WPHI, ce_child_huds, ce_hud_globals};
+#[cfg(test)]
+use blam_sim::interface::chud::hud_interfaces_halo1::ce_child_huds;
+use blam_sim::interface::chud::hud_interfaces_halo1::{GRHI, UNHI, WPHI, ce_hud_globals};
 use blam_sim::interface::chud::new_hud_definitions_halo2::{NHDT, h2_hud_globals};
 use blam_sim::objects::object_definitions::ObjectDefinition;
 use blam_sim::render_methods::shader_files::TagShaderFiles;
@@ -301,8 +303,8 @@ struct Built {
     /// The group of the HUD the page shows (a CE unit's, weapon's or
     /// grenades' interface), for its Open button.
     main_group: u32,
-    /// Other HUD definitions it read: a CE weapon HUD's children and a CE
-    /// unit's grenade HUD, which the Details card and Edit mode edit too.
+    /// For tests: a CE weapon HUD's children and a CE unit's grenade HUD.
+    #[cfg(test)]
     other_huds: Vec<String>,
     /// Every game state its widgets name, in order.
     conditions: Vec<String>,
@@ -795,14 +797,6 @@ impl HudPreviewState {
         self.edits.extend(edits);
     }
 
-    /// Every HUD definition the preview shows, by path, but the page's own.
-    pub(in crate::app) fn shown_huds(&self) -> Vec<String> {
-        let Some(built) = &self.built else {
-            return Vec::new();
-        };
-        built.request.hud.iter().chain(built.weapon_huds.iter().flatten()).chain(&built.other_huds).cloned().collect()
-    }
-
     /// What each part of the HUD page was made from, for the folder watch.
     pub(in crate::app) fn read_lists(&self) -> impl Iterator<Item = &TagReadList> {
         [&self.made.reads, &self.huds.from.reads, &self.weapon_list.from.reads]
@@ -812,6 +806,14 @@ impl HudPreviewState {
 
 #[cfg(test)]
 impl HudPreviewState {
+    /// Every HUD definition the preview shows, by path, but the page's own.
+    pub(in crate::app) fn shown_huds(&self) -> Vec<String> {
+        let Some(built) = &self.built else {
+            return Vec::new();
+        };
+        built.request.hud.iter().chain(built.weapon_huds.iter().flatten()).chain(&built.other_huds).cloned().collect()
+    }
+
     /// For tests: the HUD is read, with no newer reading under way or due.
     pub(in crate::app) fn is_read_for_shot(&self) -> bool {
         // A HUD's own page has no list.
@@ -1003,6 +1005,7 @@ fn build(
         Some(path) => tags.runtime::<HudDefinition>((main_group, path), &mode)?,
     };
     let mut hud = HudDefinition::clone(&main);
+    #[cfg(test)]
     let mut other_huds = Vec::new();
     // The weapon the HUD is for rests at its least bloom: the page's own
     // weapon, the one a biped holds, or the one naming a HUD's own page.
@@ -1055,18 +1058,22 @@ fn build(
             && let Some(read) = tags.noted(kind.load(tags, &path, mode))
         {
             hud.collections.extend(read.collections.iter().cloned());
+            #[cfg(test)]
             other_huds.push(path);
         }
-        // A weapon HUD's children, the page's own's and each shown one's.
-        let own = match hud_path {
-            None => tags.tag(request.page.address()).ok(),
-            Some(path) => tags.tag((WPHI, path)).ok(),
-        };
-        let shown = weapon_huds.iter().flatten().filter_map(|path| tags.tag((WPHI, path.as_str())).ok());
-        for interface in own.into_iter().chain(shown) {
-            for path in ce_child_huds(tags, &interface) {
-                if !other_huds.contains(&path) {
-                    other_huds.push(path);
+        // The HUD definition already loads its children. Record their paths for tests.
+        #[cfg(test)]
+        {
+            let own = match hud_path {
+                None => tags.tag(request.page.address()).ok(),
+                Some(path) => tags.tag((WPHI, path)).ok(),
+            };
+            let shown = weapon_huds.iter().flatten().filter_map(|path| tags.tag((WPHI, path.as_str())).ok());
+            for interface in own.into_iter().chain(shown) {
+                for path in ce_child_huds(tags, &interface) {
+                    if !other_huds.contains(&path) {
+                        other_huds.push(path);
+                    }
                 }
             }
         }
@@ -1095,6 +1102,7 @@ fn build(
         dual_wield: dual_wields(game),
         game,
         main_group,
+        #[cfg(test)]
         other_huds,
         weapon_huds,
         boot_length: boot_length(&hud),
@@ -1235,7 +1243,7 @@ fn app_frame(ctx: &egui::Context) -> u64 {
 
 /// The tab's page: the screen's card on the left, the sidebar on the
 /// right.
-pub(in crate::app) fn draw_hud_preview(ui: &mut Ui, page: PreviewPage<'_, '_>) {
+pub(in crate::app) fn draw_hud_preview(ui: &mut Ui, page: &mut PreviewPage<'_, '_>) {
     let Some(kit) = page.tags else {
         ui.label("The HUD Preview needs the tag's kit.");
         return;
@@ -1274,7 +1282,7 @@ pub(in crate::app) fn has_object_huds(ctx: &egui::Context, page: &mut PreviewPag
 
 /// An object page's HUD Preview tab: the HUD picked among those it
 /// references ([`has_object_huds`] lists them), in its skin.
-pub(in crate::app) fn draw_object_hud_preview(ui: &mut Ui, page: PreviewPage<'_, '_>) {
+pub(in crate::app) fn draw_object_hud_preview(ui: &mut Ui, page: &mut PreviewPage<'_, '_>) {
     let Some(kit) = page.tags else {
         ui.label("The HUD Preview needs the tag's kit.");
         return;

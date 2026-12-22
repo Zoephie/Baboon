@@ -1776,7 +1776,10 @@ mod tests {
                 egui::Event::Key { modifiers, .. } => Some(*modifiers),
                 _ => None,
             });
-            let raw = egui::RawInput { events, modifiers: modifiers.unwrap_or_default(), ..egui::RawInput::default() };
+            let raw = egui::RawInput {
+                events: std::iter::once(egui::Event::ModifiersChanged(modifiers.unwrap_or_default())).chain(events).collect(),
+                ..egui::RawInput::default()
+            };
             let Page { ctx, view, state, editor, edits, input, log, mode, keyboard, things } = self;
             let transform_of = |s: &SubjectRef| things.iter().find(|(thing, _)| thing == s).map(|(_, at)| *at);
             let snap = SnapTargets::default();

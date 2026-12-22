@@ -19,7 +19,6 @@ use blam_tags::TagFile;
 use blam_tags::game::GameSet;
 use eframe::egui::{self, Ui};
 
-use super::games::StudioRules;
 use super::notes::draw_notes;
 use crate::app::audio::scene::draw_scene_sound;
 use crate::app::editor::FieldEditContext;
@@ -29,7 +28,7 @@ use crate::app::model_preview::next::host::toolbar::ToolbarMenu;
 use crate::app::model_preview::prefs::ViewportPrefs;
 use crate::app::model_preview::state::PreviewTab;
 use crate::app::ui_kit::button_icons::ButtonIcon;
-use crate::app::{GameId, TagEntry, TagNameIndex};
+use crate::app::{GameId, TagEntry};
 use crate::core::document::ContentStamp;
 
 /// What an object card draws from.
@@ -38,7 +37,6 @@ pub(in crate::app) struct ObjectCardCx<'a, 'e> {
     pub(in crate::app) kit: KitId,
     pub(in crate::app) key: &'a str,
     pub(in crate::app) entry: &'a TagEntry,
-    pub(in crate::app) names: &'a TagNameIndex,
     pub(in crate::app) tag: &'a Arc<TagFile>,
     pub(in crate::app) stamp: ContentStamp,
     /// `None`: a single file without a kit.
@@ -57,10 +55,6 @@ impl ObjectCardCx<'_, '_> {
     /// The drawn values: what sliders and readouts show.
     pub(in crate::app) fn states(&self) -> Option<&ObjectStates> {
         self.tab.shown().map(|shown| &*shown.world.objects)
-    }
-
-    pub(in crate::app) fn rules(&self) -> &'static StudioRules {
-        StudioRules::of(self.game)
     }
 }
 

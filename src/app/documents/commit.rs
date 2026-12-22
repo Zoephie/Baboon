@@ -29,6 +29,12 @@ impl Baboon {
         // An undo that differs in nothing still moves the version, which the
         // readers compare.
         commits.retain(|(_, committed)| {
+            debug_assert_eq!(committed.before.document, committed.after.document);
+            debug_assert!(
+                committed.parts == ChangedParts::Nothing
+                    || committed.after.revision == committed.before.revision.wrapping_add(1),
+                "a content change must advance the document revision",
+            );
             committed.parts != ChangedParts::Nothing || !committed.from.same(&committed.to)
         });
         if commits.is_empty() {

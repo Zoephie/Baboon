@@ -263,7 +263,7 @@ fn a_reveal_during_loading_reaches_the_body_when_ready() {
             ui.label("revealed");
         }
     }
-    let cards = [CardDef { body: on_reveal, ..WAITS }];
+    let cards: [TestCard; 1] = [CardDef { body: on_reveal, ..WAITS }];
     let mut h = Harness::new();
     h.state_mut("a").reveal = Some(WAITS.id);
     let (output, _, _) = h.frame("a", H3, &cards, WIDE, Vec::new());

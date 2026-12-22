@@ -1248,7 +1248,8 @@ impl Baboon {
             // It answers even if it crashes: the kit would count as refreshing
             // for good, and no kit would refresh again.
             let result = catch_unwind(AssertUnwindSafe(|| job.run(stop)))
-                .unwrap_or_else(|panic| Err(panic_text(panic.as_ref())));
+                .unwrap_or_else(|panic| Err(panic_text(panic.as_ref())))
+                .map(Box::new);
             let _ = tx.send(WorkerMessage::EntryIndexRefreshed { stamp, source_session, result });
             pace::answer(&ctx);
         });
@@ -1657,7 +1658,7 @@ impl RefreshJob {
                 (refresh, read, changes)
             }
             None => {
-                let entries = scan_folder_subtree_entries_with_progress(&root, Path::new(""), &names, &wanted)
+                let entries = scan_folder_subtree_entries_with_progress(&root, Path::new(""), &names, wanted)
                     .map_err(|error| error.to_string())?;
                 let refresh = EntryIndexRefresh {
                     entries,
@@ -3323,7 +3324,7 @@ mod tests {
         assert_eq!(keys(&app.model.kits[0].active_favorite_entries), [kept.key.clone(), hidden.key]);
         assert!(!app.model.kits[0].favorite_keys.contains(&gone.key));
         assert_eq!(keys(&app.views[kit_id].browser.recent_entries), [kept.key]);
-        assert_eq!(app.model.prefs.editing_kit_favorites[0].tags, [kept_path.clone()]);
+        assert_eq!(app.model.prefs.editing_kit_favorites[0].tags.as_slice(), std::slice::from_ref(&kept_path));
         assert_eq!(app.model.prefs.editing_kit_recents[0].tags, [kept_path]);
     }
 
@@ -3525,7 +3526,10 @@ mod tests {
             let pane = app.views[kit_id].browser.folder_browsers.get_mut(&pane_key).unwrap();
             crate::core::source::load_folder_node_entries(&root, &mut pane.tree.children[0], &mut source.entries, &source.names).unwrap();
         }
-        app.apply_worker_message(WorkerMessage::EntryIndexRefreshed { stamp, source_session, result }, &ctx);
+        app.apply_worker_message(
+            WorkerMessage::EntryIndexRefreshed { stamp, source_session, result: result.map(Box::new) },
+            &ctx,
+        );
         assert!(app.views[kit_id].browser.folder_browsers[&pane_key].tree.children[0].entries_loaded);
         let generation = app.model.kits[0].generation;
         let snapshot = app.model.kits[0].source.as_ref().unwrap().all_entries.as_ptr();
@@ -3559,7 +3563,7 @@ mod tests {
         assert!(!entries.is_empty());
         let stamp = app.model.kit_stamp();
         let source_session = app.model.kits[0].source_session;
-        let result = Ok(PreparedEntryIndexRefresh::new(EntryIndexRefresh::changed(entries)));
+        let result = Ok(Box::new(PreparedEntryIndexRefresh::new(EntryIndexRefresh::changed(entries))));
 
         let replacement = crate::app::loose_fixture::LooseKit::new("replacement-index", "halo3_mcc");
         replacement.install(&mut app);

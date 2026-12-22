@@ -67,12 +67,6 @@ pub(in crate::app) trait OpenTagLookup {
     fn open_document(&self, _extension: &str, _path: &str) -> Option<OpenDocument<'_>> {
         None
     }
-
-    /// The complete loose document set, when available. Callers can use its
-    /// keys to rule out closed tags before resolving references on disk.
-    fn loose_documents(&self) -> Option<&OpenDocuments<'_>> {
-        None
-    }
 }
 
 /// One open document, as [`OpenTagLookup::open_document`] finds it.
@@ -114,10 +108,6 @@ impl OpenTagLookup for OpenDocuments<'_> {
         let key = self.key_of(extension, path)?;
         let document = self.documents.get(&key)?;
         Some(OpenDocument { revision: (document.id, document.dirty.revision()), layout: document.layout_stamp(), tag: document.tag(), key })
-    }
-
-    fn loose_documents(&self) -> Option<&OpenDocuments<'_>> {
-        Some(self)
     }
 }
 

@@ -224,7 +224,7 @@ fn draw_view(
     let pane = views.pane(ui, rect, "page");
     camera.position.z += moved;
     let input = ViewInput {
-        view: camera.view(&GameRules::of(Some(GameId::Halo3)).camera, pane.size),
+        view: camera.view(GameRules::of(Some(GameId::Halo3)).camera, pane.size),
         layers: LevelLayers::default(),
         color: None,
         all_clusters: false,

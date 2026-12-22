@@ -214,7 +214,7 @@ impl GridForms {
                 tags.raw((group, path.as_str())).ok().and_then(|handle| ShaderTemplate::new(handle.tag));
             match template {
                 Some(template) if !self.templates.contains_key(&name) => {
-                    next = template.method().reference.clone();
+                    next.clone_from(&template.method().reference);
                     self.templates.insert(name, Arc::new(template));
                 }
                 // It did not load, or its name is another group's template.

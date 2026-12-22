@@ -117,17 +117,6 @@ pub(in crate::app) fn classic_ce_tag(group: &str) -> TagFile {
     tag
 }
 
-/// A temporary folder holding only the tag at `rel` (with its extension)
-/// copied from the tags folder `tags`, at the same path, removed on drop:
-/// for a test that a tag's references find nothing beside it.
-pub(in crate::app) fn lone_tag_kit(tags: &Path, rel: &str) -> crate::core::test_kits::TempDirGuard {
-    let guard = crate::core::test_kits::guarded_temp_dir("lone-tag");
-    let to = guard.join(rel);
-    fs::create_dir_all(to.parent().expect("a tag path has a folder")).unwrap();
-    fs::copy(tags.join(rel), &to).unwrap();
-    guard
-}
-
 /// A fresh context, for calls that only need one to hand.
 pub(in crate::app) fn ctx() -> egui::Context {
     egui::Context::default()

@@ -6,6 +6,7 @@ use super::*;
 use blam_sim::tag_files::Tags;
 use blam_tags::game::Game;
 use blam_tags::jms_generation::Halo1Permutation;
+use crate::core::source::read_entry_shared;
 
 /// Write `jms` the way `target`'s tools import it.
 ///
@@ -174,7 +175,7 @@ pub(in crate::app) fn extract_geometry_for_entry(
         b"hlmt" => extract_model_geometry(source, entry, output, target),
         b"scnr" => extract_scenario_geometry(source, entry, output, target),
         b"sbsp" => {
-            let tag = read_entry(source, entry)?;
+            let tag = read_entry_shared(source, entry)?;
             let shaders = kit_shader_collections(source);
             let shaders: &dyn blam_tags::shader_collections::ShaderResolver = match &shaders {
                 Some(shaders) => shaders,
@@ -183,7 +184,7 @@ pub(in crate::app) fn extract_geometry_for_entry(
             extract_bsp_geometry(&tag, &tag_file_stem(entry), output, target, shaders)
         }
         b"mode" | b"mod2" => {
-            let tag = read_entry(source, entry)?;
+            let tag = read_entry_shared(source, entry)?;
             let stem = tag_file_stem(entry);
             let mut notes = Vec::new();
             let written = write_render_geometry(
@@ -206,7 +207,7 @@ pub(in crate::app) fn extract_geometry_for_entry(
         // owning model's skeleton to come out anywhere but the origin.
         group @ (b"coll" | b"phmo") => {
             let collision = group == b"coll";
-            let tag = read_entry(source, entry)?;
+            let tag = read_entry_shared(source, entry)?;
             fs::create_dir_all(output)?;
             let stem = tag_file_stem(entry);
             let skeleton = owning_model_skeleton(&skeleton_tags(source), source, entry);
@@ -259,7 +260,7 @@ pub(in crate::app) fn extract_geometry_for_entry(
         // unrelated tag of the same name, which additionally stores the
         // original object names.
         b"pmdf" | b"PRTM" => {
-            let tag = read_entry(source, entry)?;
+            let tag = read_entry_shared(source, entry)?;
             let stem = tag_file_stem(entry);
             let summary =
                 blam_tags::extract::particle_model::particle_model_to_dir(&tag, output, &stem)?;
@@ -423,7 +424,7 @@ pub(in crate::app) fn extract_model_geometry(
     target: Game,
 ) -> anyhow::Result<String> {
     let mut notes = Vec::new();
-    let model = read_entry(source, entry)?;
+    let model = read_entry_shared(source, entry)?;
     let root = model.root();
     let render_ref = tag_ref_path(&root, "render model");
     let collision_ref = tag_ref_path(&root, "collision model");
@@ -848,7 +849,7 @@ pub(in crate::app) fn extract_animations_for_entry(
     output: &Path,
     target: Game,
 ) -> anyhow::Result<String> {
-    let tag = read_entry(source, entry)?;
+    let tag = read_entry_shared(source, entry)?;
     let resolver = SourceResolver::new(source);
     let stem = tag_file_stem(entry);
     // A graph extracted on its own names no render_model, so its rest pose can
@@ -936,7 +937,7 @@ pub(in crate::app) fn extract_scenario_geometry(
     output: &Path,
     target: Game,
 ) -> anyhow::Result<String> {
-    let tag = read_entry(source, entry)?;
+    let tag = read_entry_shared(source, entry)?;
     let resolver = SourceResolver { shaders: kit_shader_collections(source), ..SourceResolver::new(source) };
     let stem = tag_file_stem(entry);
     let summary =

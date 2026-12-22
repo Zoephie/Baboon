@@ -708,9 +708,9 @@ fn wait_for_clip(mut ask: impl FnMut(&Wake) -> ClipState) -> Result<Arc<Clip>, S
     }
 }
 
-fn resolve_named(kit: TagKit, sound: TagReference, params: SoundParams) -> Result<PlannedMedia, String> {
+fn resolve_named(kit: &TagKit, sound: &TagReference, params: &SoundParams) -> Result<PlannedMedia, String> {
     let tags = kit.tags();
-    let definition = tags.runtime::<SoundDefinition>(&sound, &params).map_err(|error| error.to_string())?;
+    let definition = tags.runtime::<SoundDefinition>(sound, params).map_err(|error| error.to_string())?;
     let recording = definition.media.first().ok_or_else(|| {
         definition.notes.first().cloned().unwrap_or_else(|| format!("{} has no audio", sound.path))
     })?;
@@ -761,13 +761,13 @@ fn decode_recording(library: &MediaLibrary, planned: &PlannedMedia) -> Result<Ar
 fn decode_campaign_evolved(
     library: &MediaLibrary,
     sounds: CeSounds,
-    tag: TagReference,
-    language: Option<Arc<str>>,
+    tag: &TagReference,
+    language: Option<&str>,
     row: usize,
 ) -> Result<Arc<Clip>, String> {
-    let package = sounds.tag_package(&tag).ok_or_else(|| format!("{} is not in the mounted containers", tag.path))?;
+    let package = sounds.tag_package(tag).ok_or_else(|| format!("{} is not in the mounted containers", tag.path))?;
     let binding = ce_audio::resolve_sound_binding(&sounds, &package);
-    let language = binding.language_to_show(language.as_deref());
+    let language = binding.language_to_show(language);
     let recordings = binding.media_for_language(&language);
     let media = recordings.get(row).ok_or_else(|| format!("{} has no recording {} for {language}", tag.path, row.saturating_add(1)))?;
     let bytes = Arc::new(sounds.read(media).map_err(|error| format!("{error:#}"))?);
@@ -792,8 +792,12 @@ fn resolve_waveform(
 ) -> Result<Arc<Waveform>, String> {
     let clip = match source {
         ClipSource::Media(media) => decode_recording(library, &media),
-        ClipSource::Named { kit, sound, params } => decode_recording(library, &resolve_named(kit, sound, params)?),
-        ClipSource::CampaignEvolved { sounds, tag, language, row } => decode_campaign_evolved(library, sounds, tag, language, row),
+        ClipSource::Named { kit, sound, params } => {
+            let media = resolve_named(&kit, &sound, &params)?;
+            drop(kit);
+            decode_recording(library, &media)
+        }
+        ClipSource::CampaignEvolved { sounds, tag, language, row } => decode_campaign_evolved(library, sounds, &tag, language.as_deref(), row),
         ClipSource::Nothing(reason) => return Err(reason.to_string()),
     }?;
     Ok(previous.filter(|wave| Arc::ptr_eq(wave.clip(), &clip)).unwrap_or_else(|| Arc::new(Waveform::new(clip))))

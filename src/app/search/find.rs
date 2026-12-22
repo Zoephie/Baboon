@@ -1834,7 +1834,7 @@ impl Baboon {
             ctx,
             move || {
                 let progress = |processed: usize, total: usize| {
-                    if processed == total || processed % 32 == 0 {
+                    if processed == total || processed.is_multiple_of(32) {
                         let _ = tx.send(WorkerMessage::FindAllProgress { stamp, request_id, processed, total });
                         pace::answer(&worker_ctx);
                     }
@@ -1888,7 +1888,9 @@ impl Baboon {
     /// The active kit lists other tags than those All Tags went through:
     /// search the ones that came, and leave out the ones that went.
     fn take_new_listing(&mut self, listing: Arc<Vec<TagEntry>>) {
-        let before = std::mem::replace(&mut self.search.find.all_closed.listing, listing.clone());
+        let stored = &mut self.search.find.all_closed.listing;
+        let before = std::mem::replace(stored, listing);
+        let listing = &*stored;
         let searched: HashSet<&str> = before.iter().map(|entry| entry.key.as_str()).collect();
         let current: HashSet<&str> = listing.iter().map(|entry| entry.key.as_str()).collect();
         let gone: Vec<&str> = before.iter().map(|entry| entry.key.as_str()).filter(|key| !current.contains(key)).collect();

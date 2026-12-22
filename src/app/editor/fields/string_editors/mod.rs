@@ -182,7 +182,7 @@ struct HeldMenu {
 }
 
 /// What makes everything here out of date, whatever tags it read.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct Basis {
     store: StoreId,
     /// Moves when the kit's entries come or go.
@@ -248,10 +248,12 @@ impl MenuCache {
         if held.basis.as_ref() == Some(&basis) {
             return false;
         }
-        let Some(before) = held.basis.replace(basis.clone()) else {
+        let all = held.basis.as_ref().is_some_and(|before| {
+            before.store != basis.store || before.generation != basis.generation || before.indexed != basis.indexed
+        });
+        if held.basis.replace(basis).is_none() {
             return false;
-        };
-        let all = Basis { hud_documents: basis.hud_documents.clone(), ..before } != basis;
+        }
         let concerns = |key: &MenuKey| all || matches!(key, MenuKey::HudUsage { .. });
         for (_, running) in held.running.iter_mut().filter(|(key, _)| concerns(key)) {
             running.stale = true;
@@ -919,7 +921,7 @@ mod tests {
         let definitions_root = locate_definitions_root();
         let ctx = egui::Context::default();
         let menus = MenuCache::default();
-        let mut draw = || {
+        let draw = || {
             let mut menu = None;
             let mut caption = String::new();
             let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {

@@ -643,8 +643,8 @@ mod tests {
         for style in [&PLACEMENT, &JOINT] {
             let unit = eye.world_per_point([0.0; 3]);
             let on = |along: V3| eye.project(scaled(along, style.axis * unit)).unwrap();
-            for axis in 0..3 {
-                assert_eq!(pick(&eye, &moves(), style, on(scaled(AXES[axis], 0.9))), Some(Handle::Axis(axis)));
+            for (axis, direction) in AXES.into_iter().enumerate() {
+                assert_eq!(pick(&eye, &moves(), style, on(scaled(direction, 0.9))), Some(Handle::Axis(axis)));
                 let (a, b) = across(axis);
                 let middle = (style.plane[0] + style.plane[1]) * 0.5;
                 let square = on(plus(scaled(AXES[a], middle), scaled(AXES[b], middle)));

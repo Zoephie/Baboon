@@ -2554,7 +2554,7 @@ mod tests {
             "{package}: {}x{} {} ({})",
             data.width, data.height, data.format_name, data.type_name
         );
-        image::RgbaImage::from_raw(data.width, data.height, data.rgba)
+        image::RgbaImage::from_raw(data.width, data.height, data.rgba())
             .unwrap()
             .save(&out)
             .unwrap();

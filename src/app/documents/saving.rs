@@ -801,7 +801,7 @@ impl Baboon {
             && !source.all_entries.is_empty()
         {
             let write = IndexRowWrite::Upsert {
-                game, root: root.to_path_buf(), entry: entry.clone(), row: Some(row.clone()),
+                game, root: root.to_path_buf(), entry: Box::new(entry.clone()), row: Some(row.clone()),
             };
             if let TagVersion::File(stamp) = version {
                 write_saved_index_row_soon(write, *stamp, &source.notices);

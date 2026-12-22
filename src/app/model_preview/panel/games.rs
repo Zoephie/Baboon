@@ -14,9 +14,6 @@ pub(in crate::app) struct StudioRules {
     pub(in crate::app) bloom: bool,
     pub(in crate::app) camo: bool,
     pub(in crate::app) visr: bool,
-    /// The plain look is lit as the game lights an object. Off, its surfaces
-    /// are shaded by the way they face alone.
-    pub(in crate::app) lit_plain: bool,
 }
 
 const HALO_CE: StudioRules = StudioRules {
@@ -26,7 +23,6 @@ const HALO_CE: StudioRules = StudioRules {
     bloom: false,
     camo: true,
     visr: false,
-    lit_plain: false,
 };
 
 const HALO_2: StudioRules = StudioRules {
@@ -36,7 +32,6 @@ const HALO_2: StudioRules = StudioRules {
     bloom: true,
     camo: true,
     visr: false,
-    lit_plain: true,
 };
 
 /// Halo 3 and Reach.
@@ -56,7 +51,6 @@ const PLAIN: StudioRules = StudioRules {
     bloom: false,
     camo: false,
     visr: false,
-    lit_plain: true,
 };
 
 impl StudioRules {

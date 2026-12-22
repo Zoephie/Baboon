@@ -70,8 +70,10 @@ pub fn sound_note(tab: &OverlayTab) -> Option<&str> {
 fn build(part: Part, tab: &OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
     let Some(data) = &tab.reads.sound.data else { return };
     if matches!(part, Part::Scenery | Part::Radii) {
-        let mut posed = SoundData::default();
-        posed.scenery = data.scenery.iter().filter(|marker| !cx.hides(&marker.subject)).cloned().collect();
+        let mut posed = SoundData {
+            scenery: data.scenery.iter().filter(|marker| !cx.hides(&marker.subject)).cloned().collect(),
+            ..SoundData::default()
+        };
         for marker in &mut posed.scenery {
             if let Some(pose) = cx.live.pose_of(&marker.subject) {
                 marker.position = pose.position;

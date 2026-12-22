@@ -66,7 +66,7 @@ impl<'a> Offered<'a> {
                         let drawn = drawn.and_then(|index| region.permutations.get(usize::from(index)));
                         let permutation = match drawn {
                             Some(permutation) => permutation.name.clone(),
-                            None => first_permutation(region.permutations.iter().map(|permutation| permutation.name.as_str())),
+                            None => first_permutation(&region.permutations.iter().map(|permutation| permutation.name.as_str())),
                         };
                         (region.name.clone(), ModelRegionSelection { enabled: drawn.is_some(), permutation })
                     })
@@ -75,7 +75,7 @@ impl<'a> Offered<'a> {
             Regions::Mesh(regions) => regions
                 .iter()
                 .map(|region| {
-                    let permutation = first_permutation(region.permutations.iter().map(String::as_str));
+                    let permutation = first_permutation(&region.permutations.iter().map(String::as_str));
                     (region.name.clone(), ModelRegionSelection { enabled: true, permutation })
                 })
                 .collect(),
@@ -173,7 +173,7 @@ impl<'a> Offered<'a> {
 }
 
 /// What the game's choosing of a first permutation falls back on: an ordinary one, as a name starting `~` keeps one out of it.
-fn first_permutation<'a>(names: impl Iterator<Item = &'a str> + Clone) -> String {
+fn first_permutation<'a>(names: &(impl Iterator<Item = &'a str> + Clone)) -> String {
     names.clone().find(|name| !name.starts_with('~')).or_else(|| names.clone().next()).unwrap_or_default().to_owned()
 }
 

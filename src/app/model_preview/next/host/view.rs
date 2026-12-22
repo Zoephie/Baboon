@@ -732,7 +732,7 @@ impl ViewHost {
             (Some(report), _, _) => Some(f(report)),
             (None, Some(seen), _) => {
                 let mut report = ViewReport::default();
-                report.problem = lock(seen).problem.clone();
+                report.problem.clone_from(&lock(seen).problem);
                 Some(f(&report))
             }
             (None, None, Some(state)) => Some(state.feedback.read(f)),
@@ -757,7 +757,7 @@ impl ViewHost {
         }
         let hdr = view.frame.as_ref()?.stages.hdr;
         let caps = host.with_viewport(|viewport| viewport.snapshot_caps(hdr))?;
-        Some(Snapshot::start(world, view.state.as_ref()?, view.input.as_ref()?, request, caps))
+        Some(Snapshot::start(world, view.state.as_ref()?, view.input.as_ref()?, request, &caps))
     }
 
     pub(in crate::app::model_preview) fn device_of(&self, pane: ViewId) -> Option<u64> {
@@ -777,12 +777,16 @@ impl ViewHost {
 
     /// All panes on screen show a whole picture of the present world and
     /// nothing is pending. For tests and shots.
+    #[cfg(test)]
     pub(in crate::app) fn settled(&self) -> bool {
         let present = self.present.map(|present| present.world);
         let whole = |view: &PaneView| {
             view.problem.is_none()
                 && match &view.hud {
-                    Some(seen) => lock(seen).whole,
+                    Some(seen) => {
+                        let seen = lock(seen);
+                        seen.prepared && !seen.pending && seen.problem.is_none()
+                    }
                     None => {
                         let told = view.told();
                         told.world.is_some() && told.world == present && told.shown && !told.wants_frame
@@ -880,9 +884,7 @@ struct HudSeen {
     prepared: bool,
     /// Pipelines were still being made, so the frame was not shown.
     pending: bool,
-    /// Every quad was drawn.
-    whole: bool,
-    /// Some frame was.
+    /// Some frame drew every quad.
     ever_whole: bool,
     /// What was left out, and why.
     problem: Option<ViewProblem>,
@@ -963,7 +965,6 @@ impl CallbackTrait for HudPicture {
             *seen = HudSeen {
                 prepared: true,
                 pending: report.pending,
-                whole,
                 ever_whole: seen.ever_whole || whole,
                 problem: (!report.errors.is_empty()).then(|| ViewProblem::Partial(report.errors.join("; "))),
                 broken: None,

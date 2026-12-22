@@ -299,8 +299,10 @@ mod tests {
     #[test]
     fn polling_a_hidden_level_load_records_the_worker_failure() {
         let ctx = egui::Context::default();
-        let mut tab = LevelTab::default();
-        tab.job = Some(LoadJob::start(&ctx, JobKind::Level, false, |_| Err(LoadError::Failed("missing scenario".into()))));
+        let mut tab = LevelTab {
+            job: Some(LoadJob::start(&ctx, JobKind::Level, false, |_| Err(LoadError::Failed("missing scenario".into())))),
+            ..LevelTab::default()
+        };
         while tab.job.is_some() {
             tab.poll_load(&ctx);
             std::thread::yield_now();

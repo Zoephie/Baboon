@@ -193,7 +193,7 @@ pub(super) struct SelectionShown {
 }
 
 impl SelectionShown {
-    fn pick(&self, row: &RegionRow) -> &ModelRegionSelection {
+    fn pick<'a>(&'a self, row: &'a RegionRow) -> &'a ModelRegionSelection {
         self.picks.get(&row.key).unwrap_or(&row.given)
     }
 

@@ -41,10 +41,12 @@ fn bitmap_hover_context_id() -> egui::Id {
 pub(in crate::app) fn begin_bitmap_hovers(ui: &Ui, thumbnails: &Thumbnails, tags: Option<&TagKit>) {
     thumbnails.begin_pass(crate::app::ui_kit::frame_pass(ui.ctx()));
     ui.data_mut(|data| match tags {
-        Some(tags) => data.insert_temp(
-            bitmap_hover_context_id(),
-            BitmapHoverContext { thumbnails: thumbnails.clone(), tags: tags.clone() },
-        ),
+        Some(tags) => {
+            data.insert_temp(
+                bitmap_hover_context_id(),
+                BitmapHoverContext { thumbnails: thumbnails.clone(), tags: tags.clone() },
+            );
+        }
         None => data.remove::<BitmapHoverContext>(bitmap_hover_context_id()),
     });
 }

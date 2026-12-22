@@ -14,7 +14,6 @@ use blam_render::render::views::render_view_frame::ViewId;
 use crate::app::model_preview::next::host::view::Eye;
 use super::{FrameOverlay, LabelRole, WorldLabel};
 use blam_sim::render::render_view::View;
-use crate::app::model_preview::next::editor::selection::project_with_matrix;
 
 /// The most labels drawn in one view (the occlusion probe's capacity).
 pub use blam_render::render::render_debug_label_occlusion::MAX_LABELS;
@@ -37,6 +36,8 @@ pub struct PlacedLabel<'a> {
 /// view and within [`MAX_LABEL_DISTANCE`], at most [`MAX_LABELS`].
 #[cfg(test)]
 fn place_labels<'a>(view: &View, labels: &'a [WorldLabel]) -> Vec<PlacedLabel<'a>> {
+    use crate::app::model_preview::next::editor::selection::project_with_matrix;
+
     let matrix = view.view_projection();
     let mut placed: Vec<_> = project_labels(view, labels, |at| project_with_matrix(&matrix, view.size, at)).collect();
     placed.sort_by(|a, b| a.distance.total_cmp(&b.distance));

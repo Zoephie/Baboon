@@ -197,7 +197,7 @@ pub(super) fn draw_tag(
         if tab.hud.open {
             crate::app::model_preview::hud::draw_hud_preview(
                 ui,
-                preview_page(document, entry, names, tab, prefs, edit, None),
+                &mut preview_page(document, entry, names, tab, prefs, edit, None),
             );
             return;
         }
@@ -240,7 +240,7 @@ pub(super) fn draw_tag(
     if has_huds && tab.active_tab == ModelTagPanelTab::HudPreview {
         crate::app::model_preview::hud::draw_object_hud_preview(
             ui,
-            preview_page(document, entry, names, tab, prefs, edit, None),
+            &mut preview_page(document, entry, names, tab, prefs, edit, None),
         );
         // The Widgets card's Open button: the HUD (or a held weapon's) in a
         // tab of its own.

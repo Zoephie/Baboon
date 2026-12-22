@@ -292,7 +292,7 @@ impl Baboon {
             AppAction::LoadFolder => self.begin_load_folder(ctx.clone()),
             AppAction::LoadMonolithic => self.begin_load_monolithic(&ctx.clone()),
             AppAction::LoadContainer => self.begin_load_iostore_container(&ctx.clone()),
-            AppAction::OpenProject => self.begin_open_campaign_project(ctx.clone()),
+            AppAction::OpenProject => self.begin_open_campaign_project(ctx),
             AppAction::OpenTagsFolder => self.open_loaded_tags_folder(),
             AppAction::OpenDataFolder => self.open_loaded_data_folder(),
             AppAction::OpenDeletedTagsFolder => self.open_deleted_tags_folder(),

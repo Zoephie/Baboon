@@ -119,11 +119,6 @@ impl KitViews {
     }
 
     /// Every kit's view, in no particular order.
-    pub(in crate::app) fn all(&self) -> impl Iterator<Item = &KitView> {
-        self.views.values()
-    }
-
-    /// Every kit's view, in no particular order.
     pub(in crate::app) fn all_mut(&mut self) -> impl Iterator<Item = &mut KitView> {
         self.views.values_mut()
     }

@@ -603,7 +603,7 @@ impl Page {
         if view.preparing != preparing || view.error != self.error {
             let view = Arc::make_mut(view);
             view.preparing = preparing;
-            view.error = self.error.clone();
+            view.error.clone_from(&self.error);
         }
     }
 }
@@ -738,7 +738,7 @@ impl HubInner {
         }
         let Some(page) = self.pages.get_mut(&view.key) else { return };
         view.preparing = page.reading.is_some();
-        view.error = page.error.clone();
+        view.error.clone_from(&page.error);
         page.view = Some(Arc::new(view));
     }
 
@@ -2549,7 +2549,7 @@ pub(in crate::app) fn draw_object_sounds(ui: &mut egui::Ui, sound: &mut SceneSou
                 if ui.small_button("Play").clicked()
                     && let Some(clip) = picker.clip()
                 {
-                    sound.audition_cue(object, clip.clone(), picker.looping);
+                    sound.audition(SceneAudition::Clip { object, clip: clip.clone(), looping: picker.looping });
                     ui.ctx().request_repaint();
                 }
                 if (playing.is_some() || pending) && ui.small_button("Stop").clicked() {
@@ -2707,7 +2707,7 @@ mod tests {
             assert!(!live.needs_plan(&planned, Some("french")), "{live:?}");
         }
         assert!(base.needs_plan(&planned, None), "another language");
-        for other in [SceneSoundPrefs { h2_remastered: true, ..base.clone() }, SceneSoundPrefs { footstep_material: Some("dirt".to_owned()), ..base.clone() }] {
+        for other in [SceneSoundPrefs { h2_remastered: true, ..base.clone() }, SceneSoundPrefs { footstep_material: Some("dirt".to_owned()), ..base }] {
             assert!(other.needs_plan(&planned, Some("french")), "{other:?}");
         }
         let current = SoundSettings { language: Some("french".to_owned()), h2_remastered: true, ..SoundSettings::default() };

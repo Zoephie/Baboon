@@ -110,7 +110,7 @@ pub(in crate::app) struct SoundView<'a> {
 pub(in crate::app) enum SceneAudition {
     /// The object plays the clip, seen and heard. One that does not loop ends
     /// by itself.
-    Clip { object: ObjectIndex, clip: ClipRef, looping: bool },
+    Clip { object: ObjectIndex, clip: AnimationClip, looping: bool },
     StopClip(ObjectIndex),
     /// The device moves to its open or closed end, as the game moves it.
     Device { object: ObjectIndex, open: bool },
@@ -161,7 +161,7 @@ pub(in crate::app) struct SceneSound {
     join_due: bool,
 
     /// [`SceneSound::audition`]'s, until the next [`Self::drive`].
-    wanted: Vec<PendingAudition>,
+    wanted: Vec<SceneAudition>,
     /// The clips objects play for the card.
     clips: BTreeMap<ObjectIndex, ClipAudition>,
     /// For the sound world, with the next tick.
@@ -200,11 +200,6 @@ struct Page {
     hub: SceneAudioHub,
 }
 
-enum PendingAudition {
-    Scene(SceneAudition),
-    Cue { object: ObjectIndex, clip: AnimationClip, looping: bool },
-}
-
 impl SceneSound {
     /// Called by `ViewHost::show` before the first step of the frame; a second
     /// call in one app frame (another pane) does nothing. Auditioned clips and
@@ -235,21 +230,20 @@ impl SceneSound {
         let mut moves = false;
         for what in std::mem::take(&mut self.wanted) {
             match what {
-                PendingAudition::Scene(SceneAudition::Clip { object, clip, looping }) => self.start_clip(ctx, states, object, WhichClip::At(clip), looping),
-                PendingAudition::Cue { object, clip, looping } => self.start_clip(ctx, states, object, WhichClip::Cue(clip), looping),
-                PendingAudition::Scene(SceneAudition::StopClip(object)) => {
+                SceneAudition::Clip { object, clip, looping } => self.start_clip(ctx, states, object, WhichClip::Cue(clip), looping),
+                SceneAudition::StopClip(object) => {
                     if self.clips.remove(&object).is_some() {
                         put_back(states, object);
                         moves = true;
                     }
                 }
-                PendingAudition::Scene(SceneAudition::Device { object, open }) => {
+                SceneAudition::Device { object, open } => {
                     if object.at() < states.len() {
                         states.set_device(object, Some(if open { 1.0 } else { 0.0 }), None);
                         moves = true;
                     }
                 }
-                PendingAudition::Scene(SceneAudition::Engine(audition)) => self.asked.push(audition),
+                SceneAudition::Engine(audition) => self.asked.push(audition),
             }
         }
         self.play_clips(states, moments) || moves
@@ -320,11 +314,7 @@ impl SceneSound {
 
     /// Buttons of the card.
     pub(in crate::app) fn audition(&mut self, what: SceneAudition) {
-        self.wanted.push(PendingAudition::Scene(what));
-    }
-
-    pub(super) fn audition_cue(&mut self, object: ObjectIndex, clip: AnimationClip, looping: bool) {
-        self.wanted.push(PendingAudition::Cue { object, clip, looping });
+        self.wanted.push(what);
     }
 
     /// The clip `object` plays for the card.
@@ -862,6 +852,8 @@ impl SceneSound {
 // ---------------------------------------------------------------------------
 // The tick
 
+type RootTransforms = Vec<(ObjectIndex, [f32; 12])>;
+
 /// A plan with what the sound world was told last.
 struct Drawn {
     plan: Arc<SoundPlan>,
@@ -877,12 +869,12 @@ struct Drawn {
     present: Vec<SourceOwner>,
     /// Reach: where the objects that hang on nothing stood when the plan was
     /// made.
-    roots: Vec<(ObjectIndex, [f32; 12])>,
+    roots: RootTransforms,
     colliders: Option<Blockers>,
     absent: Arc<[SourceOwner]>,
     skipped: Arc<[SourceOwner]>,
     /// What `skipped` was worked out for.
-    skipped_at: Option<(ListenerCluster, Vec<(ObjectIndex, [f32; 12])>)>,
+    skipped_at: Option<(ListenerCluster, RootTransforms)>,
     /// `None`: not asked yet.
     rain: Option<f32>,
 }
@@ -1044,7 +1036,7 @@ impl Drawn {
     fn skipped(&mut self, level: Option<&LoadedLevel>, states: &ObjectStates, cluster: ListenerCluster) -> Arc<[SourceOwner]> {
         let (Some(level), Some(activation)) = (level, &self.plan.reach_activation) else { return Arc::clone(&self.skipped) };
         let roots = self.roots.iter().filter(|(object, _)| object.at() < states.len());
-        let moved: Vec<(ObjectIndex, [f32; 12])> =
+        let moved: RootTransforms =
             roots.map(|(object, loaded)| (*object, loaded, states.row(*object).transform)).filter(|(_, loaded, now)| **loaded != *now).map(|(object, _, now)| (object, now)).collect();
         if self.skipped_at.as_ref().is_none_or(|(at, before)| *at != cluster || *before != moved) {
             let objects = activation.unrefreshed(&level.level, cluster, &moved).unwrap_or_default();
@@ -1275,7 +1267,6 @@ struct ReadClip {
 }
 
 enum WhichClip {
-    At(ClipRef),
     Named(String),
     Cue(AnimationClip),
 }
@@ -1295,13 +1286,12 @@ fn read_clip(ctx: &egui::Context, kit: &TagKit, objects: &Arc<LevelObjects>, obj
             Some(parent_of) => chain.graphs.get(parent_of)?.parent.as_deref(),
         };
         let clip = match which {
-            WhichClip::At(clip) => chain.graphs.get(usize::from(clip.graph)).filter(|graph| usize::from(clip.clip) < graph.clips.len()).map(|_| clip),
             WhichClip::Named(name) => chain.find(&name),
             WhichClip::Cue(cue) => chain.graphs.iter().enumerate().find_map(|(graph, definition)| {
                 let name = graph_name(graph)?;
                 let clip = definition.clips.get(usize::from(cue.animation))?;
                 (TagName::new(name) == TagName::new(&cue.graph) && clip.name.eq_ignore_ascii_case(&cue.name))
-                    .then(|| ClipRef { graph: graph as u8, clip: cue.animation })
+                    .then_some(ClipRef { graph: graph as u8, clip: cue.animation })
             }),
         };
         let clip = clip.ok_or_else(|| failed("The animation graph has no such clip."))?;

@@ -805,6 +805,8 @@ fn start_scripts_import(cx: &Ctx, index: usize, key: String, folder: PathBuf) {
     );
 }
 
+type OnDocumentOpened = Box<dyn FnOnce(&Ctx, usize)>;
+
 /// Something to do with a tag's document once a worker has read it. It draws
 /// nothing: the status line shows the read, and why one failed, which drops
 /// what waited.
@@ -817,7 +819,7 @@ pub(super) struct OnceOpened {
     /// What waits. Asked for again on the same tag, it takes the place of the
     /// one waiting.
     what: &'static str,
-    then: Option<Box<dyn FnOnce(&Ctx, usize)>>,
+    then: Option<OnDocumentOpened>,
 }
 
 impl OnceOpened {

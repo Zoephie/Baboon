@@ -173,7 +173,7 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
             None => "loading without a game mode filter".to_owned(),
         };
         cx.log(LogLevel::Info, what);
-        let page = LevelPageCx { ctx: &cx.ctx, tag: &cx.page, prefs: &*cx.prefs, owner: cx.views.owner() };
+        let page = LevelPageCx { ctx: &cx.ctx, tag: &cx.page, owner: cx.views.owner() };
         cx.tab.reload(&page);
     }
     if GameSet::H4.contains(game) {

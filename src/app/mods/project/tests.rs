@@ -1526,7 +1526,7 @@ fn opening_a_project_for_a_mounted_source_applies_it_there() {
     let path = kit.root.join("opened.baboon");
     save_campaign_project(&path, &snapshot, None, ProjectScope::Session).unwrap();
 
-    app.begin_open_campaign_project_path(path.clone(), crate::app::loose_fixture::ctx());
+    app.begin_open_campaign_project_path(path.clone(), &crate::app::loose_fixture::ctx());
 
     assert_eq!(app.model.kits.len(), 1, "no second workspace mounts the same paks");
     assert!(app.model.kits[0].project.pending.is_none(), "nothing left staged");

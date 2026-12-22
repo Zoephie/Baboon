@@ -269,12 +269,14 @@ fn write_item(item: &ExtractItem, banks: &mut BatchBanks<'_>) -> Result<(), Stri
     }
 }
 
+type BankLocation = (Arc<Path>, Option<Arc<str>>);
+
 /// The decoders of a batch, with the Wwise banks its events are in, by package
 /// folder and language. What could not be opened is not tried again for the
 /// next event.
 struct BatchBanks<'a> {
     library: &'a MediaLibrary,
-    opened: HashMap<(Arc<Path>, Option<Arc<str>>), Result<EventBanks, String>>,
+    opened: HashMap<BankLocation, Result<EventBanks, String>>,
 }
 
 impl BatchBanks<'_> {

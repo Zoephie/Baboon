@@ -288,13 +288,14 @@ mod tests {
     use crate::core::source::TagEntryLocation;
     use crate::core::source::rows::DeflatedText;
 
-    fn entry(key: &str, group: &[u8; 4]) -> TagEntry {
+    fn entry(key: &str, group: [u8; 4]) -> TagEntry {
+        let group_tag = u32::from_be_bytes(group);
         TagEntry {
             key: key.to_owned(),
             display_path: key.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
+            group_tag,
             group_name: None,
-            location: TagEntryLocation::Monolithic { name: key.to_owned(), group_tag: u32::from_be_bytes(*group) },
+            location: TagEntryLocation::Monolithic { name: key.to_owned(), group_tag },
         }
     }
 
@@ -310,7 +311,7 @@ mod tests {
     /// answering from what it was taken of.
     #[test]
     fn a_change_of_one_tag_leaves_the_others_known() {
-        let entries = [entry("a", b"weap"), entry("b", b"bipd"), entry("c", b"bitm"), entry("d", b"snd!")];
+        let entries = [entry("a", *b"weap"), entry("b", *b"bipd"), entry("c", *b"bitm"), entry("d", *b"snd!")];
         let mut values = KitValues::default();
         let unknown = |values: &KitValues| values.unknown(&entries).map(|entry| entry.key.clone()).collect::<Vec<_>>();
         assert_eq!(unknown(&values), ["a", "b", "d"], "a bitmap has no values");
@@ -343,7 +344,7 @@ mod tests {
     /// the cap: the wanted tag is found behind any number of others.
     #[test]
     fn a_search_answers_in_list_order_and_caps_after_the_filter() {
-        let entries: Vec<TagEntry> = (0..50).map(|i| entry(&format!("k{i}"), b"weap")).collect();
+        let entries: Vec<TagEntry> = (0..50).map(|i| entry(&format!("k{i}"), *b"weap")).collect();
         let mut values = KitValues::default();
         for entry in entries.iter().rev() {
             values.set(&entry.key, text("shared token"));

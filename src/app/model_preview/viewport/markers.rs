@@ -59,7 +59,7 @@ impl MarkerAxes {
 pub(super) fn collect(loaded: &LoadedPreview, state: &ModelPreviewState, eye: &Eye<'_>) -> Vec<MarkerAxes> {
     let objects = &loaded.world.objects;
     let Some(loaded) = &loaded.object else { return Vec::new() };
-    if objects.len() == 0 || !state.show_markers {
+    if objects.is_empty() || !state.show_markers {
         return Vec::new();
     }
     let root = objects.row(ROOT);

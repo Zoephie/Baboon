@@ -100,7 +100,7 @@ fn draw_weapons(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
     let hand = Hand { label: primary_label, label_width, salt: ("primary_weapon_picker", cx.key) };
     let held = cx.tab.object.weapon.as_deref();
     let primaries = cx.tab.object.permutation_memo.weapons.primaries(holds);
-    if let Some(choice) = draw_hand(ui, &mut rows, hand, &primaries, held)
+    if let Some(choice) = draw_hand(ui, &mut rows, &hand, &primaries, held)
         && !same_weapon(choice.as_deref(), held)
     {
         hold_primary(&mut cx.tab.object, holds, choice);
@@ -112,7 +112,7 @@ fn draw_weapons(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
     }
     let hand = Hand { label: "Secondary", label_width, salt: ("secondary_weapon_picker", cx.key) };
     let held = cx.tab.object.secondary_weapon.as_deref();
-    if let Some(choice) = draw_hand(ui, &mut rows, hand, &secondaries, held)
+    if let Some(choice) = draw_hand(ui, &mut rows, &hand, &secondaries, held)
         && !same_weapon(choice.as_deref(), held)
     {
         cx.tab.object.secondary_weapon = choice;
@@ -171,7 +171,7 @@ struct Hand<'a> {
 /// A hand's row: its label and a dropdown of `weapons`, under a heading for
 /// each class. `held` is the path of what it holds. What was picked: `None`
 /// inside is an empty hand.
-fn draw_hand(ui: &mut Ui, rows: &mut CardRows, hand: Hand<'_>, weapons: &[Equippable], held: Option<&str>) -> Option<Option<String>> {
+fn draw_hand(ui: &mut Ui, rows: &mut CardRows, hand: &Hand<'_>, weapons: &[Equippable], held: Option<&str>) -> Option<Option<String>> {
     rows.row(ui, |ui| {
         name_cell(ui, hand.label, hand.label_width);
         let popup_id = ui.make_persistent_id(hand.salt);

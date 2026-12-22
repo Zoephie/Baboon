@@ -35,15 +35,6 @@ use eframe::egui;
 
 use super::facts::SubjectLookup;
 
-/// Where a copy came from: the tab and the open document (a paste back into
-/// the same document keeps the numbers as they are).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClipSource {
-    pub tab_key: String,
-    /// `TagDocument::id` of the scenario copied from.
-    pub document_id: u64,
-}
-
 /// One copied element.
 #[derive(Debug, Clone)]
 pub struct ClipEntry {
@@ -80,7 +71,6 @@ struct ClipTag {
 #[derive(Debug, Clone)]
 pub struct ScenarioClipboard {
     pub game: GameId,
-    pub source: ClipSource,
     pub entries: Vec<ClipEntry>,
     scenario: TagKey,
     tags: Vec<ClipTag>,
@@ -164,10 +154,10 @@ pub(super) fn block_path(game: GameId, block: SubjectBlockId, role: TagRole, ind
 /// The copies of `subjects` out of the tags of `scenario`, in order. What no
 /// tag of it holds is left out and named in the second list.
 pub(super) fn copy<'a>(
-    scenario: &ScenarioModel, mut tag: impl FnMut(&WriteTarget) -> Option<&'a TagFile>, source: ClipSource, subjects: &[SubjectRef],
+    scenario: &ScenarioModel, mut tag: impl FnMut(&WriteTarget) -> Option<&'a TagFile>, subjects: &[SubjectRef],
 ) -> (ScenarioClipboard, Vec<String>) {
     let mut clip = ScenarioClipboard {
-        game: scenario.game, source, entries: Vec::with_capacity(subjects.len()),
+        game: scenario.game, entries: Vec::with_capacity(subjects.len()),
         scenario: scenario.layer(PlacementSource::Scenario).key.clone(), tags: Vec::new(),
     };
     let mut skipped = Vec::new();
@@ -254,9 +244,8 @@ mod tests {
             .unwrap();
         let tags = documents(GameId::Halo3, vec![(b"scnr", PATH, tag.clone())]).tags();
         let scenario = ScenarioModel::load(&tags, PATH).unwrap();
-        let source = ClipSource { tab_key: "t".to_owned(), document_id: 1 };
         let cluster = SubjectRef::Cluster { bsp: 0, cluster: 3 };
-        let (clip, skipped) = copy(&scenario, |_| Some(&tag), source, &[scenery(1), cluster, scenery(7)]);
+        let (clip, skipped) = copy(&scenario, |_| Some(&tag), &[scenery(1), cluster, scenery(7)]);
         let [entry] = clip.entries.as_slice() else { panic!("{} entries", clip.entries.len()) };
         assert_eq!(entry.position, Some(RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }));
         assert_eq!((entry.category, entry.source, entry.editing_bsp), (Category::Scenery, PlacementSource::Scenario, None));

@@ -82,7 +82,7 @@ pub(in crate::app::model_preview) struct LevelSnapshot<'a> {
 /// The items of a level's View menu for its snapshot: the scale, and the
 /// button that copies the view as it stands, sky and all. It goes up to the
 /// largest texture the device makes.
-pub(in crate::app::model_preview) fn draw_level_snapshot_menu(ui: &mut Ui, of: LevelSnapshot<'_>, prefs: &mut ViewportPrefs) {
+pub(in crate::app::model_preview) fn draw_level_snapshot_menu(ui: &mut Ui, of: &mut LevelSnapshot<'_>, prefs: &mut ViewportPrefs) {
     ui.set_width(MENU_WIDTH);
     draw_progress(ui, of.phase);
     let picture = picture_size(of.views);

@@ -417,7 +417,7 @@ pub(in crate::app) enum WorkerMessage {
     InPlaceOverwriteFinished {
         job: Box<InPlaceOverwriteJob>,
         lease: ContainerLeaseId,
-        written: InPlaceOverwrite,
+        written: Box<InPlaceOverwrite>,
     },
     ContainerDeleteFinished {
         stamp: KitStamp,
@@ -615,7 +615,7 @@ pub(in crate::app) enum WorkerMessage {
     EntryIndexRefreshed {
         stamp: KitStamp,
         source_session: u64,
-        result: Result<crate::app::kits::loading::PreparedEntryIndexRefresh, String>,
+        result: Result<Box<crate::app::kits::loading::PreparedEntryIndexRefresh>, String>,
     },
     /// Entry index cache save finished after a full scan or incremental refresh.
     EntryIndexSaved {

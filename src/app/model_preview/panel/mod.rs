@@ -23,7 +23,7 @@ mod weapons;
 
 pub(in crate::app) use functions::PermutationMemo;
 pub(in crate::app) use layout::*;
-pub(in crate::app::model_preview) use rows::{CardRows, name_cell, name_column_width, play_row, value_slider};
+pub(in crate::app::model_preview) use rows::{CardRows, name_cell, name_column_width, value_slider};
 pub(in crate::app) use section::*;
 #[cfg(test)]
 pub(in crate::app) use snapshot::snapshot_chevron_id;

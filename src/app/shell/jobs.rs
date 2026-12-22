@@ -249,7 +249,7 @@ impl Baboon {
                 job,
                 lease,
                 written,
-            } => self.handle_in_place_overwrite_finished(&job, lease, written),
+            } => self.handle_in_place_overwrite_finished(&job, lease, *written),
             WorkerMessage::ContainerDeleteFinished {
                 stamp,
                 lease,
@@ -365,7 +365,7 @@ impl Baboon {
                 matched,
             } => self.handle_entry_index_scan_progress(stamp, processed, total, matched, ctx),
             WorkerMessage::EntryIndexRefreshed { stamp, source_session, result } => {
-                self.handle_entry_index_refreshed(stamp, source_session, result, ctx)
+                self.handle_entry_index_refreshed(stamp, source_session, result.map(|prepared| *prepared), ctx)
             }
             WorkerMessage::EntryIndexSaved {
                 stamp,

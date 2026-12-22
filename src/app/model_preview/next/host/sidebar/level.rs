@@ -164,7 +164,7 @@ fn draw_level(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, level: &Level) -> bool
         cx.tab.cards.level.picker_open = open;
     }
     if picked != current {
-        let page = LevelPageCx { ctx: &cx.ctx, tag: &cx.page, prefs: &*cx.prefs, owner: cx.views.owner() };
+        let page = LevelPageCx { ctx: &cx.ctx, tag: &cx.page, owner: cx.views.owner() };
         cx.tab.switch_to(picked, &page);
         return false;
     }
@@ -222,7 +222,7 @@ fn status_line(cx: &CardCx<'_, '_>) -> String {
     if let (Some(level), Some(visible)) = (cx.level(), cx.drawn()) {
         let total: usize = level.bsps.iter().map(|bsp| bsp.structure.clusters.len()).sum();
         parts.push(format!("{}/{total} clusters", visible.clusters.len()));
-        parts.push(format!("{} instances", visible.visible.instances.len()));
+        parts.push(format!("{} instances", visible.set.instances.len()));
         if visible.overflowed {
             parts.push("walk overflowed".to_owned());
         }

@@ -300,6 +300,8 @@ pub struct AreaPicking {
     pub clicks: Vec<(u16, u16)>,
 }
 
+type ObjectiveGridKey = (ContentStamp, GameId, usize);
+
 /// What the window's choice comes to in the document: read once per content,
 /// objective and task, not every frame.
 #[derive(Default)]
@@ -313,7 +315,7 @@ pub(super) struct ObjectiveFacts {
     task_areas: Vec<((u16, u16), i16)>,
     /// What Render Firing Points highlights ([`highlight_areas`]).
     highlight: Vec<(u16, u16)>,
-    grid: Option<((ContentStamp, GameId, usize), Arc<[GridRow]>)>,
+    grid: Option<(ObjectiveGridKey, Arc<[GridRow]>)>,
 }
 
 pub(super) struct LayerObjective {
@@ -393,6 +395,16 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
         }
         None if list.is_empty() => super::note(ui, "Reading AI objectives…"),
         None => {}
+    }
+    if PERFORMANCES.games.admits(cx.game())
+        && let Some(rows) = cx.list_rows(LevelList::Performances)
+        && !rows.is_empty()
+    {
+        egui::CollapsingHeader::new(format!("Performances ({})", rows.len())).id_salt("scenario-ai-performances").show(ui, |ui| {
+            for row in rows.iter() {
+                ui.label(row.name.as_ref());
+            }
+        });
     }
     overlay::card_toggles(ui, cx, CARD_AI_OBJECTIVES);
 }

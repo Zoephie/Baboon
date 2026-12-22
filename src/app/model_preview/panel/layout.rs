@@ -76,8 +76,8 @@ pub(in crate::app) fn draw_model_preview_panel(ui: &mut Ui, page: PreviewPage<'_
     if !is_previewable_geometry_group_for_game(group, page.names, game) {
         return;
     }
-    let PreviewPage { kit, key, entry, names, tag, stamp, tags, tab, prefs, edit, objectives: _ } = page;
-    let mut cx = ObjectCardCx { ctx: ui.ctx().clone(), kit, key, entry, names, tag, stamp, tags, game, tab, prefs, edit };
+    let PreviewPage { kit, key, entry, tag, stamp, tags, tab, prefs, edit, .. } = page;
+    let mut cx = ObjectCardCx { ctx: ui.ctx().clone(), kit, key, entry, tag, stamp, tags, game, tab, prefs, edit };
     // The rest of the page, so the tab never scrolls: the same height the
     // Tag Fields tab's own scroll area fills.
     let size = Vec2::new(ui.available_width().max(1.0), ui.available_height().max(1.0));
@@ -477,7 +477,6 @@ mod tests {
             group_name: Some("biped".into()),
             location: TagEntryLocation::LooseFile("fixture.biped".into()),
         };
-        let names = TagNameIndex::default();
         let context = egui::Context::default();
         context.set_fonts(foundation_fonts());
         context.set_global_style(foundation_style());
@@ -496,7 +495,6 @@ mod tests {
                         kit: KitId(1),
                         key: &entry.key,
                         entry: &entry,
-                        names: &names,
                         tag: &tag,
                         stamp: ContentStamp { document: 1, revision: 0 },
                         tags: None,

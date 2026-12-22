@@ -124,31 +124,6 @@ impl VehicleInputs {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_ce_trigger_waits_for_a_tick_and_is_consumed_once() {
-        let mut panel = CePanelState::default();
-        let world = WorldId::next();
-        let object = ObjectIndex(2);
-        panel.fire(world, object, 1);
-        assert!(panel.take_trigger(world, false).is_none());
-        assert_eq!(panel.take_trigger(world, true), Some(((object, 1), CE_EVENT_SCALES[0])));
-        assert!(panel.take_trigger(world, true).is_none());
-    }
-
-    #[test]
-    fn replacing_the_world_drops_a_press_for_its_old_weapon() {
-        let mut panel = CePanelState::default();
-        let world = WorldId::next();
-        panel.fire(world, ObjectIndex(2), 0);
-        assert!(panel.take_trigger(WorldId::next(), true).is_none());
-        assert!(!panel.fire_pending(world));
-    }
-}
-
 pub(in crate::app::model_preview) fn draw_vehicle_simulation(
     ui: &mut Ui,
     vehicle: VehicleInputs,
@@ -190,5 +165,30 @@ pub(in crate::app::model_preview) fn draw_vehicle_simulation(
 impl VehicleInputs {
     pub(in crate::app::model_preview) fn read(self, states: &blam_sim::objects::object_states::ObjectStates) -> [f32; 2] {
         [self.power, self.engine].map(|name| states.function(ObjectIndex(0), name).value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ce_trigger_waits_for_a_tick_and_is_consumed_once() {
+        let mut panel = CePanelState::default();
+        let world = WorldId::next();
+        let object = ObjectIndex(2);
+        panel.fire(world, object, 1);
+        assert!(panel.take_trigger(world, false).is_none());
+        assert_eq!(panel.take_trigger(world, true), Some(((object, 1), CE_EVENT_SCALES[0])));
+        assert!(panel.take_trigger(world, true).is_none());
+    }
+
+    #[test]
+    fn replacing_the_world_drops_a_press_for_its_old_weapon() {
+        let mut panel = CePanelState::default();
+        let world = WorldId::next();
+        panel.fire(world, ObjectIndex(2), 0);
+        assert!(panel.take_trigger(WorldId::next(), true).is_none());
+        assert!(!panel.fire_pending(world));
     }
 }

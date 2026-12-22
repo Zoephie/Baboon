@@ -291,11 +291,6 @@ impl TagDocument {
         (Arc::clone(&self.tag), self.content_stamp())
     }
 
-    /// The document's tag, given up with the document.
-    pub(crate) fn into_shared(self) -> Arc<TagFile> {
-        self.tag
-    }
-
     /// The content as it stands, taken before something changes it.
     fn now(&self) -> Before {
         Before {

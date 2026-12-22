@@ -8,6 +8,7 @@
 //! from the file of that fingerprint: a row that takes another one loses its
 //! links and values with it.
 
+use blam_tags::tag_files::tag_files_sync::TagFileStamp;
 use blam_tags::tag_files::tag_group_dependencies::TagDependencyRef;
 
 use super::rows::{DeflatedText, KitTagRow, KnownText, SavedTextKey, TagFacts, TagValues, text_is_searched};
@@ -376,13 +377,13 @@ pub fn delete_entry_index_row(game: &str, root: &Path, key: &str) -> Result<bool
 /// is a file open and pragmas on the thread that draws.
 pub(crate) enum IndexRowWrite {
     /// [`upsert_entry_with_row`].
-    Upsert { game: GameId, root: PathBuf, entry: TagEntry, row: Option<KitTagRow> },
+    Upsert { game: GameId, root: PathBuf, entry: Box<TagEntry>, row: Option<KitTagRow> },
     /// [`delete_entry_index_row`].
     Delete { game: GameId, root: PathBuf, key: String },
 }
 
 impl IndexRowWrite {
-    fn run(self, saved: Option<blam_tags::TagFileStamp>) -> Result<bool> {
+    fn run(self, saved: Option<TagFileStamp>) -> Result<bool> {
         match self {
             IndexRowWrite::Upsert { game, root, entry, row } => {
                 if let Some(saved) = saved {
@@ -391,7 +392,7 @@ impl IndexRowWrite {
                     // the save worker wrote. Take the fingerprint first so
                     // it cannot describe a write after this comparison.
                     let current = entry_file_path(&entry)
-                        .and_then(|path| blam_tags::TagFileStamp::of_file(path).ok());
+                        .and_then(|path| TagFileStamp::of_file(path).ok());
                     if !current.is_some_and(|current| saved.same_content(&current)) {
                         return Ok(false);
                     }
@@ -410,7 +411,7 @@ impl IndexRowWrite {
     /// Run it, and report a failure to `notices`. The row is a cache: a
     /// failed write leaves it stale until the next refresh rewrites it from
     /// the files, which is what the notice says.
-    fn run_reporting(self, notices: &super::SourceNotices, saved: Option<blam_tags::TagFileStamp>) {
+    fn run_reporting(self, notices: &super::SourceNotices, saved: Option<TagFileStamp>) {
         let what = match &self {
             IndexRowWrite::Upsert { entry, .. } => entry.display_path.clone(),
             IndexRowWrite::Delete { key, .. } => key.clone(),
@@ -425,7 +426,7 @@ impl IndexRowWrite {
 
 enum IndexRowMessage {
     /// A write, and the notices of the source it was made for.
-    Write(IndexRowWrite, super::SourceNotices, Option<blam_tags::TagFileStamp>),
+    Write(IndexRowWrite, super::SourceNotices, Option<TagFileStamp>),
     /// Answered once every write sent before it has run.
     Flush(std::sync::mpsc::Sender<()>),
 }
@@ -470,7 +471,7 @@ pub(crate) fn queue_index_row_write(write: IndexRowWrite, notices: &super::Sourc
 }
 
 fn queue_index_row_write_at(
-    write: IndexRowWrite, notices: &super::SourceNotices, saved: Option<blam_tags::TagFileStamp>,
+    write: IndexRowWrite, notices: &super::SourceNotices, saved: Option<TagFileStamp>,
 ) {
     let sender = index_row_writer().sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Err(std::sync::mpsc::SendError(IndexRowMessage::Write(write, notices, saved))) =
@@ -493,7 +494,7 @@ pub(crate) fn write_index_row_soon(write: IndexRowWrite, notices: &super::Source
 }
 
 pub(crate) fn write_saved_index_row_soon(
-    write: IndexRowWrite, saved: blam_tags::TagFileStamp, notices: &super::SourceNotices,
+    write: IndexRowWrite, saved: TagFileStamp, notices: &super::SourceNotices,
 ) {
     #[cfg(not(test))]
     queue_index_row_write_at(write, notices, Some(saved));
@@ -604,12 +605,8 @@ pub fn save_tag_values(game: &str, root: &Path, values: &[(String, TagValues)]) 
     Ok(())
 }
 
-/// Which tags have values, and their facts, without the text (kit load).
+/// Which tags have values, with their facts and keys to the saved text.
 /// `None` for a folder with no index.
-pub fn load_tag_facts(game: &str, root: &Path) -> Option<Vec<(String, TagFacts)>> {
-    Some(load_saved_tag_values(game, root)?.into_iter().map(|(key, row)| (key, row.facts)).collect())
-}
-
 pub(crate) fn load_saved_tag_values(game: &str, root: &Path) -> Option<Vec<(String, TagValues)>> {
     flush_index_row_writes();
     let conn = open_index_db().ok()?;
@@ -3170,7 +3167,9 @@ mod tests {
         let game_id = crate::core::game::GameId::Halo5;
         let game = game_id.as_str();
         save_entry_index(game, &root, std::slice::from_ref(&first)).unwrap();
-        let upsert = |entry: &TagEntry| IndexRowWrite::Upsert { game: game_id, root: root.clone(), entry: entry.clone(), row: None };
+        let upsert = |entry: &TagEntry| IndexRowWrite::Upsert {
+            game: game_id, root: root.clone(), entry: Box::new(entry.clone()), row: None,
+        };
         let delete = |entry: &TagEntry| IndexRowWrite::Delete { game: game_id, root: root.clone(), key: entry.key.clone() };
         let notices = super::super::SourceNotices::default();
         let keys = || {
@@ -3754,7 +3753,7 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
         let unchanged = entries.iter().find(|entry| entry.display_path.ends_with("a.model")).unwrap();
         assert_eq!(loaded.tag_keys().collect::<Vec<_>>(), [unchanged.key.as_str()]);
-        assert_eq!(refresh.touched_entries().map(|entry| entry.key.clone()).collect::<Vec<_>>(), [changed.key.clone()]);
+        assert_eq!(refresh.touched_entries().map(|entry| entry.key.as_str()).collect::<Vec<_>>(), [changed.key.as_str()]);
     }
 
     /// Values saved for a kit are found again by a new session: the facts at
@@ -3840,11 +3839,11 @@ mod tests {
             TagValues { text: DeflatedText::of("new text"), facts: TagFacts::None },
         )];
         save_tag_values(&game, &root, &read).unwrap();
-        let facts = load_tag_facts(&game, &root).unwrap();
+        let values = load_saved_tag_values(&game, &root).unwrap();
 
         remove_test_index(&game);
         fs::remove_dir_all(&root).unwrap();
-        assert!(facts.is_empty(), "{facts:?}");
+        assert!(values.is_empty(), "{values:?}");
         assert_eq!(read[0].1.text.unpack(), "new text", "still held here");
     }
 
@@ -3874,6 +3873,8 @@ mod tests {
 
     #[test]
     fn an_outdated_reference_build_does_not_replace_links_saved_for_the_current_file() {
+        use std::sync::atomic::AtomicBool;
+
         let root = temp_dir("reference_rows_race");
         let game = unique_game("reference_rows_race");
         fs::create_dir_all(&root).unwrap();

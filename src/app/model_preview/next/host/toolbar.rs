@@ -27,7 +27,7 @@ use eframe::egui::{Rect, Ui};
 
 use super::gizmo;
 use super::level_tab::{LevelPageCx, LevelTab};
-use super::sidebar::{CardCx, CardDef, CardId, LogLevel, SidebarState, level};
+use super::sidebar::{CardCx, CardDef, CardId, LogLevel, SidebarCx, SidebarState, level};
 use crate::app::model_preview::next::editor::clipboard;
 use crate::app::model_preview::next::editor::lists::{LevelList, ListRow};
 use crate::app::model_preview::next::editor::pvs;
@@ -190,7 +190,7 @@ pub struct ToolbarState {
 }
 
 impl ToolbarState {
-    pub fn tool_mode(&self) -> ToolMode {
+    pub fn tool_mode(self) -> ToolMode {
         self.mode
     }
 
@@ -340,7 +340,7 @@ fn menu_contents(ui: &mut Ui, menu: ToolbarMenu, registry: &[CardDef], page_widt
         let game = cx.game();
         for card in registry.iter().filter(|card| card.games.admits(game)) {
             if let Some(items) = card.menu {
-                items(ui, menu, cx);
+                cx.menu(ui, menu, items);
             }
         }
     }
@@ -353,7 +353,7 @@ fn file_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
         .on_hover_text("Load the level again from the open scenario, unsaved edits and all.")
         .clicked()
     {
-        cx.tab.reload(&LevelPageCx { ctx: &cx.ctx, tag: &cx.page, prefs: &*cx.prefs, owner: cx.views.owner() });
+        cx.tab.reload(&LevelPageCx { ctx: &cx.ctx, tag: &cx.page, owner: cx.views.owner() });
         cx.log(LogLevel::Info, "reloaded: asked from File > Reload level");
         close_menu(ui);
     }
@@ -382,8 +382,8 @@ fn view_menu(ui: &mut Ui, registry: &[CardDef], page_width: f32, cx: &mut CardCx
     ui.separator();
     ui.menu_button("Snapshot", |ui| {
         let LevelTab { shown, page, .. } = &mut *cx.tab;
-        let of = LevelSnapshot { phase: &mut page.snapshot, status: &mut page.status, views: cx.views, shown: shown.as_ref() };
-        draw_level_snapshot_menu(ui, of, cx.prefs);
+        let mut of = LevelSnapshot { phase: &mut page.snapshot, status: &mut page.status, views: cx.views, shown: shown.as_ref() };
+        draw_level_snapshot_menu(ui, &mut of, cx.prefs);
     });
 }
 
@@ -815,7 +815,7 @@ fn draw_edit_dialogs(cx: &mut CardCx<'_, '_>) {
                     });
                     ui.label(format!("{} selected; the first becomes {:?}", selection.len(), scheme.apply("name", 0)));
                     if ui.add_enabled(!selection.is_empty(), egui::Button::new("OK")).clicked() {
-                        action = Some(EditAction::Rename { targets: selection.clone(), scheme: scheme.clone() });
+                        action = Some(EditAction::Rename { targets: selection.subjects().to_vec(), scheme: scheme.clone() });
                         close = true;
                     }
                 }

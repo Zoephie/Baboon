@@ -33,19 +33,17 @@ use eframe::egui;
 
 use crate::app::audio::scene::SceneView;
 use crate::app::model_preview::load::job::{JobKind, LoadJob};
-use crate::app::model_preview::next::camera::Focus;
 use crate::app::model_preview::next::editor::{catalog, selection_overlay};
 use crate::app::model_preview::next::editor::selection::Selection;
 use crate::app::model_preview::next::editor::sync::{LiveSync, ShownLevel};
 use crate::app::model_preview::next::host::sidebar::hierarchy::HierarchyState;
-use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, ToolbarMenu, go_to};
+use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, ToolbarMenu, subject_rows};
 use crate::app::ui_kit::CheckboxUi as _;
 
 pub use blam_render::render::render_debug_commands::{FrameOverlay, LabelRole, MARKER_HALF, OverlayOut, WorldLabel};
 use blam_render::render::render_debug_commands::{KeptOverlay, compose};
 pub use lights::lighting;
 pub use sound::sound;
-pub use structure::palette_table;
 
 // ---------------------------------------------------------------------------
 // Card ids: kinds name their card without importing it.
@@ -623,7 +621,7 @@ pub fn overlay_input(tab: &mut OverlayTab, cx: &OverlayCx<'_>, frame: &FrameOver
         input.under = Some(Arc::clone(&grid.piece.piece.lines));
         input.pieces.retain(|piece| !Arc::ptr_eq(&piece.lines, &grid.piece.piece.lines));
     }
-    input.on_top = gizmo.clone();
+    input.on_top.clone_from(&gizmo);
     // Use frame order, rather than iteration order of the cache.
     for kind in kinds_for(cx.game) {
         let slot = (kind.key, by_view(kind, cx));
@@ -727,34 +725,10 @@ pub fn global_toggles(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
 pub fn element_list(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, id: SubjectBlockId, text: &dyn Fn(&SubjectElement) -> String) {
     let Some(shown) = cx.tab.live.shown().cloned() else { return };
     let Some(block) = shown.level.scenario.subjects.block(id) else { return };
-    let elements = &block.elements;
-    if elements.is_empty() {
-        return;
-    }
-    let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
-    let mut picked = None;
-    crate::app::ScrollArea::vertical().id_salt(("scenario-overlay-list", id)).max_height(row_height * 8.0).auto_shrink([false, true])
-        .show_rows(ui, row_height, elements.len(), |ui, rows| {
-            for element in &elements[rows] {
-                let subject = SubjectRef::element(element.source, id, element.index);
-                ui.horizontal(|ui| {
-                    if ui.small_button("Go to").on_hover_text("Select it and stand the camera off it").clicked() {
-                        let point = cx.tab.live.pose_of(&subject).map_or(element.position.to_array(), |pose| pose.position);
-                        picked = Some((subject, Some(point)));
-                    }
-                    if ui.selectable_label(cx.tab.editor.selection.contains(&subject), text(element)).clicked() && picked.is_none() {
-                        picked = Some((subject, None));
-                    }
-                });
-            }
-        });
-    if let Some((subject, point)) = picked {
-        cx.tab.editor.select(Selection::single(subject));
-        if let Some(center) = point {
-            go_to(cx, Focus { center, radius: MARKER_HALF * 4.0 });
-        }
-        cx.ctx.request_repaint();
-    }
+    subject_rows(ui, cx, id, block.elements.len(), &|at| {
+        let element = &block.elements[at];
+        (SubjectRef::element(element.source, id, element.index), text(element))
+    });
 }
 
 pub fn element_text(prefix: &str, element: &SubjectElement) -> String {
@@ -834,7 +808,7 @@ mod tests {
         };
         let kept = Arc::new(out.keep(false));
         let mut pane = PaneOverlays::default();
-        pane.keep_analytic(&[kept.clone()]);
+        pane.keep_analytic(std::slice::from_ref(&kept));
         let before = pane.analytic.clone();
         let grid = Arc::new(OverlayOut::default().keep(false));
         pane.keep_analytic(&[kept, grid]);

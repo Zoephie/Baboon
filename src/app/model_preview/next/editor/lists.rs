@@ -5,7 +5,7 @@ use std::sync::Arc;
 use blam_render::main::preview_load::LoadError;
 use blam_sim::scenario::scenario::{PlacementSource, ScenarioLayer, ScenarioModel};
 use blam_sim::scenario::scenario_layers::Category;
-use blam_sim::scenario::scenario_subjects::{ElementIndex, SubjectBlockId, SubjectRef};
+use blam_sim::scenario::scenario_subjects::ElementIndex;
 use blam_sim::tag_files::{LoadedTag, TagKit, Tags};
 use blam_tags::{TagFieldData, TagStruct};
 use eframe::egui;
@@ -17,8 +17,6 @@ use crate::app::model_preview::load::job::{JobKind, LoadJob};
 pub enum LevelList {
     Objectives,
     Cinematics,
-    PlayerStarts,
-    NetgameFlags,
     Squads,
     Zones,
     PointSets,
@@ -27,10 +25,8 @@ pub enum LevelList {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListRow {
-    pub subject: Option<SubjectRef>,
     pub name: Arc<str>,
     pub detail: Arc<str>,
-    pub parent: Option<u32>,
     pub source: PlacementSource,
     /// The row in its own tag's block.
     pub index: u32,
@@ -49,8 +45,6 @@ pub fn list_rows(ctx: &egui::Context, shown: &ShownLevel, list: LevelList, tags:
 
 fn collect_rows(scenario: &ScenarioModel, list: LevelList, tags: &Tags, cancelled: impl Fn() -> bool) -> Result<Vec<ListRow>, LoadError> {
     let (category, path) = match list {
-        LevelList::PlayerStarts => return Ok(subject_rows(scenario, SubjectBlockId::PlayerStartingLocation, "start")),
-        LevelList::NetgameFlags => return Ok(subject_rows(scenario, SubjectBlockId::NetgameFlag, "flag")),
         LevelList::Zones => return Ok(scenario.ai.zones.iter().map(|zone| {
             list_row(zone.source, zone.index, Some(zone.name.clone()), "")
         }).collect()),
@@ -81,20 +75,6 @@ fn collect_rows(scenario: &ScenarioModel, list: LevelList, tags: &Tags, cancelle
     Ok(rows)
 }
 
-fn subject_rows(model: &ScenarioModel, block: SubjectBlockId, label: &str) -> Vec<ListRow> {
-    model.subjects.blocks.iter().filter(|rows| rows.row.id == block).flat_map(|rows| {
-        rows.elements.iter().map(move |element| ListRow {
-            subject: Some(SubjectRef::element(element.source, block, element.index)),
-            name: element.name.as_deref().filter(|name| !name.is_empty()).map(Arc::from)
-                .unwrap_or_else(|| Arc::from(format!("{label} {}", element.index.own()))),
-            detail: Arc::from(""),
-            parent: element.index.parents().last().copied(),
-            source: element.source,
-            index: element.index.own(),
-        })
-    }).collect()
-}
-
 fn document_row(list: LevelList, source: PlacementSource, index: u32, element: TagStruct<'_>) -> ListRow {
     let mut row = list_row(source, index, element_name(element), "");
     if list == LevelList::Objectives {
@@ -106,10 +86,8 @@ fn document_row(list: LevelList, source: PlacementSource, index: u32, element: T
 
 fn list_row(source: PlacementSource, index: u32, name: Option<String>, detail: &str) -> ListRow {
     ListRow {
-        subject: None,
         name: Arc::from(name.filter(|name| !name.is_empty()).unwrap_or_else(|| format!("#{index}"))),
         detail: Arc::from(detail),
-        parent: None,
         source,
         index,
     }
@@ -179,8 +157,8 @@ mod tests {
         tag.root_mut().field_path_mut(path).expect("field").set(value).expect("matching field type");
     }
 
-    fn reference(group: &[u8; 4], path: &str) -> TagFieldData {
-        TagFieldData::TagReference(TagReferenceData { group_tag_and_name: Some((u32::from_be_bytes(*group), path.to_owned())) })
+    fn reference(group: [u8; 4], path: &str) -> TagFieldData {
+        TagFieldData::TagReference(TagReferenceData { group_tag_and_name: Some((u32::from_be_bytes(group), path.to_owned())) })
     }
 
     #[test]
@@ -189,12 +167,12 @@ mod tests {
         let titled = |name| {
             let mut tag = fresh(game, "scenario");
             append(&mut tag, "cinematics");
-            set(&mut tag, "cinematics[0]/name", reference(b"cine", name));
+            set(&mut tag, "cinematics[0]/name", reference(*b"cine", name));
             tag
         };
         let add_child = |tag: &mut TagFile, index, name| {
             append(tag, "child scenarios");
-            set(tag, &format!("child scenarios[{index}]/tag"), reference(b"scnr", name));
+            set(tag, &format!("child scenarios[{index}]/tag"), reference(*b"scnr", name));
         };
         let mut root = titled("root_title");
         add_child(&mut root, 0, "first");
@@ -227,7 +205,7 @@ mod tests {
         let mut root = point_sets("scenario", "stale");
         append(&mut root, "scenario resources");
         append(&mut root, "scenario resources[0]/ai resources");
-        set(&mut root, "scenario resources[0]/ai resources[0]/reference", reference(b"ai**", "owner"));
+        set(&mut root, "scenario resources[0]/ai resources[0]/reference", reference(*b"ai**", "owner"));
         let tags = documents(game, vec![(b"scnr", "root", root), (b"ai**", "owner", point_sets("scenario_ai_resource", "live"))]).tags();
         let model = ScenarioModel::load(&tags, "root").expect("scenario model");
         let rows = collect_rows(&model, LevelList::PointSets, &tags, || false).expect("point sets");
@@ -247,15 +225,15 @@ mod tests {
         let game = GameId::Halo4;
         let mut root = fresh(game, "scenario");
         append(&mut root, "child scenarios");
-        set(&mut root, "child scenarios[0]/tag", reference(b"scnr", "child"));
+        set(&mut root, "child scenarios[0]/tag", reference(*b"scnr", "child"));
         let mut child = fresh(game, "scenario");
         append(&mut child, "cinematics");
-        set(&mut child, "cinematics[0]/name", reference(b"cine", "before"));
+        set(&mut child, "cinematics[0]/name", reference(*b"cine", "before"));
         let tags = documents(game, vec![(b"scnr", "root", root.clone()), (b"scnr", "child", child.clone())]).tags();
         let level = LoadedLevel::load(&tags, &LevelInputs {
             scenario: "root", selection: None, creation: CreationOptions::default(), previous: None, threads: 1,
         }).expect("level");
-        set(&mut child, "cinematics[0]/name", reference(b"cine", "after"));
+        set(&mut child, "cinematics[0]/name", reference(*b"cine", "after"));
         let tags = documents(game, vec![(b"scnr", "root", root), (b"scnr", "child", child)]).tags();
         let layer = level.scenario.layer(PlacementSource::Merged(0));
         let now = tags.raw(&layer.key).expect("edited child").version;

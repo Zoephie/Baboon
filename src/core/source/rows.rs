@@ -473,7 +473,8 @@ pub fn scan_rows(
     progress: &(dyn Fn(usize, usize) + Sync),
     each: &mut dyn FnMut(usize, Result<KitTagRow>) -> ControlFlow<()>,
 ) {
-    scan_rows_with_stamps(tags, source, entries, parts, false, stop, progress, &mut |at, _, row| each(at, row));
+    let read = |entry: &TagEntry| catch_row_read(entry, || read_row(tags, source, entry, parts));
+    scan_entries(entries, stop, progress, &read, each);
 }
 
 pub(crate) fn scan_stamped_rows(
@@ -485,27 +486,18 @@ pub(crate) fn scan_stamped_rows(
     progress: &(dyn Fn(usize, usize) + Sync),
     each: &mut dyn FnMut(usize, ReadStamp, Result<KitTagRow>) -> ControlFlow<()>,
 ) {
-    scan_rows_with_stamps(tags, source, entries, parts, true, stop, progress, each);
-}
-
-fn scan_rows_with_stamps(
-    tags: &TagKit,
-    source: &TagSource,
-    entries: &[TagEntry],
-    parts: RowParts,
-    need_stamp: bool,
-    stop: &AtomicBool,
-    progress: &(dyn Fn(usize, usize) + Sync),
-    each: &mut dyn FnMut(usize, ReadStamp, Result<KitTagRow>) -> ControlFlow<()>,
-) {
     let read = |entry: &TagEntry| {
-        let stamp = if need_stamp || parts.values { ReadStamp::take(entry) } else { ReadStamp::unknown() };
-        let row = catch_unwind(AssertUnwindSafe(|| read_row_at(tags, source, entry, parts, stamp))).unwrap_or_else(|panic| {
-            Err(anyhow!("reading {} crashed: {}", entry.display_path, panic_detail(panic.as_ref())))
-        });
+        let stamp = ReadStamp::take(entry);
+        let row = catch_row_read(entry, || read_row_at(tags, source, entry, parts, stamp));
         (stamp, row)
     };
     scan_entries(entries, stop, progress, &read, &mut |at, (stamp, row)| each(at, stamp, row));
+}
+
+fn catch_row_read(entry: &TagEntry, read: impl FnOnce() -> Result<KitTagRow>) -> Result<KitTagRow> {
+    catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|panic| {
+        Err(anyhow!("reading {} crashed: {}", entry.display_path, panic_detail(panic.as_ref())))
+    })
 }
 
 /// The same pass for another kind of work per tag (Find in All Tags, Replace's
@@ -654,8 +646,8 @@ pub(crate) fn lower_thread_priority() {
 mod tests {
     use super::*;
 
-    fn group(code: &[u8; 4]) -> u32 {
-        u32::from_be_bytes(*code)
+    fn group(code: [u8; 4]) -> u32 {
+        u32::from_be_bytes(code)
     }
 
     /// A text comes back as it was, also through the bytes the database
@@ -688,11 +680,11 @@ mod tests {
             (b"sbsp", GameId::Halo4),
             (b"snd!", GameId::CampaignEvolved),
         ] {
-            assert!(!text_is_searched(group(code), Some(game)), "{game:?} {}", String::from_utf8_lossy(code));
-            assert!(!text_is_searched(group(code), None));
+            assert!(!text_is_searched(group(*code), Some(game)), "{game:?} {}", String::from_utf8_lossy(code));
+            assert!(!text_is_searched(group(*code), None));
         }
         for code in [b"hlmt", b"weap", b"scnr", b"unic", b"phys"] {
-            assert!(text_is_searched(group(code), None), "{}", String::from_utf8_lossy(code));
+            assert!(text_is_searched(group(*code), None), "{}", String::from_utf8_lossy(code));
         }
     }
 

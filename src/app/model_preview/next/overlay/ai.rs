@@ -501,13 +501,13 @@ fn build_point_sets(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut Overl
 
 fn build_move_positions(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
     with_input(tab, cx, |input| {
-        point_markers(input, out, SubjectBlockId::EncounterSquadMovePosition, MOVE_POSITION_COLOUR, true);
+        point_markers(input, out, SubjectBlockId::EncounterSquadMovePosition, MOVE_POSITION_COLOR, true);
     });
 }
 
 fn build_fake_starts(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
     with_input(tab, cx, |input| {
-        point_markers(input, out, SubjectBlockId::EncounterPlayerStartingLocation, FAKE_START_COLOUR, true);
+        point_markers(input, out, SubjectBlockId::EncounterPlayerStartingLocation, FAKE_START_COLOR, true);
     });
 }
 

@@ -15,6 +15,7 @@ pub(in crate::app) enum NoteLevel {
     NotDrawn,
     /// Drawn, with something left out or replaced.
     Partial,
+    #[cfg(test)]
     Info,
 }
 
@@ -23,6 +24,7 @@ impl NoteLevel {
         match self {
             Self::NotDrawn => panel_error_text(),
             Self::Partial => ui.visuals().warn_fg_color,
+            #[cfg(test)]
             Self::Info => subtle_dark(),
         }
     }
@@ -39,7 +41,6 @@ pub(in crate::app) struct Note {
 pub(in crate::app) enum NoteSource {
     Load,
     Frame,
-    Materials,
     Change,
     Reports,
     Sound,

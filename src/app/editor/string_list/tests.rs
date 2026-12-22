@@ -6,7 +6,7 @@ use super::test_support::{TEXT_X, find_snapshot, grabber_near, panel_cache_id, p
 /// Undo or redo one step of `doc`: the tag as it is then.
 fn step(doc: &mut crate::core::document::TagDocument, redo: bool) -> TagFile {
     let parse = |bytes: &[u8]| TagFile::read_from_bytes(bytes).map_err(|error| error.to_string());
-    doc.step(redo, parse).expect("a step to take").expect("its tag parses");
+    let (_committed, _) = doc.step(redo, parse).expect("a step to take").expect("its tag parses");
     doc.tag().clone()
 }
 

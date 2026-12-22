@@ -28,5 +28,4 @@ pub mod toolbar;
 pub mod view;
 pub mod viewport;
 
-pub(in crate::app) use panel::draw_panel;
 pub(in crate::app) use state::{active, device_loss_simulation_offered, install, simulate_device_loss, sync_render_state};
