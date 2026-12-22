@@ -343,11 +343,12 @@ pub(in crate::app) fn viewport_wheel_zoom(ui: &Ui, response: &egui::Response) ->
     let options = input_options(ui.ctx());
     let scroll = ui.input(|input| raw_wheel_delta(input, &options).y);
     consume_mouse_wheel(ui);
-    let zoom_speed = ui
-        .ctx()
-        .data(|data| data.get_temp::<f32>(zoom_speed_id()))
-        .unwrap_or(1.0);
-    (scroll.abs() > f32::EPSILON).then_some(scroll * zoom_speed)
+    (scroll.abs() > f32::EPSILON).then(|| scroll * zoom_speed(ui.ctx()))
+}
+
+/// Shared by wheel gestures and the level camera's input bindings.
+pub(in crate::app) fn zoom_speed(ctx: &egui::Context) -> f32 {
+    ctx.data(|data| data.get_temp::<f32>(zoom_speed_id())).unwrap_or(1.0)
 }
 
 /// Publish the user's viewport zoom speed for [`viewport_wheel_zoom`], once
