@@ -351,7 +351,7 @@ dependencies = [
 [[package]]
 name = "blam-audio"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=ac9d533be38e2b628165836ed826375e2fcfb9e8#ac9d533be38e2b628165836ed826375e2fcfb9e8"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
 dependencies = [
  "blam-sim",
  "blam-tags",
@@ -362,9 +362,10 @@ dependencies = [
 [[package]]
 name = "blam-render"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=ac9d533be38e2b628165836ed826375e2fcfb9e8#ac9d533be38e2b628165836ed826375e2fcfb9e8"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
 dependencies = [
  "anyhow",
+ "ash",
  "blam-shade",
  "blam-sim",
  "blam-tags",
@@ -372,18 +373,21 @@ dependencies = [
  "bytemuck",
  "image",
  "naga",
+ "objc2-metal 0.3.2",
  "serde",
  "serde_json",
  "sha2",
  "wgpu",
+ "windows 0.62.2",
 ]
 
 [[package]]
 name = "blam-shade"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=ac9d533be38e2b628165836ed826375e2fcfb9e8#ac9d533be38e2b628165836ed826375e2fcfb9e8"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
 dependencies = [
  "blam-tags",
+ "bytemuck",
  "flate2",
  "naga",
  "serde",
@@ -393,9 +397,10 @@ dependencies = [
 [[package]]
 name = "blam-sim"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=ac9d533be38e2b628165836ed826375e2fcfb9e8#ac9d533be38e2b628165836ed826375e2fcfb9e8"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
 dependencies = [
  "anyhow",
+ "blam-shade",
  "blam-tags",
  "blam-tags-definitions",
  "serde_json",
@@ -404,7 +409,7 @@ dependencies = [
 [[package]]
 name = "blam-tags"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=ac9d533be38e2b628165836ed826375e2fcfb9e8#ac9d533be38e2b628165836ed826375e2fcfb9e8"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
 dependencies = [
  "anyhow",
  "bcdec_rs",
@@ -435,7 +440,7 @@ dependencies = [
 [[package]]
 name = "blam-tags-core"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=ac9d533be38e2b628165836ed826375e2fcfb9e8#ac9d533be38e2b628165836ed826375e2fcfb9e8"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -449,7 +454,7 @@ dependencies = [
 [[package]]
 name = "blam-tags-definitions"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=ac9d533be38e2b628165836ed826375e2fcfb9e8#ac9d533be38e2b628165836ed826375e2fcfb9e8"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
 dependencies = [
  "blam-tags-core",
  "blam-tags-derive",
@@ -460,7 +465,7 @@ dependencies = [
 [[package]]
 name = "blam-tags-derive"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=ac9d533be38e2b628165836ed826375e2fcfb9e8#ac9d533be38e2b628165836ed826375e2fcfb9e8"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
 dependencies = [
  "blam-tags-model",
  "proc-macro2",
@@ -472,7 +477,7 @@ dependencies = [
 [[package]]
 name = "blam-tags-model"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=ac9d533be38e2b628165836ed826375e2fcfb9e8#ac9d533be38e2b628165836ed826375e2fcfb9e8"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
 dependencies = [
  "serde",
  "serde_json",
@@ -634,9 +639,9 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
 name = "cfg_aliases"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
+checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "cgl"
@@ -991,7 +996,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 [[package]]
 name = "ecolor"
 version = "0.38.1"
-source = "git+https://github.com/camden-smallwood/egui?rev=ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581#ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581"
+source = "git+https://github.com/camden-smallwood/egui?rev=c0024327e33c683e90712861f7eb2e61e65b9ffa#c0024327e33c683e90712861f7eb2e61e65b9ffa"
 dependencies = [
  "bytemuck",
  "emath",
@@ -1001,7 +1006,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.38.1"
-source = "git+https://github.com/camden-smallwood/egui?rev=ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581#ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581"
+source = "git+https://github.com/camden-smallwood/egui?rev=c0024327e33c683e90712861f7eb2e61e65b9ffa#c0024327e33c683e90712861f7eb2e61e65b9ffa"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1036,7 +1041,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.38.1"
-source = "git+https://github.com/camden-smallwood/egui?rev=ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581#ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581"
+source = "git+https://github.com/camden-smallwood/egui?rev=c0024327e33c683e90712861f7eb2e61e65b9ffa#c0024327e33c683e90712861f7eb2e61e65b9ffa"
 dependencies = [
  "accesskit",
  "ahash",
@@ -1056,7 +1061,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.38.1"
-source = "git+https://github.com/camden-smallwood/egui?rev=ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581#ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581"
+source = "git+https://github.com/camden-smallwood/egui?rev=c0024327e33c683e90712861f7eb2e61e65b9ffa#c0024327e33c683e90712861f7eb2e61e65b9ffa"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1075,7 +1080,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.38.1"
-source = "git+https://github.com/camden-smallwood/egui?rev=ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581#ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581"
+source = "git+https://github.com/camden-smallwood/egui?rev=c0024327e33c683e90712861f7eb2e61e65b9ffa#c0024327e33c683e90712861f7eb2e61e65b9ffa"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -1098,7 +1103,7 @@ dependencies = [
 [[package]]
 name = "egui_extras"
 version = "0.38.1"
-source = "git+https://github.com/camden-smallwood/egui?rev=ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581#ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581"
+source = "git+https://github.com/camden-smallwood/egui?rev=c0024327e33c683e90712861f7eb2e61e65b9ffa#c0024327e33c683e90712861f7eb2e61e65b9ffa"
 dependencies = [
  "ahash",
  "egui",
@@ -1114,7 +1119,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.38.1"
-source = "git+https://github.com/camden-smallwood/egui?rev=ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581#ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581"
+source = "git+https://github.com/camden-smallwood/egui?rev=c0024327e33c683e90712861f7eb2e61e65b9ffa#c0024327e33c683e90712861f7eb2e61e65b9ffa"
 dependencies = [
  "bytemuck",
  "egui",
@@ -1146,7 +1151,7 @@ checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
 [[package]]
 name = "emath"
 version = "0.38.1"
-source = "git+https://github.com/camden-smallwood/egui?rev=ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581#ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581"
+source = "git+https://github.com/camden-smallwood/egui?rev=c0024327e33c683e90712861f7eb2e61e65b9ffa#c0024327e33c683e90712861f7eb2e61e65b9ffa"
 dependencies = [
  "bytemuck",
  "serde",
@@ -1208,7 +1213,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.38.1"
-source = "git+https://github.com/camden-smallwood/egui?rev=ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581#ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581"
+source = "git+https://github.com/camden-smallwood/egui?rev=c0024327e33c683e90712861f7eb2e61e65b9ffa#c0024327e33c683e90712861f7eb2e61e65b9ffa"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1234,7 +1239,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.38.1"
-source = "git+https://github.com/camden-smallwood/egui?rev=ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581#ed6ee7df6d9298d771b9bb0c42d6b870d8d8f581"
+source = "git+https://github.com/camden-smallwood/egui?rev=c0024327e33c683e90712861f7eb2e61e65b9ffa#c0024327e33c683e90712861f7eb2e61e65b9ffa"
 
 [[package]]
 name = "equivalent"
@@ -2310,9 +2315,9 @@ dependencies = [
 
 [[package]]
 name = "naga"
-version = "30.0.0"
+version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23bf0a141a9ab6f07dbb492db53245e464bc9db42f407772d9ae03d83a2c1033"
+checksum = "fd0dd362bf26c0ffdd143df6da66a25d287e196eff482f117771010b207ad163"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -2337,9 +2342,9 @@ dependencies = [
 
 [[package]]
 name = "naga-types"
-version = "30.0.1"
+version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "590afbf58a6f4f62873cd5cff4468061844bafa1cdf399cc954537c22d768d49"
+checksum = "14474170feb673cfb18b3565111a9869797cc1d290fb9ec969c53f5e1e231c6d"
 dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
@@ -2798,7 +2803,9 @@ checksum = "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "dispatch2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -4743,9 +4750,9 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "wgpu"
-version = "30.0.0"
+version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d8f4bd44d92da5270f03409dba9f952dab24f128e05d6a554926101d1bf9114"
+checksum = "146fc3d654250e6207921a66c87534c621bc886c70df83dcf466c1d66813810e"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -4773,9 +4780,9 @@ dependencies = [
 
 [[package]]
 name = "wgpu-core"
-version = "30.0.0"
+version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08763620e76fc980bca7bf84de82568614487a53172dd968d89187282eb87fa2"
+checksum = "ad661da2ee99f208c30090b585284b2ab5b8bf2358ddf2d2215592808ec62f1a"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -4815,18 +4822,18 @@ dependencies = [
 
 [[package]]
 name = "wgpu-core-deps-windows-linux-android"
-version = "30.0.1"
+version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7586165fd5f6d881cb9ce4bb71f40d6caab2c0f1837e3fc1d9788a197fb6004f"
+checksum = "1331b08fa2362c5d454eccc4448e6e4f01eccfea569a00e310adbfc4415f2bdc"
 dependencies = [
  "wgpu-hal",
 ]
 
 [[package]]
 name = "wgpu-hal"
-version = "30.0.0"
+version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf765132d8d5f50e192e7880464890c13f4e7457aafe8e5466e8174586e9f101"
+checksum = "a57452fe453658e141aafdb09de1028afa498805fab518238ddf372a518813ff"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -4872,9 +4879,9 @@ dependencies = [
 
 [[package]]
 name = "wgpu-naga-bridge"
-version = "30.0.1"
+version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f62e73117bb7a62bfd9c5a5841438a823f6566c6442a808ee269d2d055c081"
+checksum = "44a62ead68aad7cd40ac9e2cd2b8ec64f32dfbad2765f429b9fb74b8b735869f"
 dependencies = [
  "naga",
  "wgpu-types",
@@ -4882,9 +4889,9 @@ dependencies = [
 
 [[package]]
 name = "wgpu-types"
-version = "30.0.1"
+version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99dad6f1fbdbbdb4c278a6508b059d44688f5cebddf78d005a46a31340269286"
+checksum = "a9f6ee0bd50f5ab79fb8c25e3f33afb27126f034af4ba5909c7a0967058659e6"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",

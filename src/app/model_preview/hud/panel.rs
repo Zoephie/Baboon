@@ -806,6 +806,17 @@ impl HudPreviewState {
 
 #[cfg(test)]
 impl HudPreviewState {
+    /// Select a sidebar section in the headless picker and screenshot tests.
+    pub(in crate::app) fn sidebar_for_shot(&mut self, tab: &str) {
+        match tab {
+            "folded" => self.sidebar_folded = true,
+            "weapons" => self.sidebar_tab = SidebarTab::Weapons,
+            "values" => self.sidebar_tab = SidebarTab::Values,
+            "states" => self.sidebar_tab = SidebarTab::GameState,
+            _ => self.sidebar_tab = SidebarTab::Details,
+        }
+    }
+
     /// Every HUD definition the preview shows, by path, but the page's own.
     pub(in crate::app) fn shown_huds(&self) -> Vec<String> {
         let Some(built) = &self.built else {
@@ -909,18 +920,6 @@ impl HudPreviewState {
     /// For screenshots: the crosshair lowered.
     pub(in crate::app) fn lower_crosshair_for_shot(&mut self) {
         self.lowered_crosshair = true;
-    }
-
-    /// For screenshots: the sidebar's `tab` (details, weapons, values or
-    /// states) shown, or with `folded`, the sidebar folded.
-    pub(in crate::app) fn sidebar_for_shot(&mut self, tab: &str) {
-        match tab {
-            "folded" => self.sidebar_folded = true,
-            "weapons" => self.sidebar_tab = SidebarTab::Weapons,
-            "values" => self.sidebar_tab = SidebarTab::Values,
-            "states" => self.sidebar_tab = SidebarTab::GameState,
-            _ => self.sidebar_tab = SidebarTab::Details,
-        }
     }
 
     /// For screenshots: every widget shown whatever the game state.
