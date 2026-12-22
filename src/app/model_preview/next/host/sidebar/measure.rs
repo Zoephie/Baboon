@@ -1,22 +1,20 @@
-//! C18 Measure (P2-E): the world ruler (Sapien's `rul!`, H2 on) and the
-//! world grid at the cursor's height (a Baboon extra). Owned by P2-E.
+//! Measure: the world ruler (Sapien's `rul!`, H2 on) and the world grid at
+//! the cursor's height (a Baboon extra).
 //!
 //! The ruler takes left clicks in the Ruler tool mode (`overlay::ruler`);
 //! the card switches to it, shows the two points and the length in Sapien's
 //! format, and clears them. The two overlay kinds' toggles (World ruler,
 //! Grid at cursor height) are here and in the View menu, the grid's spacing
 //! and held height here. Offered in every game: Halo CE's Sapien has no
-//! ruler, and Baboon offers it there as it offers Go To Selection everywhere
-//! (owner call: `GameSet::H2_ON` would follow the plan's C18 row, and would
-//! take the grid from Halo CE with it). The hierarchy's World ruler node
-//! (`rul!`) reveals this card by its id.
+//! ruler, and Baboon offers it there as it offers Go To Selection
+//! everywhere. The hierarchy's World ruler node (`rul!`) reveals this card
+//! by its id.
 
 use eframe::egui;
 
-use super::{CardCx, CardDef, GameSet, ToolbarMenu};
-use crate::app::model_preview::next::host::toolbar::{ToolMode, set_tool_mode};
-use crate::app::model_preview::next::overlay::grid::{SPACINGS, grid, set_grid, spacing_label};
-use crate::app::model_preview::next::overlay::ruler::{self, length_text};
+use super::{CardCx, CardDef, GameSet, ToolMode, ToolbarMenu};
+use crate::app::model_preview::next::overlay::grid::{SPACINGS, spacing_label};
+use crate::app::model_preview::next::overlay::ruler::length_text;
 use crate::app::model_preview::next::overlay::{CARD_MEASURE, card_menu, card_toggles};
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu};
 use crate::app::ui_kit::style::subtle_dark;
@@ -32,16 +30,13 @@ pub const CARD: CardDef = CardDef {
     header: Some(draw_header),
     body: draw_body,
     menu: Some(draw_menu),
+    reset: None,
+    shown: None,
 };
-
-fn level_id(cx: &CardCx<'_, '_>) -> Option<u64> {
-    cx.loaded.as_ref().map(|loaded| loaded.id)
-}
 
 /// The measured length at the header's right.
 fn draw_header(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
-    let Some(level) = level_id(cx) else { return };
-    if let Some(length) = ruler::ruler(&cx.ctx, cx.tab_key).length(level) {
+    if let Some(length) = cx.tab.overlays.ruler.length() {
         ui.label(egui::RichText::new(length_text(length)).monospace().color(subtle_dark()));
     }
 }
@@ -54,21 +49,20 @@ fn point_text(p: Option<[f32; 3]>) -> String {
 }
 
 fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
-    let Some(level) = level_id(cx) else { return };
     ui.label(egui::RichText::new("World ruler").strong());
     let measuring = cx.tool_mode() == ToolMode::Ruler;
     ui.horizontal(|ui| {
         if ui.selectable_label(measuring, "Measure").on_hover_text("The Ruler tool (8): click two points on the level").clicked() {
             let next = if measuring { ToolMode::Select } else { ToolMode::Ruler };
-            set_tool_mode(&cx.ctx, cx.tab_key, next);
+            cx.tab.tools.set_tool_mode(next);
         }
         if ui.button("Clear").clicked() {
-            ruler::clear(&cx.ctx, cx.tab_key);
+            cx.tab.overlays.ruler.clear();
         }
     });
-    let state = ruler::ruler(&cx.ctx, cx.tab_key);
-    let (a, b) = if state.level == level { (state.a, state.b) } else { (None, None) };
-    egui::Grid::new(("measure-card-points", cx.tab_key)).num_columns(2).show(ui, |ui| {
+    let ruler = &cx.tab.overlays.ruler;
+    let (a, b, length) = (ruler.a, ruler.b, ruler.length());
+    egui::Grid::new("measure-card-points").num_columns(2).show(ui, |ui| {
         ui.label("A");
         ui.label(egui::RichText::new(point_text(a)).monospace());
         ui.end_row();
@@ -76,7 +70,7 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
         ui.label(egui::RichText::new(point_text(b)).monospace());
         ui.end_row();
         ui.label("Length");
-        ui.label(egui::RichText::new(state.length(level).map_or("–".to_owned(), length_text)).monospace().strong());
+        ui.label(egui::RichText::new(length.map_or("–".to_owned(), length_text)).monospace().strong());
         ui.end_row();
     });
     if measuring && a.is_none() {
@@ -87,32 +81,25 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
     ui.add_space(6.0);
     // World ruler and Grid at cursor height.
     card_toggles(ui, cx, CARD_MEASURE);
-    let mut grid_state = grid(&cx.ctx, cx.tab_key);
-    let before = grid_state;
+    let grid = &mut cx.tab.overlays.grid;
     ui.horizontal(|ui| {
         ui.label("Grid spacing");
-        ValueComboBox::from_id_salt(("measure-card-grid-spacing", cx.tab_key)).width(110.0).selected_text(spacing_label(grid_state.spacing)).show_ui(ui, |ui| {
+        ValueComboBox::from_id_salt("measure-card-grid-spacing").width(110.0).selected_text(spacing_label(grid.spacing)).show_ui(ui, |ui| {
             for spacing in SPACINGS {
-                ui.selectable_value(&mut grid_state.spacing, spacing, spacing_label(spacing));
+                ui.selectable_value(&mut grid.spacing, spacing, spacing_label(spacing));
             }
         });
     });
-    ui.baboon_checkbox(&mut grid_state.hold_height, "Hold the grid's height");
-    if grid_state != before {
-        set_grid(&cx.ctx, cx.tab_key, grid_state);
-    }
+    ui.baboon_checkbox(&mut grid.hold_height, "Hold the grid's height");
 }
 
 /// View > World ruler / Grid at cursor height; Tools > Clear ruler.
 fn draw_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>) {
     card_menu(ui, menu, cx, CARD_MEASURE);
     if menu == ToolbarMenu::Tools {
-        let set = level_id(cx).is_some_and(|level| {
-            let state = ruler::ruler(&cx.ctx, cx.tab_key);
-            state.level == level && state.a.is_some()
-        });
-        if ui.add_enabled(set, egui::Button::new("Clear ruler")).clicked() {
-            ruler::clear(&cx.ctx, cx.tab_key);
+        let ruler = &mut cx.tab.overlays.ruler;
+        if ui.add_enabled(ruler.a.is_some(), egui::Button::new("Clear ruler")).clicked() {
+            ruler.clear();
             close_menu(ui);
         }
     }

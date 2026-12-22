@@ -4,19 +4,61 @@
 
 use super::*;
 
-fn alpha_body(ui: &mut Ui, _cx: &mut CardCx<'_, '_>) {
+type TestBody = fn(&mut Ui, &mut TestPage);
+type TestMenu = fn(&mut Ui, ToolbarMenu, &mut TestPage);
+type TestCheck = fn(&TestPage) -> bool;
+type TestCard = CardDef<TestBody, TestMenu, TestCheck>;
+
+#[derive(Default)]
+struct TestPage {
+    sidebar: SidebarState,
+    game: Option<GameId>,
+    ready: bool,
+}
+
+impl SidebarCx for TestPage {
+    type Body = TestBody;
+    type Menu = TestMenu;
+    type Check = TestCheck;
+
+    fn sidebar(&mut self) -> &mut SidebarState {
+        &mut self.sidebar
+    }
+
+    fn game(&self) -> Option<GameId> {
+        self.game
+    }
+
+    fn ready(&self) -> bool {
+        self.ready
+    }
+
+    fn draw(&mut self, ui: &mut Ui, body: Self::Body) {
+        body(ui, self);
+    }
+
+    fn menu(&mut self, ui: &mut Ui, at: ToolbarMenu, menu: Self::Menu) {
+        menu(ui, at, self);
+    }
+
+    fn check(&self, check: Self::Check) -> bool {
+        check(self)
+    }
+}
+
+fn alpha_body(ui: &mut Ui, _cx: &mut TestPage) {
     ui.label("alpha body");
 }
 
-fn beta_body(ui: &mut Ui, _cx: &mut CardCx<'_, '_>) {
+fn beta_body(ui: &mut Ui, _cx: &mut TestPage) {
     ui.label("beta body");
 }
 
-fn halo4_body(ui: &mut Ui, _cx: &mut CardCx<'_, '_>) {
+fn halo4_body(ui: &mut Ui, _cx: &mut TestPage) {
     ui.label("halo 4 body");
 }
 
-const ALPHA: CardDef = CardDef {
+const ALPHA: TestCard = CardDef {
     id: CardId("alpha"),
     title: "Alpha",
     icon: ButtonIcon::Home,
@@ -26,9 +68,11 @@ const ALPHA: CardDef = CardDef {
     header: None,
     body: alpha_body,
     menu: None,
+    reset: None,
+    shown: None,
 };
 
-const BETA: CardDef = CardDef {
+const BETA: TestCard = CardDef {
     id: CardId("beta"),
     title: "Beta",
     icon: ButtonIcon::View,
@@ -38,10 +82,12 @@ const BETA: CardDef = CardDef {
     header: None,
     body: beta_body,
     menu: None,
+    reset: None,
+    shown: None,
 };
 
 /// A card only Halo 4's Sapien (and H2AMP's, which is Halo 4's) has.
-const HALO4_ONLY: CardDef = CardDef {
+const HALO4_ONLY: TestCard = CardDef {
     id: CardId("halo4-only"),
     title: "Halo 4 only",
     icon: ButtonIcon::Tag,
@@ -51,10 +97,12 @@ const HALO4_ONLY: CardDef = CardDef {
     header: None,
     body: halo4_body,
     menu: None,
+    reset: None,
+    shown: None,
 };
 
 /// A card that waits for the level.
-const WAITS: CardDef = CardDef {
+const WAITS: TestCard = CardDef {
     id: CardId("waits"),
     title: "Waits",
     icon: ButtonIcon::Recent,
@@ -64,24 +112,22 @@ const WAITS: CardDef = CardDef {
     header: None,
     body: beta_body,
     menu: None,
+    reset: None,
+    shown: None,
 };
 
-const REGISTRY_UNDER_TEST: &[CardDef] = &[ALPHA, BETA, HALO4_ONLY];
+const REGISTRY_UNDER_TEST: &[TestCard] = &[ALPHA, BETA, HALO4_ONLY];
 
-fn scenario() -> TagFile {
-    TagFile::new(crate::core::bundled::locate_definitions_root().join("halo3_mcc").join("scenario.json")).unwrap()
-}
-
-/// A headless sidebar for one tab, its clock and its document.
+/// A headless sidebar with page-owned state.
 struct Harness {
     ctx: egui::Context,
     time: f64,
-    tag: TagFile,
+    pages: HashMap<String, TestPage>,
 }
 
 impl Harness {
     fn new() -> Self {
-        Harness { ctx: egui::Context::default(), time: 0.0, tag: scenario() }
+        Harness { ctx: egui::Context::default(), time: 0.0, pages: HashMap::new() }
     }
 
     /// One pass of `key`'s sidebar of `registry` for `game` on a page
@@ -90,16 +136,15 @@ impl Harness {
         &mut self,
         key: &str,
         game: Option<GameId>,
-        registry: &[CardDef],
+        registry: &[TestCard],
         width: f32,
         events: Vec<egui::Event>,
     ) -> (egui::FullOutput, SidebarOutput, SidebarLayout) {
         self.time += 1.0 / 60.0;
         let mut out = SidebarOutput::default();
         let mut layout_out = None;
-        let mut view = LevelViewInner::default();
-        let mut requests = PanelRequests::default();
-        let tag = &self.tag;
+        let page = self.pages.entry(key.to_owned()).or_default();
+        page.game = game;
         let output = crate::app::run_ui_test(
             &self.ctx,
             egui::RawInput {
@@ -111,23 +156,11 @@ impl Harness {
             },
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    let page = ui.max_rect();
-                    let state = with_tab_state::<SidebarState, _>(ui.ctx(), key, |state| state.clone());
-                    let layout = layout(&state, page);
-                    let mut cx = CardCx {
-                        ctx: ui.ctx().clone(),
-                        tab_key: key,
-                        game,
-                        tag,
-                        loaded: None,
-                        view: &mut view,
-                        edit: None,
-                        revealed: false,
-                        in_flyout: false,
-                        requests: &mut requests,
-                    };
-                    out = draw_sidebar(ui, &layout, registry, &mut cx);
-                    layout_out = Some(layout);
+                    ui.push_id(key, |ui| {
+                        let layout = layout(&page.sidebar, ui.max_rect());
+                        out = draw_sidebar(ui, &layout, registry, page);
+                        layout_out = Some(layout);
+                    });
                 });
             },
         );
@@ -135,7 +168,7 @@ impl Harness {
     }
 
     /// A left click at `at`: moved, pressed and released over three passes.
-    fn click(&mut self, key: &str, game: Option<GameId>, registry: &[CardDef], width: f32, at: egui::Pos2) {
+    fn click(&mut self, key: &str, game: Option<GameId>, registry: &[TestCard], width: f32, at: egui::Pos2) {
         self.frame(key, game, registry, width, vec![egui::Event::PointerMoved(at)]);
         let press = |pressed| egui::Event::PointerButton {
             pos: at,
@@ -149,15 +182,19 @@ impl Harness {
 
     /// Passes enough for a collapse's animation and an area's first sizing
     /// pass to finish.
-    fn settle(&mut self, key: &str, game: Option<GameId>, registry: &[CardDef], width: f32) -> egui::FullOutput {
+    fn settle(&mut self, key: &str, game: Option<GameId>, registry: &[TestCard], width: f32) -> egui::FullOutput {
         for _ in 0..30 {
             self.frame(key, game, registry, width, Vec::new());
         }
         self.frame(key, game, registry, width, Vec::new()).0
     }
 
-    fn state(&self, key: &str) -> SidebarState {
-        with_tab_state::<SidebarState, _>(&self.ctx, key, |state| state.clone())
+    fn state(&self, key: &str) -> &SidebarState {
+        &self.pages[key].sidebar
+    }
+
+    fn state_mut(&mut self, key: &str) -> &mut SidebarState {
+        &mut self.pages.entry(key.to_owned()).or_default().sidebar
     }
 }
 
@@ -213,10 +250,29 @@ fn a_card_the_game_lacks_is_absent() {
 fn a_card_that_needs_the_level_waits_for_it() {
     let mut h = Harness::new();
     let output = h.settle("a", H3, &[ALPHA, WAITS], WIDE);
-    assert!(painted(&output, "Waiting for the level…"));
+    assert!(painted(&output, "Loading…"));
     assert!(!painted(&output, "beta body"), "its body waits");
     // Control: the card that does not need the level draws its body.
     assert!(painted(&output, "alpha body"));
+}
+
+#[test]
+fn a_reveal_during_loading_reaches_the_body_when_ready() {
+    fn on_reveal(ui: &mut Ui, page: &mut TestPage) {
+        if page.sidebar.drawing.revealed {
+            ui.label("revealed");
+        }
+    }
+    let cards = [CardDef { body: on_reveal, ..WAITS }];
+    let mut h = Harness::new();
+    h.state_mut("a").reveal = Some(WAITS.id);
+    let (output, _, _) = h.frame("a", H3, &cards, WIDE, Vec::new());
+    assert!(!painted(&output, "revealed"));
+    assert_eq!(h.state("a").reveal, Some(WAITS.id));
+    h.pages.get_mut("a").unwrap().ready = true;
+    let (output, _, _) = h.frame("a", H3, &cards, WIDE, Vec::new());
+    assert!(painted(&output, "revealed"));
+    assert_eq!(h.state("a").reveal, None);
 }
 
 #[test]
@@ -245,7 +301,7 @@ fn on_the_rail_a_card_opens_in_a_flyout_that_a_click_outside_closes_unless_pinne
     let mut h = Harness::new();
     let output = h.settle("a", H3, REGISTRY_UNDER_TEST, NARROW);
     assert!(!painted(&output, "Alpha") && !painted(&output, "alpha body"), "the rail shows icons, not cards");
-    reveal(&h.ctx, "a", ALPHA.id);
+    h.state_mut("a").reveal = Some(ALPHA.id);
     h.frame("a", H3, REGISTRY_UNDER_TEST, NARROW, Vec::new());
     let output = h.settle("a", H3, REGISTRY_UNDER_TEST, NARROW);
     assert!(painted(&output, "alpha body"), "revealed in the flyout");
@@ -259,9 +315,9 @@ fn on_the_rail_a_card_opens_in_a_flyout_that_a_click_outside_closes_unless_pinne
     h.click("a", H3, REGISTRY_UNDER_TEST, NARROW, outside);
     assert_eq!(h.state("a").flyout, None, "closed by the click outside");
     // Control: pinned, the same click keeps it open.
-    reveal(&h.ctx, "a", ALPHA.id);
+    h.state_mut("a").reveal = Some(ALPHA.id);
     h.settle("a", H3, REGISTRY_UNDER_TEST, NARROW);
-    with_tab_state::<SidebarState, _>(&h.ctx, "a", |state| state.flyout_pinned = true);
+    h.state_mut("a").flyout_pinned = true;
     h.click("a", H3, REGISTRY_UNDER_TEST, NARROW, outside);
     assert_eq!(h.state("a").flyout, Some(ALPHA.id), "a pinned flyout stays");
     // Esc closes even a pinned one.
@@ -279,19 +335,20 @@ fn on_the_rail_a_card_opens_in_a_flyout_that_a_click_outside_closes_unless_pinne
 #[test]
 fn a_revealed_card_is_shown_and_opened() {
     let mut h = Harness::new();
-    with_tab_state::<SidebarState, _>(&h.ctx, "a", |state| {
+    {
+        let state = h.state_mut("a");
         state.set_hidden(BETA.id, true);
         state.set_open(&ALPHA, false);
-    });
+    }
     let output = h.settle("a", H3, REGISTRY_UNDER_TEST, WIDE);
     assert!(!painted(&output, "Beta") && !painted(&output, "alpha body"));
-    reveal(&h.ctx, "a", BETA.id);
-    reveal(&h.ctx, "a", ALPHA.id);
+    h.state_mut("a").reveal = Some(BETA.id);
+    h.state_mut("a").reveal = Some(ALPHA.id);
     let output = h.settle("a", H3, REGISTRY_UNDER_TEST, WIDE);
     // The last reveal wins: Alpha is opened, Beta stays hidden.
     assert!(painted(&output, "alpha body"));
     assert!(!painted(&output, "Beta"));
-    reveal(&h.ctx, "a", BETA.id);
+    h.state_mut("a").reveal = Some(BETA.id);
     let output = h.settle("a", H3, REGISTRY_UNDER_TEST, WIDE);
     assert!(painted(&output, "beta body"), "a hidden card comes back when revealed");
 }
@@ -299,7 +356,7 @@ fn a_revealed_card_is_shown_and_opened() {
 #[test]
 fn cards_move_and_hide_among_the_shown_and_reset_restores_sapiens_order() {
     let registry = &[ALPHA, BETA, HALO4_ONLY, WAITS];
-    let ids = |cards: Vec<&CardDef>| cards.iter().map(|card| card.id.0).collect::<Vec<_>>();
+    let ids = |cards: Vec<&TestCard>| cards.iter().map(|card| card.id.0).collect::<Vec<_>>();
     let mut state = SidebarState::default();
     assert_eq!(ids(state.shown(registry, H3)), ["alpha", "beta", "waits"], "Halo 4's card is not among Halo 3's");
     state.move_card(registry, H3, BETA.id, 1);

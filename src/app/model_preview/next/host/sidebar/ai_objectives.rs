@@ -1,48 +1,55 @@
-//! C12 AI Objectives (P2-B, view): Sapien's AI Objectives frame (dialog
-//! 282, node `aiob`) read-only. The card picks the objective and holds the
-//! window's render checks (Render Firing Points, Halo 3 on; Render Cues and
-//! Render Performances, Reach and Halo 4: `overlay::ai`'s kinds, also in the
-//! View menu); the task grid opens in a floating window (the panel draws it
-//! every frame: a lead line).
+//! AI Objectives: Sapien's AI Objectives frame (dialog 282, node `aiob`). The
+//! card picks the objective and holds the window's render checks (Render
+//! Firing Points, Halo 3 on; Render Cues and Render Performances, Reach and
+//! Halo 4: `overlay::ai`'s kinds, also in the View menu); the window itself
+//! floats over the page ([`draw_window`]). In the scenario's own pane it is
+//! the AI Objectives page's editor, else the read-only task grid.
 //!
 //! **The grid.** One row per task of the objective, in tree order: the
 //! roots (`parent` NONE), each followed by its children, siblings by
-//! `priority` then index (the census's Ctrl+Up/Down moves a task in
-//! priority, `halo3odst.md` §7); a task the walk cannot reach (a parent
-//! cycle) still gets a row, at the end. Columns per game, as each census
-//! lists them:
-//! - Halo 3: Conditions / Filter / Style / Bodies / Min Str (`halo3.md`);
-//!   ODST's list is not in its report [U]: Halo 3's is used.
+//! `priority` then index (Sapien's Ctrl+Up/Down moves a task in
+//! priority); a task the walk cannot reach (a parent cycle) still gets a
+//! row, at the end. Columns per game, as each Sapien lists them:
+//! - Halo 3: Conditions / Filter / Style / Bodies / Min Str. ODST's list is
+//!   not known: Halo 3's is used.
 //! - Reach: Task / Conditions / Filter / Attitude / Bodies / Life / Min Str /
-//!   Kungfu / #fps (`haloreach.md` §3.4).
+//!   Kungfu / #fps.
 //! - Halo 4 and H2AMP: Task / Conditions / Attitude / Bodies / Life / Min Str
-//!   / Kungfu (`halo4.md` §3.5, `halo2amp.md` §3.5).
+//!   / Kungfu.
 //!
-//! The census names the columns, not their fields. **[U] mapping**:
+//! Sapien names the columns, not their fields. Taken from the names, not
+//! read in Sapien:
 //! Conditions = the first `activation script`'s `script source`; Filter =
 //! `filter`; Style = `style`; Attitude = `attitude`; Bodies = `capacity`
 //! (lower–upper); Life = `lifetime count`; Min Str = `min strength`; Kungfu
 //! = `Kungfu count`; #fps = the firing positions in the task's areas.
 //!
 //! Selecting a row highlights that task's areas for Render Firing Points
-//! (no row: every task's). Editing tasks, Assign Zone (288), the 285
-//! accelerators that edit and the run-time context actions are P4 / out of
-//! scope; the grid's arrows move the highlight.
+//! (no row: every task's); the grid's arrows move the highlight.
 
+use std::sync::Arc;
+
+use blam_sim::scenario::scenario_ai_shapes::field_text;
+use blam_sim::scenario::scenario::PlacementSource;
 use blam_tags::game::GameId;
-use blam_tags::{TagFile, TagStruct};
+use blam_tags::objectives as obj;
+use blam_tags::{TagFile, TagKey, TagStruct};
 use eframe::egui;
 
 use super::{CardCx, CardDef, GameSet, ToolbarMenu};
-use crate::app::model_preview::next::host::state::with_tab_state;
-use blam_sim::scenario::scenario_ai_shapes::field_text;
-use crate::app::model_preview::next::overlay::ai::{CUES, OBJECTIVE_FIRING_POINTS, ObjectiveHighlight, PERFORMANCES};
-use crate::app::model_preview::next::overlay::{self, CARD_AI_OBJECTIVES, OverlayKind, count_line, with_overlay_state};
+use crate::app::editor::FieldEditContext;
+use crate::app::editor::objectives::{ObjectivesViewState, draw_objectives_window};
+use crate::app::model_preview::load::job::{JobKind, LoadJob};
+use crate::app::model_preview::next::editor::lists::{LevelList, read_layer};
+use crate::app::model_preview::next::host::level_tab::LevelTab;
+use crate::app::model_preview::next::overlay::ai::{AreaZoneFilter, CUES, OBJECTIVE_FIRING_POINTS, PERFORMANCES};
+use crate::app::model_preview::next::overlay::{self, CARD_AI_OBJECTIVES, count_line, kind_toggle};
+use crate::app::status::Status;
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu};
 use crate::app::ui_kit::style::subtle_dark;
-use crate::app::editor::FieldEditContext;
-use crate::app::editor::objectives::ObjectivesViewState;
-use crate::app::ui_kit::{CheckboxUi as _, ValueComboBox};
+use crate::app::ui_kit::{CheckboxUi as _, ThemedCheckbox, ValueComboBox};
+use crate::core::document::ContentStamp;
+use crate::core::document::ops::{ObjectiveEdit, ObjectiveOp};
 
 pub const CARD: CardDef = CardDef {
     id: CARD_AI_OBJECTIVES,
@@ -55,6 +62,8 @@ pub const CARD: CardDef = CardDef {
     header: None,
     body: draw_body,
     menu: Some(draw_menu),
+    reset: None,
+    shown: None,
 };
 
 /// A grid column.
@@ -98,7 +107,7 @@ pub fn columns(game: GameId) -> &'static [Column] {
         GameId::Halo3 | GameId::Halo3Odst => &[C::Task, C::Conditions, C::Filter, C::Style, C::Bodies, C::MinStrength],
         GameId::HaloReach => &[C::Task, C::Conditions, C::Filter, C::Attitude, C::Bodies, C::Life, C::MinStrength, C::Kungfu, C::FiringPositions],
         GameId::Halo4 | GameId::Halo2Amp => &[C::Task, C::Conditions, C::Attitude, C::Bodies, C::Life, C::MinStrength, C::Kungfu],
-        _ => &[],
+        GameId::HaloCe | GameId::Halo2 | GameId::CampaignEvolved | GameId::Halo5 => &[],
     }
 }
 
@@ -233,7 +242,7 @@ pub fn highlight_areas(root: TagStruct<'_>, objective: usize, task: Option<usize
     areas
 }
 
-/// The window's per-tab state.
+/// What the window keeps between frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ObjectivesWindow {
     pub open: bool,
@@ -248,14 +257,23 @@ pub struct ObjectivesWindow {
     pub request: Option<(usize, Option<usize>)>,
 }
 
-/// Open the window for `tab_key` (the AI card's button, the hierarchy's
-/// `aiob` node through the card's reveal).
-pub fn open(ctx: &egui::Context, tab_key: &str) {
-    with_tab_state::<ObjectivesWindow, _>(ctx, tab_key, |window| window.open = true);
-    ctx.request_repaint();
+/// Opens the tab's window (the AI card's button, the hierarchy's `aiob` node
+/// through the card's reveal).
+pub fn open(tab: &mut LevelTab) {
+    tab.cards.objectives.open = true;
+    tab.cards.layer_objective = None;
 }
 
-/// The window's area picking, per tab: while it is armed (the window open
+/// Opens the tab's window on `objective`, selecting `task` in it (a Hierarchy
+/// row of an objective or a task).
+pub fn show(tab: &mut LevelTab, objective: usize, task: Option<usize>) {
+    tab.cards.layer_objective = None;
+    let window = &mut tab.cards.objectives;
+    window.open = true;
+    window.request = Some((objective, task));
+}
+
+/// The window's area picking: while it is armed (the window open
 /// on a task, picking on, the tag editable), a click on an area in the view
 /// is kept in `clicks` for the window to add to or take from the task,
 /// rather than selecting what was clicked.
@@ -270,50 +288,128 @@ pub struct AreaPicking {
     pub clicks: Vec<(u16, u16)>,
 }
 
-/// Open the window for `tab_key` on `objective`, selecting `task` in it (a
-/// Hierarchy row of an objective or a task).
-pub fn show(ctx: &egui::Context, tab_key: &str, objective: usize, task: Option<usize>) {
-    with_tab_state::<ObjectivesWindow, _>(ctx, tab_key, |window| {
-        window.open = true;
-        window.request = Some((objective, task));
-    });
-    ctx.request_repaint();
+/// What the window's choice comes to in the document: read once per content,
+/// objective and task, not every frame.
+#[derive(Default)]
+pub(super) struct ObjectiveFacts {
+    of: Option<(ContentStamp, usize, Option<usize>)>,
+    /// The objective's name.
+    name: String,
+    /// Its zone (`zone index`), where its tasks take their areas from.
+    zone: Option<u32>,
+    /// The task's areas as `(zone, area)`, with the area type it gives each.
+    task_areas: Vec<((u16, u16), i16)>,
+    /// What Render Firing Points highlights ([`highlight_areas`]).
+    highlight: Vec<(u16, u16)>,
+    grid: Option<((ContentStamp, GameId, usize), Arc<[GridRow]>)>,
+}
+
+pub(super) struct LayerObjective {
+    owner: TagKey,
+    index: usize,
+    task: Option<usize>,
+    tag: super::Kept<Option<Arc<TagFile>>>,
+    loaded: Option<Arc<TagFile>>,
+    rows: Arc<[GridRow]>,
+}
+
+impl ObjectiveFacts {
+    fn follow(&mut self, tag: &TagFile, stamp: ContentStamp, objective: usize, task: Option<usize>) {
+        let of = Some((stamp, objective, task));
+        if self.of == of {
+            return;
+        }
+        let root = tag.root();
+        let element = obj::objective(tag, objective);
+        let grid = self.grid.take();
+        *self = ObjectiveFacts {
+            of,
+            name: element.as_ref().map(|objective| obj::text_of(objective, "name")).unwrap_or_default(),
+            zone: element.as_ref().and_then(|objective| u32::try_from(objective.read_block_index("zone index")).ok()),
+            task_areas: task_area_types(root, objective, task),
+            highlight: highlight_areas(root, objective, task),
+            grid,
+        };
+    }
+
+    fn grid(&mut self, tag: &TagFile, stamp: ContentStamp, game: GameId, objective: usize) -> Arc<[GridRow]> {
+        let key = (stamp, game, objective);
+        if let Some((_, rows)) = self.grid.as_ref().filter(|(of, _)| *of == key) {
+            return Arc::clone(rows);
+        }
+        let rows = Arc::from(grid_rows(tag.root(), game, objective));
+        self.grid = Some((key, Arc::clone(&rows)));
+        rows
+    }
 }
 
 fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
     if cx.revealed {
-        open(&cx.ctx, cx.tab_key);
+        open(cx.tab);
+        cx.ctx.request_repaint();
     }
-    let root = cx.tag.root();
-    let list = objectives(root);
-    if list.is_empty() {
-        ui.label(egui::RichText::new("The scenario has no AI objectives.").color(subtle_dark()));
-    } else {
-        let mut window = with_tab_state::<ObjectivesWindow, _>(&cx.ctx, cx.tab_key, |window| *window);
-        if objective_picker(ui, cx.tab_key, &list, &mut window) {
-            with_tab_state::<ObjectivesWindow, _>(&cx.ctx, cx.tab_key, |kept| *kept = window);
-        }
+    let list = objective_list(cx);
+    if !list.is_empty() {
+        let window = &mut cx.tab.cards.objectives;
+        objective_picker(ui, &list, window);
         count_line(ui, "Tasks", list.get(window.objective).map_or(0, |o| o.tasks));
         if ui.button(if window.open { "Show the task grid" } else { "Open the task grid" }).clicked() {
-            open(&cx.ctx, cx.tab_key);
+            open(cx.tab);
+            cx.ctx.request_repaint();
         }
+    }
+    match cx.list_rows(LevelList::Objectives) {
+        Some(rows) => {
+            let layers = rows.iter().filter(|row| row.source != PlacementSource::Scenario);
+            if layers.clone().next().is_some() {
+                egui::CollapsingHeader::new("Layer objectives").id_salt("scenario-ai-layer-objectives").show(ui, |ui| {
+                    let shown = cx.shown();
+                    let ready = cx.tab.cards.lists.rows_are_current(LevelList::Objectives) && cx.tab.rows_ready();
+                    for row in layers {
+                        let layer = shown.as_ref().and_then(|shown| shown.level.scenario.layers.iter().find(|layer| layer.source == row.source));
+                        let Some(layer) = layer else { continue };
+                        if ui.add_enabled(ready, egui::Button::new(format!("{} ({} tasks)", row.name, row.detail)))
+                            .on_hover_text(layer.key.name.as_str()).clicked()
+                        {
+                            cx.tab.cards.layer_objective = Some(LayerObjective {
+                                owner: layer.key.clone(),
+                                index: row.index as usize,
+                                task: None,
+                                tag: super::Kept::default(),
+                                loaded: None,
+                                rows: Arc::default(),
+                            });
+                            cx.tab.cards.objectives.open = true;
+                        }
+                    }
+                });
+            } else if list.is_empty() {
+                super::note(ui, "The scenario has no AI objectives.");
+            }
+        }
+        None if list.is_empty() => super::note(ui, "Reading AI objectives…"),
+        None => {}
     }
     overlay::card_toggles(ui, cx, CARD_AI_OBJECTIVES);
 }
 
 fn draw_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>) {
     overlay::card_menu(ui, menu, cx, CARD_AI_OBJECTIVES);
-    if menu == ToolbarMenu::View && cx.game.is_some_and(|game| GameSet::H3_ON.contains(game)) {
-        let mut open_now = with_tab_state::<ObjectivesWindow, _>(&cx.ctx, cx.tab_key, |window| window.open);
-        if ui.baboon_checkbox(&mut open_now, "AI Objectives window").changed() {
-            with_tab_state::<ObjectivesWindow, _>(&cx.ctx, cx.tab_key, |window| window.open = open_now);
-            close_menu(ui);
-        }
+    if menu == ToolbarMenu::View
+        && GameSet::H3_ON.admits(cx.game())
+        && ui.baboon_checkbox(&mut cx.tab.cards.objectives.open, "AI Objectives window").changed()
+    {
+        close_menu(ui);
     }
 }
 
-/// The objective combo. Whether the choice changed (the task highlight resets).
-fn objective_picker(ui: &mut egui::Ui, tab_key: &str, list: &[ObjectiveInfo], window: &mut ObjectivesWindow) -> bool {
+/// The open scenario's objectives.
+fn objective_list(cx: &mut CardCx<'_, '_>) -> Arc<Vec<ObjectiveInfo>> {
+    cx.tab.cards.objective_list.get(&cx.page, |tag| objectives(tag.root()))
+}
+
+/// The objective combo; another choice drops the task highlight.
+fn objective_picker(ui: &mut egui::Ui, list: &[ObjectiveInfo], window: &mut ObjectivesWindow) {
     let before = window.objective;
     if window.objective >= list.len() {
         window.objective = 0;
@@ -321,7 +417,7 @@ fn objective_picker(ui: &mut egui::Ui, tab_key: &str, list: &[ObjectiveInfo], wi
     let text = |i: usize| list.get(i).map_or_else(String::new, |o| format!("{i}: {} ({} tasks)", o.name, o.tasks));
     ui.horizontal(|ui| {
         ui.label("Objective");
-        ValueComboBox::from_id_salt(("scenario-ai-objective", tab_key))
+        ValueComboBox::from_id_salt("scenario-ai-objective")
             .width((ui.available_width() - 4.0).max(120.0))
             .truncate()
             .selected_text(text(window.objective))
@@ -331,156 +427,211 @@ fn objective_picker(ui: &mut egui::Ui, tab_key: &str, list: &[ObjectiveInfo], wi
                 }
             });
     });
-    let changed = window.objective != before;
-    if changed {
+    if window.objective != before {
         window.task = None;
     }
-    changed
 }
 
-/// A render check of the window, bound to the overlay kind (the same toggle
-/// as the card's and the View menu's).
-fn render_check(ui: &mut egui::Ui, ctx: &egui::Context, tab_key: &str, game: GameId, kind: &OverlayKind) {
-    if !kind.games.contains(game) {
+/// The window's render checks: the same toggles as the card's and the View
+/// menu's.
+fn render_checks(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
+    for kind in [&OBJECTIVE_FIRING_POINTS, &CUES, &PERFORMANCES] {
+        kind_toggle(ui, cx, kind.key);
+    }
+}
+
+/// The AI Objectives window of the tab, while it is open. The page calls it
+/// every frame: it also keeps Render Firing Points' highlight in step with
+/// the window's objective and task.
+///
+/// With the scenario's AI Objectives page state and the tab's edit context,
+/// the window is that page's editor, sharing its state with the page's own
+/// tab; without them (a scenario outside its own pane), the read-only task
+/// grid.
+pub fn draw_window(cx: &mut CardCx<'_, '_>, objectives: Option<&mut ObjectivesViewState>) {
+    let Some(game) = cx.game().filter(|&game| GameSet::H3_ON.contains(game)) else { return };
+    if cx.tab.cards.layer_objective.is_some() && cx.tab.cards.objectives.open {
+        clear_area_picking(cx);
+        cx.tab.overlays.objective.areas.clear();
+        draw_layer_window(cx, game);
         return;
     }
-    let mut on = with_overlay_state(ctx, tab_key, |state| state.is_on(kind));
-    if ui.baboon_checkbox(&mut on, kind.label).changed() {
-        with_overlay_state(ctx, tab_key, |state| state.set_on(kind, on));
+    // Out of the context while the window draws: its render checks take the
+    // whole of it.
+    let mut edit = cx.edit.take();
+    match (edit.as_deref_mut(), objectives) {
+        (Some(edit), Some(page)) => {
+            let editable = edit.editable;
+            edit.editable &= cx.tab.rows_ready();
+            draw_editor_window(cx, game, edit, page);
+            edit.editable = editable;
+        }
+        (None, _) | (_, None) => {
+            clear_area_picking(cx);
+            draw_grid_window(cx, game);
+        }
+    }
+    cx.edit = edit;
+    // Render Firing Points follows the window's choice.
+    let ObjectivesWindow { objective, task, .. } = cx.tab.cards.objectives;
+    cx.tab.cards.objective_facts.follow(cx.page.tag, cx.page.stamp, objective, task);
+    let highlight = &mut cx.tab.overlays.objective.areas;
+    if cx.tab.overlays.state.is_on(&OBJECTIVE_FIRING_POINTS) {
+        if *highlight != cx.tab.cards.objective_facts.highlight {
+            highlight.clone_from(&cx.tab.cards.objective_facts.highlight);
+        }
+    } else {
+        highlight.clear();
     }
 }
 
-/// The AI Objectives window for the tab, while it is open. The panel calls
-/// it every frame (a lead line); it also keeps Render Firing Points'
-/// highlight in step with the window's objective and task.
-///
-/// With the scenario's AI Objectives page state and the tab's edit context
-/// (`page`, `edit`), the window is that page's editor, sharing its state
-/// with the page's own tab; without them (a scenario outside its own pane),
-/// the read-only task grid.
-pub fn draw_window(
-    ctx: &egui::Context,
-    tab_key: &str,
-    tag: &TagFile,
-    game: Option<GameId>,
-    edit: Option<&mut FieldEditContext<'_>>,
-    page: Option<&mut ObjectivesViewState>,
-) {
-    let Some(game) = game.filter(|&game| GameSet::H3_ON.contains(game)) else { return };
-    let mut window = with_tab_state::<ObjectivesWindow, _>(ctx, tab_key, |window| *window);
-    let root = tag.root();
-    let before = window;
-    if let (Some(edit), Some(page)) = (edit, page) {
-        follow_page(&mut window, page);
-        let mut picking = with_tab_state::<AreaPicking, _>(ctx, tab_key, std::mem::take);
-        take_area_clicks(root, page, edit, &picking.clicks);
-        picking.clicks.clear();
-        if window.open {
-            let mut open = true;
-            let name = blam_tags::objectives::objective(tag, page.objective)
-                .map(|objective| blam_tags::objectives::text_of(&objective, "name"))
-                .unwrap_or_default();
-            // Opens at about two thirds of the window's width and over half
-            // its height, so the task table and the task's fields fit side
-            // by side; never smaller than 900 x 460.
-            let screen = ctx.content_rect().size();
-            let size = egui::vec2((screen.x * 0.65).max(900.0), (screen.y * 0.55).max(460.0)).min(screen * 0.95);
-            egui::Window::new("AI Objectives")
-                .id(egui::Id::unique(("scenario-ai-objectives-editor", tab_key)))
-                .open(&mut open)
-                .resizable(true)
-                .default_size(size)
-                .min_size(egui::vec2(420.0, 240.0))
-                .show(ctx, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new(if name.is_empty() { "No objective" } else { name.as_str() }).strong())
-                            .on_hover_text("Pick the objective in the Hierarchy (Objectives), or in the AI Objectives card");
-                        ui.separator();
-                        for kind in [&OBJECTIVE_FIRING_POINTS, &CUES, &PERFORMANCES] {
-                            render_check(ui, ctx, tab_key, game, kind);
-                        }
-                        ui.separator();
-                        let mut on = !picking.off;
-                        ui.add_enabled(edit.editable, crate::app::ui_kit::ThemedCheckbox::new(&mut on, "Pick areas"))
-                            .on_hover_text("With a task selected, a click on an area in the view adds it to the task's areas, or takes it out if the task has it. Reach and Halo 4: click in the area's volume; Halo 3 and ODST: click one of its firing positions.");
-                        picking.off = !on;
-                    });
-                    ui.separator();
-                    crate::app::editor::objectives::draw_objectives_window(ui, tag, page, edit);
-                });
-            window.open = open;
-        }
-        window.objective = page.objective;
-        window.synced = Some(page.objective);
-        window.task = page.selected_task();
-        picking.armed = window.open && !picking.off && edit.editable && window.task.is_some();
-        picking.zone = block(root, "ai objectives")
-            .get(page.objective)
-            .and_then(|objective| u32::try_from(objective.read_block_index("zone index")).ok());
-        // While the window is open, the view draws only that zone's areas;
-        // while a task is selected in it, it draws them even with the area
-        // checkboxes off.
-        let shown = crate::app::model_preview::next::overlay::ai::AreaZoneFilter {
-            zone: picking.zone.filter(|_| window.open),
-            editing: window.open && window.task.is_some(),
-            firing_positions: crate::app::model_preview::next::overlay::ai::AreaZoneFilter::picks_by_firing_position(game),
-        };
-        with_tab_state::<crate::app::model_preview::next::overlay::ai::AreaZoneFilter, _>(ctx, tab_key, |filter| {
-            if *filter != shown {
-                *filter = shown;
+fn clear_area_picking(cx: &mut CardCx<'_, '_>) {
+    cx.tab.cards.area_picking.armed = false;
+    cx.tab.cards.area_picking.clicks.clear();
+    cx.tab.overlays.area_zone = AreaZoneFilter::default();
+    cx.tab.overlays.task_areas.editing = false;
+    cx.tab.overlays.task_areas.areas.clear();
+}
+
+fn draw_layer_window(cx: &mut CardCx<'_, '_>, game: GameId) {
+    let (Some(shown), Some(mut objective)) = (cx.shown(), cx.tab.cards.layer_objective.take()) else { return };
+    let Some(layer) = shown.level.scenario.layers.iter().find(|layer| layer.key == objective.owner) else {
+        cx.tab.cards.objectives.open = false;
+        return;
+    };
+    let tags = cx.page.tags.clone();
+    let owner = layer.clone();
+    let mut open = true;
+    let ctx = cx.ctx.clone();
+    let result = objective.tag.get(shown.generation, || {
+        LoadJob::start(&ctx, JobKind::Small, true, move |_| {
+            read_layer(&tags.tags(), &owner).map(|tag| Some(Arc::clone(tag.arc())))
+        })
+    });
+    egui::Window::new("AI Objectives")
+        .id(egui::Id::unique(("scenario-ai-layer-objectives", cx.page.kit, cx.page.key)))
+        .open(&mut open)
+        .resizable(true)
+        .default_size(egui::vec2(640.0, 360.0))
+        .show(&ctx, |ui| {
+            render_checks(ui, cx);
+            ui.label(layer.key.name.as_str());
+            match result {
+                Some(Some(tag)) => {
+                    if objective.loaded.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &tag)) {
+                        objective.rows = Arc::from(grid_rows(tag.root(), game, objective.index));
+                        objective.loaded = Some(tag);
+                    }
+                    draw_grid(ui, game, &objective.rows, &mut objective.task);
+                }
+                Some(None) => super::note(ui, "The objective's layer could not be read."),
+                None => super::note(ui, "Reading the objective's layer…"),
             }
         });
-        // The edited task's areas colour the view's areas, as in Sapien.
-        let task_areas = crate::app::model_preview::next::overlay::ai::TaskAreaTypes {
-            editing: shown.editing,
-            areas: if shown.editing { task_area_types(root, page.objective, window.task) } else { Vec::new() },
-        };
-        with_tab_state::<crate::app::model_preview::next::overlay::ai::TaskAreaTypes, _>(ctx, tab_key, |kept| {
-            if *kept != task_areas {
-                *kept = task_areas;
-            }
-        });
-        with_tab_state::<AreaPicking, _>(ctx, tab_key, |kept| {
-            // Clicks made while this was out are kept for the next frame.
-            picking.clicks.append(&mut kept.clicks);
-            *kept = picking;
-        });
-    } else if window.open {
-        let list = objectives(root);
+    cx.tab.cards.objectives.open = open;
+    if open {
+        cx.tab.cards.layer_objective = Some(objective);
+    }
+}
+
+/// The AI Objectives page's editor in a window, with the area picking.
+fn draw_editor_window(cx: &mut CardCx<'_, '_>, game: GameId, edit: &mut FieldEditContext<'_>, page: &mut ObjectivesViewState) {
+    let tag = cx.page.tag;
+    let clicks = std::mem::take(&mut cx.tab.cards.area_picking.clicks);
+    let window = &mut cx.tab.cards.objectives;
+    if window.synced == Some(page.objective) && window.task == page.selected_task() {
+        take_area_clicks(tag.root(), page, edit, &clicks);
+    }
+    follow_page(window, page);
+    if cx.tab.cards.objectives.open {
+        cx.tab.cards.objective_facts.follow(tag, cx.page.stamp, page.objective, page.selected_task());
+        let name = cx.tab.cards.objective_facts.name.clone();
+        let ctx = cx.ctx.clone();
         let mut open = true;
+        // Opens at about two thirds of the window's width and over half
+        // its height, so the task table and the task's fields fit side
+        // by side; never smaller than 900 x 460.
+        let screen = ctx.content_rect().size();
+        let size = egui::vec2((screen.x * 0.65).max(900.0), (screen.y * 0.55).max(460.0)).min(screen * 0.95);
         egui::Window::new("AI Objectives")
-            .id(egui::Id::unique(("scenario-ai-objectives", tab_key)))
+            .id(egui::Id::unique(("scenario-ai-objectives-editor", cx.page.kit, cx.page.key)))
             .open(&mut open)
             .resizable(true)
-            .default_size(egui::vec2(640.0, 360.0))
-            .show(ctx, |ui| {
-                if list.is_empty() {
-                    ui.label(egui::RichText::new("The scenario has no AI objectives.").color(subtle_dark()));
-                    return;
-                }
-                objective_picker(ui, tab_key, &list, &mut window);
+            .default_size(size)
+            .min_size(egui::vec2(420.0, 240.0))
+            .show(&ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    for kind in [&OBJECTIVE_FIRING_POINTS, &CUES, &PERFORMANCES] {
-                        render_check(ui, ctx, tab_key, game, kind);
-                    }
+                    ui.label(egui::RichText::new(if name.is_empty() { "No objective" } else { name.as_str() }).strong())
+                        .on_hover_text("Pick the objective in the Hierarchy (Objectives), or in the AI Objectives card");
+                    ui.separator();
+                    render_checks(ui, cx);
+                    ui.separator();
+                    let picking = &mut cx.tab.cards.area_picking;
+                    let mut on = !picking.off;
+                    ui.add_enabled(edit.editable, ThemedCheckbox::new(&mut on, "Pick areas"))
+                        .on_hover_text("With a task selected, a click on an area in the view adds it to the task's areas, or takes it out if the task has it. Reach and Halo 4: click in the area's volume; Halo 3 and ODST: click one of its firing positions.");
+                    picking.off = !on;
                 });
                 ui.separator();
-                let rows = grid_rows(root, game, window.objective);
-                draw_grid(ui, tab_key, game, &rows, &mut window.task);
+                draw_objectives_window(ui, tag, page, edit);
             });
-        window.open = open;
+        cx.tab.cards.objectives.open = open;
     }
-    if window != before {
-        with_tab_state::<ObjectivesWindow, _>(ctx, tab_key, |kept| *kept = window);
+    let cards = &mut cx.tab.cards;
+    let window = &mut cards.objectives;
+    window.objective = page.objective;
+    window.synced = Some(page.objective);
+    window.task = page.selected_task();
+    cards.objective_facts.follow(tag, cx.page.stamp, window.objective, window.task);
+    let picking = &mut cards.area_picking;
+    picking.armed = window.open && !picking.off && edit.editable && window.task.is_some();
+    picking.zone = cards.objective_facts.zone;
+    // While the window is open, the view draws only that zone's areas; while
+    // a task is selected in it, it draws them even with the area checkboxes
+    // off.
+    let editing = window.open && window.task.is_some();
+    cx.tab.overlays.area_zone = AreaZoneFilter {
+        zone: picking.zone.filter(|_| window.open),
+        editing,
+        firing_positions: AreaZoneFilter::picks_by_firing_position(game),
+    };
+    // The edited task's areas color the view's areas, as in Sapien.
+    let task_areas = &mut cx.tab.overlays.task_areas;
+    task_areas.editing = editing;
+    if !editing {
+        task_areas.areas.clear();
+    } else if task_areas.areas != cards.objective_facts.task_areas {
+        task_areas.areas.clone_from(&cards.objective_facts.task_areas);
     }
-    // Render Firing Points follows the window's choice (cheap: one objective's tasks).
-    let on = with_overlay_state(ctx, tab_key, |state| state.is_on(&OBJECTIVE_FIRING_POINTS));
-    let areas = if on { highlight_areas(root, window.objective, window.task) } else { Vec::new() };
-    with_tab_state::<ObjectiveHighlight, _>(ctx, tab_key, |highlight| {
-        if highlight.areas != areas {
-            highlight.areas = areas;
-        }
-    });
+}
+
+/// The read-only task grid in a window.
+fn draw_grid_window(cx: &mut CardCx<'_, '_>, game: GameId) {
+    let mut window = cx.tab.cards.objectives;
+    if !window.open {
+        return;
+    }
+    let list = objective_list(cx);
+    let ctx = cx.ctx.clone();
+    let mut open = true;
+    egui::Window::new("AI Objectives")
+        .id(egui::Id::unique(("scenario-ai-objectives", cx.page.kit, cx.page.key)))
+        .open(&mut open)
+        .resizable(true)
+        .default_size(egui::vec2(640.0, 360.0))
+        .show(&ctx, |ui| {
+            if list.is_empty() {
+                ui.label(egui::RichText::new("The scenario has no AI objectives.").color(subtle_dark()));
+                return;
+            }
+            objective_picker(ui, &list, &mut window);
+            ui.horizontal_wrapped(|ui| render_checks(ui, cx));
+            ui.separator();
+            let rows = cx.tab.cards.objective_facts.grid(cx.page.tag, cx.page.stamp, game, window.objective);
+            draw_grid(ui, game, &rows, &mut window.task);
+        });
+    window.open = open;
+    cx.tab.cards.objectives = window;
 }
 
 /// Task `task` of objective `objective`: each of its areas as `(zone, area)`
@@ -527,14 +678,11 @@ fn take_area_clicks(root: TagStruct<'_>, page: &ObjectivesViewState, edit: &mut 
                 None => "Set the objective's zone first: its tasks take their areas from there.".to_owned(),
             };
             if let Some(status) = edit.status.as_deref_mut() {
-                *status = crate::app::status::Status::error(said);
+                *status = Status::error(said);
             }
             continue;
         }
-        edit.ops.objective_ops.push(crate::core::document::ops::ObjectiveOp {
-            objective,
-            edit: crate::core::document::ops::ObjectiveEdit::ToggleArea { task, zone: usize::from(zone), area: usize::from(area) },
-        });
+        edit.ops.objective_ops.push(ObjectiveOp { objective, edit: ObjectiveEdit::ToggleArea { task, zone: usize::from(zone), area: usize::from(area) } });
     }
 }
 
@@ -552,7 +700,7 @@ fn follow_page(window: &mut ObjectivesWindow, page: &mut ObjectivesViewState) {
 /// The task grid: a header, then a row per task (indented by depth); a click
 /// highlights a task (again: none), Up / Down move the highlight. Scrolls by
 /// its bars both ways (no wheel needed).
-pub fn draw_grid(ui: &mut egui::Ui, tab_key: &str, game: GameId, rows: &[GridRow], task: &mut Option<usize>) {
+pub fn draw_grid(ui: &mut egui::Ui, game: GameId, rows: &[GridRow], task: &mut Option<usize>) {
     if rows.is_empty() {
         ui.label(egui::RichText::new("The objective has no tasks.").color(subtle_dark()));
         return;
@@ -568,8 +716,8 @@ pub fn draw_grid(ui: &mut egui::Ui, tab_key: &str, game: GameId, rows: &[GridRow
         *task = Some(rows[next].task);
     }
     let columns = columns(game);
-    crate::app::ScrollArea::both().id_salt(("scenario-ai-objectives-grid", tab_key)).auto_shrink([false, false]).show(ui, |ui| {
-        egui::Grid::new(("scenario-ai-objectives-grid-cells", tab_key)).striped(true).num_columns(columns.len()).show(ui, |ui| {
+    crate::app::ScrollArea::both().id_salt("scenario-ai-objectives-grid").auto_shrink([false, false]).show(ui, |ui| {
+        egui::Grid::new("scenario-ai-objectives-grid-cells").striped(true).num_columns(columns.len()).show(ui, |ui| {
             for column in columns {
                 ui.strong(column.title());
             }
@@ -594,12 +742,8 @@ pub fn draw_grid(ui: &mut egui::Ui, tab_key: &str, game: GameId, rows: &[GridRow
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_sim::tag_files::test_kits::{definitions_root, kit};
     use blam_tags::TagFieldData;
-    use std::path::{Path, PathBuf};
-
-    fn definitions_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions")
-    }
 
     fn fresh(game: GameId) -> TagFile {
         TagFile::new(definitions_root().join(game.as_str()).join("scenario.json")).expect("a fresh scenario")
@@ -619,7 +763,7 @@ mod tests {
         root.field_path_mut(path).unwrap_or_else(|| panic!("{path}")).set(value).unwrap_or_else(|e| panic!("{path}: {e:?}"));
     }
 
-    /// The plan's gate: the grid has a row per task. Two objectives (four
+    /// The grid has a row per task. Two objectives (four
     /// tasks, none); a child follows its parent, siblings by priority; a
     /// parent cycle still yields every row. Control: an objective that is
     /// not there has no rows.
@@ -657,10 +801,10 @@ mod tests {
         assert_eq!(tasks, [0, 1, 2]);
     }
 
-    /// Columns per game as the census lists them; Halo 3's grid has none of
+    /// Columns per game as each Sapien lists them; Halo 3's grid has none of
     /// Reach's Attitude, Reach's has #fps, Halo 4's has no Filter or #fps.
     #[test]
-    fn columns_follow_each_games_census() {
+    fn columns_follow_each_games_sapien() {
         let titles = |game| columns(game).iter().map(|c| c.title()).collect::<Vec<_>>();
         assert_eq!(titles(GameId::Halo3), ["Task", "Conditions", "Filter", "Style", "Bodies", "Min Str"]);
         assert_eq!(titles(GameId::HaloReach), ["Task", "Conditions", "Filter", "Attitude", "Bodies", "Life", "Min Str", "Kungfu", "#fps"]);
@@ -697,6 +841,17 @@ mod tests {
         assert_eq!(highlight_areas(root, 0, None), vec![(0u16, 1u16)]);
     }
 
+    /// The scenario `path` of `game`'s kit; `None` (said) without one.
+    fn kit_scenario(game: GameId, path: &str) -> Option<Arc<TagFile>> {
+        match kit(game)?.tags().tag((b"scnr", path)) {
+            Ok(tag) => Some(Arc::clone(tag.arc())),
+            Err(error) => {
+                println!("{game:?} {path}: skipped, {error}");
+                None
+            }
+        }
+    }
+
     /// Kit levels: the grid's rows over every objective equal the tasks (counts printed).
     #[test]
     fn kit_grids_list_every_task() {
@@ -706,19 +861,7 @@ mod tests {
             (GameId::HaloReach, "levels\\solo\\m60\\m60"),
             (GameId::Halo4, "environments\\solo\\m40_invasion\\m40_chopper_design"),
         ] {
-            let tags = crate::core::test_kits::kit_tags(game);
-            if !tags.is_dir() {
-                println!("{game:?}: no kit, skipped");
-                continue;
-            }
-            let provider = crate::core::source::store::loose_tags(&tags, game, &definitions_root());
-            let tag = match provider.read_tag("scenario", path) {
-                Ok(tag) => tag,
-                Err(error) => {
-                    println!("{game:?} {path}: skipped, {error:?}");
-                    continue;
-                }
-            };
+            let Some(tag) = kit_scenario(game, path) else { continue };
             let root = tag.root();
             let list = objectives(root);
             let tasks: usize = list.iter().map(|o| o.tasks).sum();
@@ -729,57 +872,26 @@ mod tests {
     }
 
     /// Kit levels: tasks' areas read in every game with objectives (the
-    /// colours by task come from them), and each points at an area the AI
-    /// shapes draw. Prints each level's first task with areas, and where
-    /// they are, for a look on screen.
+    /// colors by task come from them), and each points at an area of a zone.
     #[test]
     fn kit_task_areas_read_in_every_game() {
-        use blam_sim::scenario::scenario_ai_shapes::read_ai_shapes;
         for (game, path) in [
             (GameId::Halo3, "levels\\solo\\030_outskirts\\030_outskirts"),
             (GameId::Halo3Odst, "levels\\atlas\\sc100\\sc100"),
             (GameId::HaloReach, "levels\\solo\\m10\\m10"),
             (GameId::Halo4, "environments\\solo\\m40_invasion\\m40_chopper_design"),
         ] {
-            let tags = crate::core::test_kits::kit_tags(game);
-            if !tags.is_dir() {
-                println!("{game:?}: no kit, skipped");
-                continue;
-            }
-            let provider = crate::core::source::store::loose_tags(&tags, game, &definitions_root());
-            let Ok(tag) = provider.read_tag("scenario", path) else {
-                println!("{game:?} {path}: skipped");
-                continue;
-            };
+            let Some(tag) = kit_scenario(game, path) else { continue };
             let root = tag.root();
-            let shapes = read_ai_shapes(root, game);
+            let zones: Vec<usize> = block(root, "zones").into_iter().map(|zone| block(zone, "areas").len()).collect();
             let mut with_areas = 0;
-            let mut printed = false;
             for (o, objective) in objectives(root).iter().enumerate() {
                 for t in 0..objective.tasks {
                     let areas = task_area_types(root, o, Some(t));
-                    if areas.is_empty() {
-                        continue;
-                    }
-                    with_areas += 1;
-                    for &((zone, area), _) in &areas {
-                        let found = shapes.zones.iter().find(|z| z.index == u32::from(zone)).and_then(|z| z.areas.iter().find(|a| a.index == u32::from(area)));
-                        assert!(found.is_some(), "{game:?} objective {o} task {t}: area ({zone}, {area}) not among the shapes");
-                    }
-                    if !printed {
-                        printed = true;
-                        let ((zone, area), _) = areas[0];
-                        let fps: Vec<_> = shapes
-                            .zones
-                            .iter()
-                            .filter(|z| z.index == u32::from(zone))
-                            .flat_map(|z| z.firing_positions.iter())
-                            .filter(|f| f.area == Some(area))
-                            .map(|f| f.point.position)
-                            .collect();
-                        let n = fps.len().max(1) as f32;
-                        let at = fps.iter().fold([0.0f32; 3], |s, p| [s[0] + p.x / n, s[1] + p.y / n, s[2] + p.z / n]);
-                        println!("{game:?}: objective {o} ({}) task {t}: areas {areas:?}; first area's points average {at:?}", objective.name);
+                    with_areas += usize::from(!areas.is_empty());
+                    for ((zone, area), _) in areas {
+                        let there = zones.get(usize::from(zone)).is_some_and(|&count| usize::from(area) < count);
+                        assert!(there, "{game:?} objective {o} task {t}: no area ({zone}, {area})");
                     }
                 }
             }

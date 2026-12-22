@@ -1,5 +1,4 @@
-//! C4 Properties (P1-F view, P3-E edit): the selected element's fields
-//! through the Tag Fields tab's own rows (`editor::draw_struct_fields_inline`),
+//! Properties: the selected element's fields through the Tag Fields tab's own rows (`editor::draw_struct_fields_inline`),
 //! so a placement, marker or volume reads and edits exactly as it does there:
 //! the same labels, block-index names, units, help, expert gate and undo.
 //!
@@ -10,59 +9,54 @@
 //!   kinds: the header only, as Sapien's multi-select keeps only the fields
 //!   the selected structs share and two different blocks share none.
 //! - **Identity, not position.** An element is read by its block path and
-//!   index in the document every frame: one deleted from under the selection
-//!   shows "no longer in the scenario", never the element that moved into its
-//!   place (P3-B rewrites the selection through the edit's remap).
-//! - **Editing (P3-E).** The rows are live when the tab's context is
-//!   editable. One element: what a row queues goes to the pane with its own
-//!   edits, coalesced as the Tag Fields tab's typing is. Several of one kind
+//!   index in the document, again whenever that changes: one deleted from
+//!   under the selection shows "no longer in the scenario", never the element
+//!   that moved into its place.
+//! - **Editing.** The rows are live when the tab's context is editable. One
+//!   element: what a row queues goes to the pane with its own edits,
+//!   coalesced as the Tag Fields tab's typing is. Several of one kind
 //!   (`multiselect_update_object.cpp`): every edit a row queued under the
 //!   anchor is copied to each other selected element ([`fan_out`]) and the
-//!   lot is one labelled step (`edit::submit_ops`, P3-B). The Tag Fields
-//!   pane's own queued ops are never touched. A merged placement shows where
-//!   it lives instead of rows (P4-F edits those).
+//!   lot is one labelled step (`edit::submit_ops`). A resource or child
+//!   scenario's rows use that document's field paths and edit context.
 //! - **Sapien's custom rows** over the field rows: the object name (a picker
 //!   over `object names`, with New name; one element only, a name being one
 //!   object's), the type (a picker over the palette), and the variant (a
 //!   picker over the object's model's variants, read from the kit). Type and
-//!   variant fan out like any row. Decal alignment, firing point height,
-//!   light editing flags and the camera point's edit flag live with their
-//!   subjects' editors (P4-C, P4-D).
+//!   variant fan out like any row.
 //! - **Expert mode** is the editor's own preference (`FieldEditContext::
 //!   expert_mode`): the card's header and Edit > Expert mode flip it on the
-//!   context, and the pane stores it in preferences after the draw (a lead
-//!   line, `notes-p1-f.md`). It unlocks the read-only fields here as in the
-//!   Tag Fields tab. Baboon has no hex-integer display mode, so there is no
-//!   Hex toggle yet (the plan's §5: P5).
+//!   context, and the pane stores it in preferences after the draw. It
+//!   unlocks the read-only fields here as in the Tag Fields tab.
 //! - **Saving** is refused, not the edit: the toolbar's badge says why a
 //!   scenario cannot be saved ([`note_unsaveable`], [`unsaveable`]).
 
 use std::borrow::Cow;
-
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use blam_sim::scenario::scenario_subjects::{ElementIndex, SubjectBlockId as EngineBlockId, row as subject_row};
+use blam_sim::effects::flare_world::FlareSourceKind;
+use blam_sim::scenario::scenario::PlacementSource;
+use blam_sim::scenario::scenario_subjects::{SubjectRef, row as subject_row};
 use blam_tags::game::GameId;
 use blam_tags::{TagFile, TagStruct};
+use blam_tags_definitions::runtime::TagReference;
 use eframe::egui;
 
-use super::palettes::{PaletteKind, palette_entries, palette_kinds};
-use super::{CardCx, CardDef, CardId, GameSet, ToolbarMenu};
+use super::palettes::{PaletteKind, palette_kinds};
+use super::{CardCx, CardDef, CardId, CardStates, GameSet, ToolbarMenu};
 use crate::app::editor::{
     BlockLabeler, EditSinks, FieldEditContext, FieldScope, RowsView, clean_field_name,
     draw_struct_fields_inline, strip_node_indices,
 };
 use crate::app::model_preview::next::editor::edit;
-use crate::app::model_preview::next::editor::selection::EditorTabState;
-use blam_sim::objects::object_placement::ObjectType;
-use blam_sim::scenario::scenario_subjects::SubjectRef;
-use blam_sim::scenario::scenario_subjects::SubjectSource;
-use crate::app::model_preview::next::host::state::with_tab_state;
+use crate::app::model_preview::next::editor::facts::{SelectionFacts, SubjectFact};
+use crate::app::model_preview::next::editor::sync::ShownLevel;
+use crate::app::model_preview::next::host::level_tab::LevelTab;
 use crate::app::ui_kit::CheckboxUi as _;
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu};
+use crate::core::document::ContentStamp;
 use crate::core::document::apply::DeferredOps;
-use crate::core::document::ops::{BlockOp, BlockEdit, FunctionDataOp, PendingFieldEdit};
+use crate::core::document::ops::{BlockEdit, BlockOp, FunctionDataOp, PendingFieldEdit};
 
 /// The card, as the sidebar's registry lists it.
 pub const CARD: CardDef = CardDef {
@@ -76,6 +70,8 @@ pub const CARD: CardDef = CardDef {
     header: Some(draw_header),
     body: draw_body,
     menu: Some(draw_menu),
+    reset: None,
+    shown: None,
 };
 
 /// The view scope the card's rows draw under: their widget ids are not the
@@ -101,7 +97,7 @@ pub enum PropertiesTarget {
         block_path: String,
         index: usize,
     },
-    /// A placement merged from another tag (a resource, a child scenario).
+    /// An element of another tag (a resource, a child scenario).
     Merged { label: String, lives_in: String },
     /// Something with no scenario element (a cluster).
     Other { label: String },
@@ -135,7 +131,7 @@ pub enum PropertiesPlan {
     /// The element shown is not in the document (deleted from under the
     /// selection, or never there).
     Missing { element_path: String, selected: usize },
-    /// A merged placement: its fields live in another tag.
+    /// Its fields live in another tag.
     Elsewhere { label: String, lives_in: String, selected: usize },
     /// Something with no scenario fields.
     Other { label: String, selected: usize },
@@ -143,11 +139,69 @@ pub enum PropertiesPlan {
     Mixed { selected: usize, kinds: usize },
 }
 
+impl PropertiesPlan {
+    /// How many elements are selected.
+    fn selected(&self) -> usize {
+        match self {
+            PropertiesPlan::Empty => 0,
+            PropertiesPlan::Element { selected, .. }
+            | PropertiesPlan::Missing { selected, .. }
+            | PropertiesPlan::Elsewhere { selected, .. }
+            | PropertiesPlan::Other { selected, .. }
+            | PropertiesPlan::Mixed { selected, .. } => *selected,
+        }
+    }
+}
+
 /// The element at `index` of the block at `block_path` under `root`, if the
 /// block has one there. A path that names no block, or an index past its
 /// end, is `None` (never another element).
 pub fn element_struct<'t>(root: TagStruct<'t>, block_path: &str, index: usize) -> Option<TagStruct<'t>> {
     root.field_path(block_path)?.as_block()?.element(index)
+}
+
+/// What the card keeps between frames.
+#[derive(Default)]
+pub(super) struct PropertiesCardState {
+    reading: Option<Kept>,
+    /// What is typed as an object's new name.
+    new_name: String,
+}
+
+/// A [`Reading`], and what it was made from.
+struct Kept {
+    facts: Arc<SelectionFacts>,
+    anchor: Option<usize>,
+    source: PlacementSource,
+    stamp: ContentStamp,
+    reading: Arc<Reading>,
+}
+
+/// The selection in one content of the document. Walks every selected
+/// element, so it is made once per selection and content.
+struct Reading {
+    plan: PropertiesPlan,
+    /// The element paths of the other selected elements that are still there:
+    /// the targets of a [`fan_out`].
+    others: Vec<String>,
+}
+
+impl Reading {
+    fn of(root: TagStruct<'_>, targets: &[PropertiesTarget], anchor: Option<usize>) -> Self {
+        let plan = plan_properties(root, targets, anchor);
+        let mut others = Vec::new();
+        if let PropertiesPlan::Element { block_path: shown, index: at, .. } = &plan {
+            others.extend(targets.iter().filter_map(|target| match target {
+                PropertiesTarget::Element { block_path, index }
+                    if (block_path, index) != (shown, at) && element_struct(root, block_path, *index).is_some() =>
+                {
+                    Some(format!("{block_path}[{index}]"))
+                }
+                _ => None,
+            }));
+        }
+        Reading { plan, others }
+    }
 }
 
 /// What the card shows for `targets` in the document under `root`, the
@@ -334,8 +388,6 @@ pub fn new_object_name_ops(root: TagStruct<'_>, element: &str, text: &str) -> Re
 
 /// What the card drew and asks for.
 pub struct PropertiesDrawn {
-    #[cfg(test)]
-    pub plan: PropertiesPlan,
     /// What the field rows queued, already copied to every other selected
     /// element when several are.
     pub row_ops: DeferredOps,
@@ -346,31 +398,37 @@ pub struct PropertiesDrawn {
     pub actions: Vec<(&'static str, DeferredOps)>,
 }
 
-/// Draw the card's contents for `targets` in `tag`, the tab's document, with
-/// its field-edit context `edit`: editable when the context is, read-only
-/// otherwise. `palettes` are the game's (for the type row). What it showed
-/// and the edits it made, which the caller hands to the edit session; the
-/// pane's own queued ops are left as they were.
-pub(in crate::app) fn draw_properties(
+/// What the custom rows take from beside the document.
+struct RowSources<'a> {
+    /// The object tag that all selected placements place, if it is one.
+    definition: Option<&'a TagReference>,
+    /// Its variants' names; `None` while they are read.
+    variants: &'a mut dyn FnMut(&TagReference) -> Option<Arc<[Arc<str>]>>,
+    new_name: &'a mut String,
+}
+
+/// Draw the card's contents for `reading`, made from `tag`, the tab's
+/// document, with its field-edit context `edit`: editable when the context
+/// is, read-only otherwise. `palettes` are the game's (for the type row). The
+/// edits it made, which the caller hands to the edit session; the pane's own
+/// queued ops are left as they were.
+fn draw_properties(
     ui: &mut egui::Ui,
     tag: &TagFile,
-    targets: &[PropertiesTarget],
-    anchor: Option<usize>,
+    reading: &Reading,
     palettes: &[PaletteKind],
+    sources: RowSources<'_>,
     edit: &mut FieldEditContext<'_>,
 ) -> PropertiesDrawn {
     let root = tag.root();
-    let plan = plan_properties(root, targets, anchor);
-    let mut drawn = PropertiesDrawn {
-        #[cfg(test)]
-        plan: plan.clone(),
-        row_ops: DeferredOps::default(), fanned: false, actions: Vec::new() };
+    let Reading { plan, others } = reading;
+    let mut drawn = PropertiesDrawn { row_ops: DeferredOps::default(), fanned: false, actions: Vec::new() };
     let weak = ui.visuals().weak_text_color();
-    let selected = targets.len();
+    let selected = plan.selected();
     if selected > 1 {
         ui.label(egui::RichText::new(format!("Instances Selected: {selected}")).strong());
     }
-    match &plan {
+    match plan {
         PropertiesPlan::Empty => {
             ui.label(egui::RichText::new("Nothing selected: click an object in the view, or an element in the Hierarchy.").color(weak));
         }
@@ -378,7 +436,7 @@ pub(in crate::app) fn draw_properties(
             ui.label(egui::RichText::new(format!("The selected element ({element_path}) is no longer in the scenario.")).color(weak));
         }
         PropertiesPlan::Elsewhere { label, lives_in, .. } => {
-            ui.label(egui::RichText::new(format!("{label} lives in {lives_in}: open that tag to see and edit its fields.")).color(weak));
+            ui.label(egui::RichText::new(format!("{label} lives in {lives_in}.")).color(weak));
         }
         PropertiesPlan::Other { label, .. } => {
             ui.label(egui::RichText::new(format!("{label} has no scenario fields.")).color(weak));
@@ -391,16 +449,6 @@ pub(in crate::app) fn draw_properties(
                 return drawn;
             };
             let element_path = format!("{block_path}[{index}]");
-            // Every other selected element still there: the fan-out's
-            // targets. One gone from under the selection is left out.
-            let others: Vec<String> = targets
-                .iter()
-                .filter_map(|target| match target {
-                    PropertiesTarget::Element { block_path, index } if element_struct(root, block_path, *index).is_some() => Some(format!("{block_path}[{index}]")),
-                    _ => None,
-                })
-                .filter(|path| *path != element_path)
-                .collect();
             let editable = edit.editable;
             let title = element_title(root, block_path, *index, edit);
             ui.label(egui::RichText::new(title).strong());
@@ -416,9 +464,9 @@ pub(in crate::app) fn draw_properties(
             let rows = custom_rows(root, element, palette);
             if !rows.is_empty() {
                 if editable {
-                    drawn.actions = draw_custom_rows_editable(ui, root, element, &element_path, &others, palette, edit);
+                    drawn.actions = draw_custom_rows_editable(ui, root, element, &element_path, others, palette, sources, edit);
                 } else {
-                    egui::Grid::new(("scenario-properties-custom", edit.tag_key)).num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+                    egui::Grid::new("scenario-properties-custom").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
                         for (label, value) in rows {
                             ui.label(egui::RichText::new(label).color(weak));
                             ui.label(value);
@@ -429,13 +477,13 @@ pub(in crate::app) fn draw_properties(
                 ui.separator();
             }
             let queued = egui::ScrollArea::vertical()
-                .id_salt(("scenario-properties-rows", edit.tag_key))
+                .id_salt("scenario-properties-rows")
                 .max_height(ROWS_MAX_HEIGHT)
                 .auto_shrink([false, true])
                 .show(ui, |ui| draw_rows(ui, element, &element_path, editable, edit))
                 .inner;
             if editable && !others.is_empty() && !queued.is_empty() {
-                drawn.row_ops = fan_out(&queued, &element_path, &others);
+                drawn.row_ops = fan_out(&queued, &element_path, others);
                 drawn.fanned = true;
             } else if editable {
                 drawn.row_ops = queued;
@@ -482,27 +530,6 @@ fn draw_rows(ui: &mut egui::Ui, element: TagStruct<'_>, element_path: &str, edit
     if editable { queued } else { DeferredOps::default() }
 }
 
-/// The variants of each object tag the card has asked about, per tab, by
-/// `group:path`: read once from the kit (the object's model's `variants`).
-#[derive(Clone, Default)]
-struct VariantCache(HashMap<String, Arc<Result<Vec<String>, String>>>);
-
-/// The variant names of the object tag `object` (group, `\` path): its
-/// model's `variants`, read from the loose kit at `tags_root`.
-pub fn model_variants(tags_root: &std::path::Path, definitions_root: &std::path::Path, game: GameId, object: (u32, &str)) -> Result<Vec<String>, String> {
-    let provider = crate::core::source::store::loose_tags(tags_root, game, definitions_root);
-    let group = blam_tags::paths::group_tag_to_extension(object.0).ok_or("the object's group has no name")?;
-    let tag = provider.read_tag(group, object.1).map_err(|error| format!("{error:?}"))?;
-    let (model_group, model_path) = blam_sim::geometry::geometry_sampling::object_struct(tag.root(), 0)
-        .and_then(|object| object.read_tag_ref_with_group("model"))
-        .filter(|(_, path)| !path.is_empty())
-        .ok_or("the object has no model")?;
-    let model_group = blam_tags::paths::group_tag_to_extension(model_group).ok_or("the model's group has no name")?;
-    let model = provider.read_tag(model_group, &model_path).map_err(|error| format!("{error:?}"))?;
-    let variants = model.root().field("variants").and_then(|field| field.as_block()).ok_or("the model has no variants block")?;
-    Ok(variants.iter().filter_map(|variant| variant.read_string_id("name")).filter(|name| !name.is_empty()).collect())
-}
-
 /// The custom rows, live: object name (one element only), type and
 /// variant (to every element of `others` too). Each change is one action.
 fn draw_custom_rows_editable(
@@ -512,13 +539,14 @@ fn draw_custom_rows_editable(
     element_path: &str,
     others: &[String],
     palette: Option<&PaletteKind>,
+    sources: RowSources<'_>,
     edit: &mut FieldEditContext<'_>,
 ) -> Vec<(&'static str, DeferredOps)> {
+    let RowSources { definition, variants, new_name } = sources;
     let mut actions = Vec::new();
     let weak = ui.visuals().weak_text_color();
     let all: Vec<String> = std::iter::once(element_path.to_owned()).chain(others.iter().cloned()).collect();
-    let salt = edit.tag_key.to_owned();
-    egui::Grid::new(("scenario-properties-custom", edit.tag_key)).num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+    egui::Grid::new("scenario-properties-custom").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
         // The object name.
         if let Some(name) = element.read_int_any("name") {
             ui.label(egui::RichText::new("Object name").color(weak));
@@ -527,7 +555,7 @@ fn draw_custom_rows_editable(
             if others.is_empty() {
                 ui.vertical(|ui| {
                     let count = root.field("object names").and_then(|f| f.as_block()).map_or(0, |b| b.len());
-                    egui::ComboBox::from_id_salt(("scenario-properties-name", &salt)).selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("scenario-properties-name").selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
                         if ui.selectable_label(current.is_none(), "NONE").clicked() {
                             actions.push(("Name object", set_field_ops(&all, "name", "-1")));
                         }
@@ -538,16 +566,15 @@ fn draw_custom_rows_editable(
                             }
                         }
                     });
-                    let id = egui::Id::unique(("scenario-properties-new-name", &salt));
-                    let mut text = ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or_default();
                     ui.horizontal(|ui| {
-                        let field = ui.add(egui::TextEdit::singleline(&mut text).hint_text("New name").desired_width(ui.available_width() - 56.0));
+                        let field = ui.add(egui::TextEdit::singleline(new_name).hint_text("New name").desired_width(ui.available_width() - 56.0));
                         let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                        if ui.add_enabled(!text.trim().is_empty(), egui::Button::new("Name")).clicked() || (enter && !text.trim().is_empty()) {
-                            match new_object_name_ops(root, element_path, &text) {
+                        let typed = !new_name.trim().is_empty();
+                        if ui.add_enabled(typed, egui::Button::new("Name")).clicked() || (enter && typed) {
+                            match new_object_name_ops(root, element_path, new_name) {
                                 Ok(ops) => {
                                     actions.push(("Name object", ops));
-                                    text.clear();
+                                    new_name.clear();
                                 }
                                 Err(why) => {
                                     if let Some(status) = edit.status.as_deref_mut() {
@@ -557,7 +584,6 @@ fn draw_custom_rows_editable(
                             }
                         }
                     });
-                    ui.data_mut(|data| data.insert_temp(id, text));
                 });
             } else {
                 let _ = ui.label(shown).on_hover_text("An object name is one object's: select a single object to name it.");
@@ -569,14 +595,18 @@ fn draw_custom_rows_editable(
             && let Some(kind) = element.read_int_any(palette.palette.index)
         {
             ui.label(egui::RichText::new("Type").color(weak));
-            let entries = palette_entries(root, palette).unwrap_or_default();
+            let entries = root.field(palette.palette.block).and_then(|field| field.as_block());
+            let count = entries.as_ref().map_or(0, |block| block.len());
             let current = usize::try_from(kind).ok();
-            let path = |i: usize| entries.get(i).and_then(|entry| entry.tag.as_ref()).map_or("NONE".to_owned(), |(_, path)| path.clone());
-            let _ = egui::ComboBox::from_id_salt(("scenario-properties-type", &salt))
+            let path = |i: usize| {
+                let entry = entries.as_ref().and_then(|block| block.element(i));
+                entry.and_then(|entry| entry.read_tag_ref_path(palette.palette.reference)).filter(|path| !path.is_empty()).unwrap_or_else(|| "NONE".to_owned())
+            };
+            let _ = egui::ComboBox::from_id_salt("scenario-properties-type")
                 .selected_text(current.map_or("NONE".to_owned(), path))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for i in 0..entries.len() {
+                    for i in 0..count {
                         if ui.selectable_label(current == Some(i), format!("{i}. {}", path(i))).clicked() && current != Some(i) {
                             actions.push(("Set type", set_field_ops(&all, palette.palette.index, &i.to_string())));
                         }
@@ -589,49 +619,29 @@ fn draw_custom_rows_editable(
         // The variant.
         if let Some(variant) = custom_rows(root, element, None).into_iter().find(|(label, _)| *label == "Variant").map(|(_, value)| value) {
             ui.label(egui::RichText::new("Variant").color(weak));
-            // The object tag of the anchor's type; the others must share it.
-            let object = palette.and_then(|palette| {
-                let kind = usize::try_from(element.read_int_any(palette.palette.index)?).ok()?;
-                root.field(palette.palette.block)?.as_block()?.element(kind)?.read_tag_ref_with_group(palette.palette.reference)
-            });
-            let same_type = palette.is_some_and(|palette| {
-                let kind = element.read_int_any(palette.palette.index);
-                others.iter().all(|other| other_struct(root, other).and_then(|e| e.read_int_any(palette.palette.index)) == kind)
-            });
             let shown = if variant.is_empty() { "default".to_owned() } else { variant.clone() };
-            match (&object, edit.tags_root, edit.definitions_root, edit.game) {
-                (Some((group, path)), Some(tags_root), Some(definitions_root), Some(game)) if same_type => {
-                    let key = format!("{group:08x}:{path}");
-                    let response = egui::ComboBox::from_id_salt(("scenario-properties-variant", &salt)).selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
-                        let ctx = ui.ctx().clone();
-                        let cached = with_tab_state::<VariantCache, _>(&ctx, &salt, |cache| cache.0.get(&key).cloned());
-                        let list = cached.unwrap_or_else(|| {
-                            let read = Arc::new(model_variants(tags_root, definitions_root, game, (*group, path.as_str())));
-                            with_tab_state::<VariantCache, _>(&ctx, &salt, |cache| cache.0.insert(key.clone(), Arc::clone(&read)));
-                            read
-                        });
-                        if ui.selectable_label(variant.is_empty(), "default").clicked() && !variant.is_empty() {
-                            actions.push(("Set variant", set_field_ops(&all, VARIANT_FIELD, "")));
+            if let Some(object) = definition.filter(|object| !object.is_none()) {
+                let response = egui::ComboBox::from_id_salt("scenario-properties-variant").selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
+                    if ui.selectable_label(variant.is_empty(), "default").clicked() && !variant.is_empty() {
+                        actions.push(("Set variant", set_field_ops(&all, VARIANT_FIELD, "")));
+                    }
+                    let Some(names) = variants(object) else {
+                        ui.label(egui::RichText::new("Reading the model's variants…").weak());
+                        return;
+                    };
+                    for name in names.iter() {
+                        if ui.selectable_label(**name == *variant, &**name).clicked() && **name != *variant {
+                            actions.push(("Set variant", set_field_ops(&all, VARIANT_FIELD, name)));
                         }
-                        match &*list {
-                            Ok(names) => {
-                                for name in names {
-                                    if ui.selectable_label(*name == variant, name).clicked() && *name != variant {
-                                        actions.push(("Set variant", set_field_ops(&all, VARIANT_FIELD, name)));
-                                    }
-                                }
-                            }
-                            Err(why) => {
-                                ui.label(egui::RichText::new(format!("No variants: {why}")).weak());
-                            }
-                        }
-                    });
-                    let _ = response.response.on_hover_text("The model's variant this object is created with");
-                }
-                _ => {
-                    let why = if !same_type { "the selected objects are of different types" } else { "the kit's tags cannot be read here" };
-                    let _ = ui.label(shown).on_hover_text(format!("Edit the variant name in the rows below: {why}."));
-                }
+                    }
+                    if names.is_empty() {
+                        ui.label(egui::RichText::new("The object's model has no variants.").weak());
+                    }
+                });
+                let _ = response.response.on_hover_text("The model's variant this object is created with");
+            } else {
+                let why = if others.is_empty() { "the object has no type" } else { "the selected objects are of different types" };
+                let _ = ui.label(shown).on_hover_text(format!("Edit the variant name in the rows below: {why}."));
             }
             ui.end_row();
         }
@@ -639,29 +649,17 @@ fn draw_custom_rows_editable(
     actions
 }
 
-/// The element at an element path (`scenery[3]`, `squads[1]/cells[0]`).
-fn other_struct<'t>(root: TagStruct<'t>, element_path: &str) -> Option<TagStruct<'t>> {
-    let (block_path, index) = element_path.strip_suffix(']')?.rsplit_once('[')?;
-    element_struct(root, block_path, index.parse().ok()?)
+/// Notes why the tab's scenario cannot be saved (`None`: it can). The page
+/// asks `core::document::value::unsaveable_reason`, which knows the tag
+/// entry's location as well as the tag.
+pub fn note_unsaveable(tab: &mut LevelTab, reason: Option<&'static str>) {
+    tab.cards.unsaveable = reason;
 }
 
-/// The save badge's reason, per tab: why the scenario's edits cannot be
-/// written back (`core::document::value::unsaveable_reason`, which asks the
-/// tag entry's location as well as the tag). The pane notes it each frame
-/// ([`note_unsaveable`], a lead line in `panel/layout.rs`), the toolbar's
-/// badge reads it ([`unsaveable`]).
-#[derive(Clone, Copy, Default)]
-struct SaveState(Option<&'static str>);
-
-/// Note why `tab_key`'s scenario cannot be saved (`None`: it can).
-pub fn note_unsaveable(ctx: &egui::Context, tab_key: &str, reason: Option<&'static str>) {
-    with_tab_state::<SaveState, _>(ctx, tab_key, |state| state.0 = reason);
-}
-
-/// Why `tab_key`'s scenario cannot be saved, as last noted, else as the tag
-/// alone says.
-pub fn unsaveable(ctx: &egui::Context, tab_key: &str, tag: &TagFile) -> Option<&'static str> {
-    with_tab_state::<SaveState, _>(ctx, tab_key, |state| state.0).or_else(|| tag.unsaveable_reason())
+/// Why the tab's scenario cannot be saved, as last noted: the toolbar's
+/// badge.
+pub fn unsaveable(tab: &LevelTab) -> Option<&'static str> {
+    tab.cards.unsaveable
 }
 
 /// The Expert toggle at the right of the card's header.
@@ -687,84 +685,180 @@ fn draw_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>) {
 }
 
 fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
-    let (subjects, anchor) = cx.tab_state::<EditorTabState, _>(|state| {
-        (state.selection.subjects().to_vec(), state.selection.anchor())
+    if !cx.tab.rows_ready() {
+        super::note(ui, "Waiting for the level's rows to catch up…");
+        return;
+    }
+    effect_flares(ui, cx);
+    let target = cx.tab.editor.selection.anchor()
+        .and_then(|anchor| cx.facts.subjects.iter().find(|fact| fact.subject == anchor))
+        .and_then(|fact| fact.target.clone());
+    let source = target.as_ref().map_or(PlacementSource::Scenario, |target| target.source);
+    let document = if let Some(target) = target.as_ref().filter(|target| target.source != PlacementSource::Scenario) {
+        let key = &target.key;
+        let document = cx.edit.as_deref().and_then(|edit| edit.open_tags).and_then(|open| {
+            let extension = blam_tags::paths::group_tag_to_extension(key.group)?;
+            open.open_document(extension, key.name.as_str())
+        });
+        let Some(document) = document else {
+            if let Some(edit) = cx.edit.as_deref_mut().filter(|edit| edit.editable && edit.open_tags.is_some()) {
+                super::note(ui, format!("Loading fields from {}…", key.name));
+                edit.out.hold_documents.push(key.clone());
+            } else {
+                super::note(ui, format!("Fields from {} are unavailable.", key.name));
+            }
+            return;
+        };
+        Some(document)
+    } else {
+        None
+    };
+    let (tag, stamp) = document.as_ref().map_or((cx.page.tag.as_ref(), cx.page.stamp), |document| {
+        let (document_id, revision) = document.revision;
+        (document.tag, ContentStamp { document: document_id, revision })
     });
-    let anchor = anchor.and_then(|anchor| subjects.iter().position(|subject| *subject == anchor));
-    let targets: Vec<PropertiesTarget> = subjects.iter().map(|subject| target_of(cx, subject)).collect();
-    let tag = cx.tag;
-    let palettes = cx.game.map(palette_kinds).unwrap_or_default();
+    let group = target.as_ref().map_or(u32::from_be_bytes(*b"scnr"), |target| target.key.group);
+    let reading = reading(cx, source, tag, stamp);
+    let palettes = cx.game().map(palette_kinds).unwrap_or_default();
+    let (shown, facts) = (cx.shown(), Arc::clone(&cx.facts));
+    let (tags, game) = (cx.page.tags, cx.page.game);
+    let CardStates { lists, properties, .. } = &mut cx.tab.cards;
+    if let Some(shown) = &shown {
+        lists.follow(shown);
+    }
+    let sources = RowSources {
+        definition: facts.definition.as_ref(),
+        variants: &mut |object| lists.variants(&cx.ctx, tags, object),
+        new_name: &mut properties.new_name,
+    };
     let Some(edit) = cx.edit.as_deref_mut() else {
-        // No tab context (a headless view): rows drawn from the document
-        // alone, read-only.
+        // Nothing can be written now: rows drawn from the document alone,
+        // read-only.
         let mut sinks = EditSinks::default();
-        let mut edit = FieldEditContext::read_only(&mut sinks, PROPERTIES_SCOPE, cx.tab_key);
-        edit.game = cx.game;
-        edit.group_tag = u32::from_be_bytes(*b"scnr");
+        let mut edit = FieldEditContext::read_only(&mut sinks, PROPERTIES_SCOPE, cx.page.key);
+        edit.game = game;
+        edit.group_tag = group;
         edit.root = Some(tag.root());
-        draw_properties(ui, tag, &targets, anchor, &palettes, &mut edit);
+        draw_properties(ui, tag, &reading, &palettes, sources, &mut edit);
         return;
     };
-    let drawn = draw_properties(ui, tag, &targets, anchor, &palettes, edit);
-    if drawn.fanned {
-        // Several elements: one labelled step through the edit session.
-        // A refusal is logged by the session.
-        let _ = edit::submit_ops(cx, EDIT_LABEL, drawn.row_ops);
-    } else if let Some(edit) = cx.edit.as_deref_mut() {
+    let drawn = if let Some(document) = document.as_ref() {
+        let mut sinks = EditSinks::default();
+        let mut fields = FieldEditContext::read_only(&mut sinks, PROPERTIES_SCOPE, &document.key);
+        fields.kit = edit.kit;
+        fields.root = Some(tag.root());
+        fields.group_tag = group;
+        fields.game = game;
+        fields.document_revision = document.revision;
+        fields.definitions_root = edit.definitions_root;
+        fields.names = edit.names;
+        fields.tags_root = edit.tags_root;
+        fields.kit_layout = edit.kit_layout;
+        fields.open_tags = edit.open_tags;
+        fields.tags = edit.tags;
+        fields.thumbnails = edit.thumbnails;
+        fields.editable = edit.editable;
+        fields.structure_locked = edit.structure_locked;
+        fields.expert_mode = edit.expert_mode;
+        fields.status = edit.status.as_deref_mut();
+        fields.buffers = &mut *edit.buffers;
+        fields.out = &mut *edit.out;
+        ui.push_id(stamp.document, |ui| draw_properties(ui, tag, &reading, &palettes, sources, &mut fields)).inner
+    } else {
+        draw_properties(ui, tag, &reading, &palettes, sources, edit)
+    };
+    if (drawn.fanned || source != PlacementSource::Scenario) && !drawn.row_ops.is_empty() {
+        let _ = edit::submit_ops(cx, EDIT_LABEL, source, drawn.row_ops);
+    } else if source == PlacementSource::Scenario && let Some(edit) = cx.edit.as_deref_mut() {
         // One element: with the pane's own edits, coalesced as typing in
         // the Tag Fields tab is.
         merge_ops(edit.ops, drawn.row_ops);
     }
     for (label, ops) in drawn.actions {
-        let _ = edit::submit_ops(cx, label, ops);
+        let _ = edit::submit_ops(cx, label, source, ops);
     }
+}
+
+fn effect_flares(ui: &mut egui::Ui, cx: &CardCx<'_, '_>) {
+    if !GameSet::H4.admits(cx.game()) || cx.facts.subjects.is_empty() {
+        return;
+    }
+    let Some(shown) = &cx.tab.shown else { return };
+    let mut flares = shown.world.sim.effects.flares.iter().filter(|flare| {
+        flare.source == FlareSourceKind::Effect
+            && flare.object.is_some_and(|object| cx.facts.subjects.iter().any(|fact| fact.object == Some(object)))
+    }).peekable();
+    if flares.peek().is_some() {
+        egui::CollapsingHeader::new("Active effect flares").show(ui, |ui| {
+            for flare in flares {
+                let path = &flare.definition.tag.path;
+                ui.label(super::leaf(path)).on_hover_text(path.as_str());
+            }
+        });
+    }
+}
+
+/// The selection as the document has it now.
+fn reading(cx: &mut CardCx<'_, '_>, source: PlacementSource, tag: &TagFile, stamp: ContentStamp) -> Arc<Reading> {
+    let anchor = cx.tab.editor.selection.anchor();
+    let anchor = anchor.and_then(|anchor| cx.facts.subjects.iter().position(|fact| fact.subject == anchor));
+    let kept = &cx.tab.cards.properties.reading;
+    if let Some(kept) = kept.as_ref().filter(|kept| Arc::ptr_eq(&kept.facts, &cx.facts) && kept.anchor == anchor && kept.source == source && kept.stamp == stamp) {
+        return Arc::clone(&kept.reading);
+    }
+    let shown = cx.shown();
+    let targets: Vec<PropertiesTarget> = cx.facts.subjects.iter().map(|fact| target_of(source, cx.game(), shown.as_deref(), fact)).collect();
+    let reading = Arc::new(Reading::of(tag.root(), &targets, anchor));
+    let facts = Arc::clone(&cx.facts);
+    cx.tab.cards.properties.reading = Some(Kept { facts, anchor, source, stamp, reading: Arc::clone(&reading) });
+    reading
 }
 
 /// What the card reads for one selected subject.
-fn target_of(cx: &CardCx<'_, '_>, subject: &SubjectRef) -> PropertiesTarget {
-    let merged = |i: u16| -> String {
-        cx.loaded
-            .as_ref()
-            .and_then(|loaded| edit::subject_merges(loaded).sources.get(usize::from(i)).map(|source| format!("{}.{}", source.path, source.group)))
-            .unwrap_or_else(|| "another tag".to_owned())
-    };
-    match *subject {
-        SubjectRef::Placement { source: SubjectSource::Merged(i), .. } | SubjectRef::Element { source: SubjectSource::Merged(i), .. } => {
-            PropertiesTarget::Merged { label: subject.label(), lives_in: merged(i) }
+fn target_of(owner: PlacementSource, game: Option<GameId>, shown: Option<&ShownLevel>, fact: &SubjectFact) -> PropertiesTarget {
+    let subject = &fact.subject;
+    let other = || PropertiesTarget::Other { label: subject.label() };
+    match subject {
+        // Its number says that the game made the row, not a tag.
+        SubjectRef::Placement { block_index, .. } if u16::try_from(*block_index).is_err() => return other(),
+        SubjectRef::Placement { .. } | SubjectRef::Element { .. } | SubjectRef::Cluster { .. } => {}
+    }
+    match fact.target.as_ref().map(|target| target.source).or_else(|| subject.source()) {
+        None => other(),
+        Some(source) if source == owner => {
+            // An element made a moment ago is in the document and not yet in
+            // the level: its path is the subject table's then.
+            let path = fact.path.as_deref().map(Cow::Borrowed).or_else(|| {
+                if source != PlacementSource::Scenario {
+                    return None;
+                }
+                let row = subject_row(game?, subject.block_id()?)?;
+                Some(Cow::Owned(row.element_path(&subject.element_index()?)))
+            });
+            path.as_deref().and_then(split_element_path).map_or_else(other, |(block_path, index)| PropertiesTarget::element(block_path, index))
         }
-        SubjectRef::Cluster { .. } => PropertiesTarget::Other { label: subject.label() },
-        SubjectRef::Placement { source: SubjectSource::Scenario, kind, block_index } => {
-            match placement_block_path(cx.game, kind) {
-                Some(block_path) => PropertiesTarget::element(block_path, block_index as usize),
-                None => PropertiesTarget::Other { label: subject.label() },
-            }
-        }
-        SubjectRef::Element { source: SubjectSource::Scenario, block, index } => {
-            match element_block_path(cx.game, block, index) {
-                Some((block_path, index)) => PropertiesTarget::element(block_path, index),
-                None => PropertiesTarget::Other { label: subject.label() },
-            }
+        Some(source) => {
+            let lives_in = shown.map_or_else(
+                || "another tag".to_owned(),
+                |shown| {
+                    let key = fact.target.as_ref().map(|target| &target.key)
+                        .or_else(|| shown.level.scenario.layers.get(source.layer()).map(|layer| &layer.key));
+                    key.map_or_else(
+                        || "another tag".to_owned(),
+                        |key| format!("{}.{}", key.name, blam_tags::paths::group_tag_to_extension(key.group).unwrap_or("tag")),
+                    )
+                },
+            );
+            PropertiesTarget::Merged { label: fact.name.to_string(), lives_in }
         }
     }
 }
 
-/// The document block path of a scenario placement of `kind`: the engine
-/// subject table's row for it (P1-E), the same `(block, palette)` names
-/// `read_placements` reads.
-fn placement_block_path(game: Option<GameId>, kind: ObjectType) -> Option<String> {
-    let row = subject_row(game?, EngineBlockId::Object(kind))?;
-    // A placement block is one hop from the root.
-    (row.depth() == 1).then(|| row.block[0].to_owned())
-}
-
-/// The document block path and index of a marker, volume or AI element:
-/// the engine subject table's row for its block id (P1-E), with the
-/// parents' indices for a nested row (`squads[3]/spawn points`, 1).
-fn element_block_path(game: Option<GameId>, block: EngineBlockId, index: ElementIndex) -> Option<(String, usize)> {
-    let row = subject_row(game?, block)?;
-    let path = row.element_path(&index); // "squads[3]/spawn points[1]"
-    let (block_path, _) = path.rsplit_once('[')?;
-    Some((block_path.to_owned(), index.own() as usize))
+/// The block path and index of an element path: `squads[3]/spawn points[1]`
+/// is element 1 of `squads[3]/spawn points`.
+fn split_element_path(path: &str) -> Option<(&str, usize)> {
+    let (block_path, index) = path.strip_suffix(']')?.rsplit_once('[')?;
+    Some((block_path, index.parse().ok()?))
 }
 
 #[cfg(test)]
@@ -781,6 +875,31 @@ mod tests {
         TagFile::new(locate_definitions_root().join("halo3_mcc/scenario.json")).unwrap()
     }
 
+    #[test]
+    fn a_resource_selection_uses_its_own_field_path() {
+        use blam_sim::scenario::scenario_edit::{TagRole, WriteTarget};
+        use blam_sim::scenario::scenario_subjects::{ElementIndex, SubjectBlockId};
+        use blam_tags::{StoreId, TagKey, TagName};
+
+        let source = PlacementSource::Merged(1);
+        let fact = SubjectFact {
+            subject: SubjectRef::element(source, SubjectBlockId::PlayerStartingLocation, ElementIndex::new(&[1])),
+            slot: None,
+            object: None,
+            name: Arc::from("Start 1"),
+            target: Some(WriteTarget {
+                source,
+                key: TagKey { store: StoreId::of(std::path::Path::new("."), None, None), group: u32::from_be_bytes(*b"scnr"), name: TagName::new("child") },
+                role: TagRole::Scenario,
+                editing_bsp: None,
+            }),
+            pose: None,
+            path: Some(Arc::from("player starting locations[1]")),
+        };
+        assert_eq!(target_of(source, Some(GameId::Halo4), None, &fact), PropertiesTarget::element(STARTS, 1));
+        assert!(matches!(target_of(PlacementSource::Scenario, Some(GameId::Halo4), None, &fact), PropertiesTarget::Merged { .. }));
+    }
+
     fn add(tag: &mut TagFile, block: &str, count: usize) {
         let mut root = tag.root_mut();
         let mut field = root.field_mut(block).unwrap();
@@ -792,6 +911,12 @@ mod tests {
 
     fn set(tag: &mut TagFile, path: &str, value: TagFieldData) {
         tag.root_mut().field_path_mut(path).unwrap_or_else(|| panic!("{path}")).set(value).unwrap();
+    }
+
+    /// The card's contents with nothing read from beside the document.
+    fn draw_with(ui: &mut egui::Ui, tag: &TagFile, reading: &Reading, palettes: &[PaletteKind], edit: &mut FieldEditContext<'_>) -> PropertiesDrawn {
+        let sources = RowSources { definition: None, variants: &mut |_| None, new_name: &mut String::new() };
+        draw_properties(ui, tag, reading, palettes, sources, edit)
     }
 
     /// One pass of the card over `targets`, wide enough that no label is
@@ -822,7 +947,9 @@ mod tests {
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let palettes = palette_kinds(GameId::Halo3);
-                    plan = Some(draw_properties(ui, tag, targets, None, &palettes, &mut edit).plan);
+                    let reading = Reading::of(tag.root(), targets, None);
+                    draw_with(ui, tag, &reading, &palettes, &mut edit);
+                    plan = Some(reading.plan);
                 });
             },
         );
@@ -1074,19 +1201,34 @@ mod tests {
         assert!(rows.contains(&("Object name", "crate_a".to_owned())), "{rows:?}");
     }
 
-    /// The badge reads the reason the pane noted for the tab, else the
-    /// tag's own; another tab keeps its own.
+    /// The badge reads the reason noted for the tab, until it is taken back.
     #[test]
-    fn the_save_badge_reads_the_noted_reason_per_tab() {
-        let ctx = egui::Context::default();
-        let tag = scenario();
-        assert_eq!(unsaveable(&ctx, "a", &tag), tag.unsaveable_reason());
-        note_unsaveable(&ctx, "a", Some("read out of a monolithic build"));
-        assert_eq!(unsaveable(&ctx, "a", &tag), Some("read out of a monolithic build"));
-        // The control: the other tab was not told.
-        assert_eq!(unsaveable(&ctx, "b", &tag), tag.unsaveable_reason());
-        note_unsaveable(&ctx, "a", None);
-        assert_eq!(unsaveable(&ctx, "a", &tag), tag.unsaveable_reason());
+    fn the_save_badge_reads_the_noted_reason() {
+        let mut tab = LevelTab::default();
+        assert_eq!(unsaveable(&tab), None);
+        note_unsaveable(&mut tab, Some("read out of a monolithic build"));
+        assert_eq!(unsaveable(&tab), Some("read out of a monolithic build"));
+        note_unsaveable(&mut tab, None);
+        assert_eq!(unsaveable(&tab), None);
+    }
+
+    /// The fan-out goes to the other elements that are still there: neither
+    /// the one shown nor one deleted from under the selection.
+    #[test]
+    fn the_others_are_the_selected_elements_still_there() {
+        let mut tag = scenario();
+        add(&mut tag, STARTS, 3);
+        let targets = [0, 2, 7].map(|index| PropertiesTarget::element(STARTS, index));
+        let reading = Reading::of(tag.root(), &targets, Some(1));
+        assert_eq!(reading.plan, PropertiesPlan::Element { block_path: STARTS.to_owned(), index: 2, selected: 3 });
+        assert_eq!(reading.others, [format!("{STARTS}[0]")]);
+    }
+
+    #[test]
+    fn an_element_path_splits_at_its_own_index() {
+        assert_eq!(split_element_path("scenery[12]"), Some(("scenery", 12)));
+        assert_eq!(split_element_path("squads[3]/spawn points[1]"), Some(("squads[3]/spawn points", 1)));
+        assert_eq!(split_element_path("squads[3]/name"), None);
     }
 
     /// Editable, untouched: the card hands nothing on and the pane's own
@@ -1108,7 +1250,7 @@ mod tests {
         let mut drawn = None;
         crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                drawn = Some(draw_properties(ui, &tag, &targets, None, &[], &mut edit));
+                drawn = Some(draw_with(ui, &tag, &Reading::of(tag.root(), &targets, None), &[], &mut edit));
             });
         });
         let drawn = drawn.unwrap();

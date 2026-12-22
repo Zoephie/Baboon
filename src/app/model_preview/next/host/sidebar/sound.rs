@@ -1,32 +1,27 @@
-//! C16 Sound (P2-D, view): sound scenery with its distances, acoustic
-//! spaces (Halo 3, ODST), acoustic sectors and transitions and atmosphere /
-//! weather dumplings (Reach, Halo 4), their overlay toggles
+//! Sound: the scene's sound (its switch and preview settings, and what the
+//! page's playback world is doing), the selected object's sounds to try
+//! (`crate::app::audio::scene`); then sound scenery with its distances,
+//! acoustic spaces (Halo 3, ODST), acoustic sectors and transitions and
+//! atmosphere / weather dumplings (Reach, Halo 4), their overlay toggles
 //! (`overlay::sound`), and audition (a Baboon extra): the selected sound
-//! scenery's looping sound plays through Baboon's sound player
-//! (`editor::draw_sound_looping_player`, the player a `sound_looping` tag's
-//! own tab shows; it follows the default output device). Editing (height
-//! handle, import) is P4's; Enable acoustic is a P5 owner call.
-//!
-//! Scene sound (the unified sound engine, `crate::app::audio::scene`): its
-//! toggle and preview settings, and what the tab's playback world is doing
-//! (owners making sound, their tracks, live requests, the environment, the
-//! session's requests by state and recent outcomes with their reasons), and
-//! the selected placed object's animation audition (a preview override).
+//! scenery's looping sound plays through Baboon's sound player, the one a
+//! `sound_looping` tag's own tab shows.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
+use blam_sim::animations::clip_poses::ObjectClips;
+use blam_sim::objects::object_placement::ObjectIndex;
+use blam_sim::sound::sound_acoustics_definitions::AcousticKind;
+use blam_sim::sound::sound_scenery::{SoundData, SoundSceneryMarker};
+use blam_sim::tag_files::TagKit;
 use blam_tags::TagFile;
 use eframe::egui;
 
-use super::lighting::{leaf, note, subject_rows};
-use super::{CardCx, CardDef, GameSet, ToolbarMenu};
-use crate::app::model_preview::next::editor::selection::EditorTabState;
-use blam_sim::scenario::scenario_subjects::SubjectRef;
-use crate::app::model_preview::next::overlay::lights;
-use blam_sim::sound::sound_acoustics_definitions::AcousticKind;
-use blam_sim::sound::sound_scenery::{SoundData, SoundSceneryMarker};
+use super::{CardCx, CardDef, GameSet, ToolbarMenu, element_rows, leaf, note, subject_rows};
+use crate::app::audio::scene::{draw_object_sounds, draw_scene_sound};
+use crate::app::model_preview::load::job::{JobKind, LoadJob};
 use crate::app::model_preview::next::overlay::sound;
-use crate::app::model_preview::next::overlay::{self, CARD_SOUND, count_line, element_list, element_text};
+use crate::app::model_preview::next::overlay::{self, CARD_SOUND, OverlayDataCx, count_line, element_text};
 use crate::app::ui_kit::button_icons::ButtonIcon;
 
 pub const CARD: CardDef = CardDef {
@@ -39,85 +34,98 @@ pub const CARD: CardDef = CardDef {
     header: None,
     body: draw_body,
     menu: Some(draw_menu),
+    reset: None,
+    shown: None,
 };
 
-/// The looping sound loaded for audition: its path and the tag (or why it
-/// did not read).
-type Audition = Option<(String, Result<TagFile, String>)>;
+/// What the card keeps between frames.
+#[derive(Default)]
+pub(super) struct SoundCardState {
+    /// The clips of the level's animation graphs, and the level's generation
+    /// they were opened at.
+    clips: Option<(u64, ObjectClips)>,
+    audition: Option<Audition>,
+}
 
-/// The tab's audition slot (the tag lives behind a lock: tab state must be
-/// `Sync`).
-#[derive(Clone, Default)]
-struct AuditionState(Arc<Mutex<Audition>>);
+impl SoundCardState {
+    fn clips(&mut self, generation: u64, tags: &TagKit) -> ObjectClips {
+        if let Some((of, clips)) = &self.clips
+            && *of == generation
+        {
+            return clips.clone();
+        }
+        let clips = ObjectClips::new(&tags.tags());
+        self.clips = Some((generation, clips.clone()));
+        clips
+    }
+}
 
-fn start(cx: &CardCx<'_, '_>, force: bool) {
-    let Some(loaded) = cx.loaded.clone() else { return };
-    let tags_root = cx.edit.as_ref().and_then(|edit| edit.tags_root);
-    let definitions_root = cx.edit.as_ref().and_then(|edit| edit.definitions_root);
-    sound::start_read(&cx.ctx, cx.tab_key, &loaded, force, || lights::request_for(&loaded, tags_root, definitions_root, cx.tag));
+/// The looping sound picked for audition.
+struct Audition {
+    path: String,
+    tag: AuditionTag,
+}
+
+enum AuditionTag {
+    Reading(LoadJob<Arc<TagFile>>),
+    Read(Result<Arc<TagFile>, String>),
+}
+
+impl Audition {
+    fn start(ctx: &egui::Context, tags: &TagKit, path: &str) -> Self {
+        let (tags, name) = (tags.clone(), path.to_owned());
+        let job = LoadJob::start(ctx, JobKind::Small, true, move |_| Ok(Arc::clone(tags.tags().tag((b"lsnd", name.as_str()))?.arc())));
+        Audition { path: path.to_owned(), tag: AuditionTag::Reading(job) }
+    }
+
+    /// The tag, or why it did not read; `None` while it is read.
+    fn tag(&mut self) -> Option<&Result<Arc<TagFile>, String>> {
+        if let AuditionTag::Reading(job) = &mut self.tag {
+            let answer = job.poll()?;
+            self.tag = AuditionTag::Read(answer.map_err(|error| error.to_string()));
+        }
+        match &self.tag {
+            AuditionTag::Reading(_) => None,
+            AuditionTag::Read(read) => Some(read),
+        }
+    }
 }
 
 fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
-    start(cx, true);
     overlay::card_toggles(ui, cx, CARD_SOUND);
-    draw_scene_sound(ui, cx);
-    let Some(loaded) = cx.loaded.clone() else { return };
-    let Some(data) = sound::data(&cx.ctx, &loaded) else {
-        if cx.edit.as_ref().and_then(|edit| edit.tags_root).is_none() {
-            note(ui, "The sound scenery's sounds are read from the kit's tags folder, which this tab has none of.");
-        } else {
-            note(ui, "Reading the sound scenery's sounds…");
-        }
+    ui.separator();
+    let game = cx.game();
+    draw_scene_sound(ui, &mut cx.tab.sound, game);
+    draw_selected_object(ui, cx);
+    ui.separator();
+    let Some(shown) = cx.shown() else { return };
+    let read = sound::sound(&mut cx.tab.overlays, &OverlayDataCx { ctx: &cx.ctx, shown: &shown, tags: cx.page.tags });
+    match read {
+        Some(data) => draw_data(ui, cx, &data),
+        None => note(ui, "Reading the sound scenery's sounds…"),
+    }
+}
+
+/// What the selected object can be made to sound like. Not while the rows of
+/// the document and the level differ: the object could be another one.
+fn draw_selected_object(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
+    if !cx.tab.rows_ready() {
         return;
-    };
-    draw_data(ui, cx, &data);
+    }
+    let (Some(object), Some(shown)) = (selected_object(cx), cx.shown()) else { return };
+    let clips = cx.tab.cards.sound.clips(shown.generation, cx.page.tags);
+    draw_object_sounds(ui, &mut cx.tab.sound, object, &clips);
 }
 
-/// The Scene sound section: the tab's playback world is keyed by its kit and
-/// tag (none in a headless view, which plays nothing).
-fn draw_scene_sound(ui: &mut egui::Ui, cx: &CardCx<'_, '_>) {
-    use crate::app::audio::scene;
-    ui.separator();
-    let key = cx.edit.as_ref().and_then(|edit| edit.kit).map(|kit| scene::PlaybackKey { kit, key: cx.tab_key.to_owned() });
-    scene::draw_scene_sound(ui, key.as_ref(), cx.game);
-    if let (Some(key), Some(loaded)) = (&key, &cx.loaded) {
-        let rows_ready = cx.view.rows_ready() && !super::super::panel::placement_rows_pending(&cx.ctx, cx.tab_key);
-        let object = if rows_ready { selected_level_object(cx) } else { None };
-        let pose_stamp = cx.edit.as_ref().and_then(|edit| {
-            let game = cx.game.filter(|&game| game == blam_tags::game::GameId::Halo2)?;
-            Some(scene::PoseDocuments::of(game, edit.tags_root?, edit.sound.pose_documents).stamp(0))
-        });
-        scene::draw_animation_audition(ui, key, object, rows_ready.then_some(loaded.id), pose_stamp);
-    }
-    ui.separator();
-}
-
-/// The level object (`Level::objects` index) the selection's anchor is, if
-/// it is a placed object the level created.
-fn selected_level_object(cx: &CardCx<'_, '_>) -> Option<u32> {
-    let anchor = cx.tab_state::<EditorTabState, _>(|editor| editor.selection.anchor())?;
-    let SubjectRef::Placement { source, kind, block_index } = anchor else { return None };
-    let loaded = cx.loaded.as_ref()?;
-    let level = &loaded.level;
-    let index = level.objects.iter().position(|object| {
-        level.scenario.placements.get(object.placement as usize).is_some_and(|p| {
-            p.kind == kind && p.block_index == block_index && blam_sim::scenario::scenario_subjects::SubjectSource::from(p.source) == source
-        })
-    })?;
-    if let Some(patch) = cx.view.live.patch(loaded) {
-        let placement = level.objects[index].placement;
-        let original = level.scenario.placements.get(placement as usize)?;
-        let edited = patch.placements.get(placement as usize)?;
-        if patch.deleted.contains(&placement) || original.definition != edited.definition || original.variant != edited.variant {
-            return None;
-        }
-    }
-    u32::try_from(index).ok()
+/// The object the selection's anchor is, if it is a placement that the level
+/// created.
+fn selected_object(cx: &CardCx<'_, '_>) -> Option<ObjectIndex> {
+    let anchor = cx.tab.editor.selection.anchor()?;
+    cx.facts.subjects.iter().find(|fact| fact.subject == anchor)?.object
 }
 
 /// A sound scenery's row text: its distances as the engine resolves them
-/// (`overlay::sound::resolve_scenery_distances`, class defaults included),
-/// so one with none resolved says so rather than "not read".
+/// (class defaults included), so one with none resolved says so.
 fn scenery_summary(s: &SoundSceneryMarker) -> String {
     if s.distance.is_none() && s.definition.is_some() {
         return "no distance resolves (its sounds and classes give no maximum)".to_owned();
@@ -125,26 +133,17 @@ fn scenery_summary(s: &SoundSceneryMarker) -> String {
     s.summary()
 }
 
-/// The sound scenery the selection's anchor is, if it is one.
-fn selected_scenery<'d>(cx: &CardCx<'_, '_>, data: &'d SoundData) -> Option<&'d SoundSceneryMarker> {
-    let anchor = cx.tab_state::<EditorTabState, _>(|editor| editor.selection.anchor())?;
-    data.scenery.iter().find(|s| s.subject == anchor)
-}
-
-fn draw_data(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, data: &Arc<SoundData>) {
+fn draw_data(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, data: &SoundData) {
     count_line(ui, "Sound scenery", data.scenery.len());
-    let rows: Vec<(SubjectRef, String, [f32; 3])> = data
-        .scenery
-        .iter()
-        .map(|s| {
-            let index = s.subject.index().unwrap_or(0);
-            let name = s.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("sound scenery {index}"));
-            let definition = s.definition.as_deref().map_or(String::new(), |d| format!(" · {}", leaf(d)));
-            (s.subject, format!("{name}: {}{definition}", scenery_summary(s)), s.position)
-        })
-        .collect();
-    egui::CollapsingHeader::new("Sound scenery").id_salt(("scenario-sound-scenery", cx.tab_key)).default_open(true).show(ui, |ui| {
-        subject_rows(ui, cx, "sound-scenery", &rows);
+    let row = |at: usize| {
+        let s = &data.scenery[at];
+        let index = s.subject.index().unwrap_or(0);
+        let name = s.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("sound scenery {index}"));
+        let definition = s.definition.as_deref().map_or(String::new(), |d| format!(" · {}", leaf(d)));
+        (s.subject, format!("{name}: {}{definition}", scenery_summary(s)))
+    };
+    egui::CollapsingHeader::new("Sound scenery").id_salt("scenario-sound-scenery").default_open(true).show(ui, |ui| {
+        subject_rows(ui, cx, "sound-scenery", data.scenery.len(), &row);
     });
     draw_audition(ui, cx, data);
     for kind in [AcousticKind::Space, AcousticKind::Sector, AcousticKind::AtmosphereDumpling, AcousticKind::WeatherDumpling] {
@@ -153,15 +152,15 @@ fn draw_data(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, data: &Arc<SoundData>) 
             continue;
         }
         count_line(ui, kind.label(), count);
-        egui::CollapsingHeader::new(kind.label()).id_salt(("scenario-sound-volumes", cx.tab_key, kind.label())).show(ui, |ui| {
-            element_list(ui, cx, kind.block(), &|e| element_text(kind.label().trim_end_matches('s'), e));
+        egui::CollapsingHeader::new(kind.label()).id_salt(("scenario-sound-volumes", kind.label())).show(ui, |ui| {
+            element_rows(ui, cx, kind.block(), &|e| element_text(kind.label().trim_end_matches('s'), e));
         });
     }
     if !data.transitions.is_empty() {
         count_line(ui, "Acoustic transitions", data.transitions.len());
     }
     if !data.warnings.is_empty() {
-        egui::CollapsingHeader::new(format!("Warnings ({})", data.warnings.len())).id_salt(("scenario-sound-warnings", cx.tab_key)).show(ui, |ui| {
+        egui::CollapsingHeader::new(format!("Warnings ({})", data.warnings.len())).id_salt("scenario-sound-warnings").show(ui, |ui| {
             for warning in &data.warnings {
                 note(ui, warning);
             }
@@ -174,7 +173,8 @@ fn draw_data(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, data: &Arc<SoundData>) 
 fn draw_audition(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, data: &SoundData) {
     ui.separator();
     ui.label(egui::RichText::new("Audition").strong());
-    let Some(selected) = selected_scenery(cx, data).cloned() else {
+    let anchor = cx.tab.editor.selection.anchor();
+    let Some(selected) = data.scenery.iter().find(|s| Some(s.subject) == anchor) else {
         note(ui, "Select a sound scenery (in the view or the list) to hear its looping sound.");
         return;
     };
@@ -182,47 +182,30 @@ fn draw_audition(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, data: &SoundData) {
         note(ui, "Its definition attaches no looping sound.");
         return;
     }
-    let slot = cx.tab_state::<AuditionState, _>(|state| Arc::clone(&state.0));
-    let loaded_path = slot.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(path, _)| path.clone());
+    let slot = &mut cx.tab.cards.sound.audition;
     for path in &selected.loops {
-        let current = loaded_path.as_deref() == Some(path.as_str());
+        let current = slot.as_ref().is_some_and(|audition| audition.path == *path);
         if ui.selectable_label(current, format!("Load {}", leaf(path))).on_hover_text(path.as_str()).clicked() && !current {
-            let read = read_looping(cx, path);
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((path.clone(), read));
+            *slot = Some(Audition::start(&cx.ctx, cx.page.tags, path));
         }
     }
-    let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some((path, read)) = guard.as_ref().filter(|(path, _)| selected.loops.contains(path)) else { return };
-    match read {
-        Err(error) => note(ui, &format!("{}: {error}", leaf(path))),
-        Ok(tag) => match cx.edit.as_deref_mut() {
-            Some(edit) => crate::app::editor::draw_sound_looping_player(ui, tag, edit),
-            None => note(ui, "The sound player needs the tab's editor (not in a headless view)."),
-        },
+    let Some(audition) = slot.as_mut().filter(|audition| selected.loops.contains(&audition.path)) else { return };
+    let name = leaf(&audition.path).to_owned();
+    match (audition.tag(), cx.edit.as_deref_mut()) {
+        (None, _) => note(ui, format!("Reading {name}…")),
+        (Some(Err(error)), _) => note(ui, format!("{name}: {error}")),
+        (Some(Ok(tag)), Some(edit)) => crate::app::editor::draw_sound_looping_player(ui, tag, edit),
+        (Some(Ok(_)), None) => note(ui, "Waiting for the level…"),
     }
-}
-
-/// Read the looping sound `path` from the tab's kit.
-fn read_looping(cx: &CardCx<'_, '_>, path: &str) -> Result<TagFile, String> {
-    let loaded = cx.loaded.as_ref().ok_or("The level is not loaded.")?;
-    let tags_root = cx.edit.as_ref().and_then(|edit| edit.tags_root);
-    let definitions_root = cx.edit.as_ref().and_then(|edit| edit.definitions_root);
-    let request = lights::request_for(loaded, tags_root, definitions_root, cx.tag).ok_or("There is no tags folder to read it from.")?;
-    lights::provider_for(&request).read_tag("sound_looping", path).map_err(|error| error.to_string())
 }
 
 fn draw_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>) {
     overlay::card_menu(ui, menu, cx, CARD_SOUND);
-    if menu == ToolbarMenu::View {
-        start(cx, false);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blam_sim::objects::object_placement::ObjectType;
-    use blam_sim::scenario::scenario_subjects::SubjectBlockId;
 
     /// Every sound kind's toggle is on this card, and sound scenery is
     /// every game's.
@@ -234,6 +217,5 @@ mod tests {
         }
         let scenery = overlay::kind(sound::SOUND_SCENERY.0).expect("registered");
         assert_eq!(scenery.games, GameSet::ALL);
-        let _ = SubjectBlockId::Object(ObjectType::SoundScenery);
     }
 }

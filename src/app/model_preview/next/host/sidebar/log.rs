@@ -1,15 +1,13 @@
-//! C24 Log (P1-A): Sapien's Output window for the tab: status lines, the
-//! level's load warnings, reloads and their reasons, and whatever another
-//! package reports ([`push`]: "speed is now 5x"). Clear and Copy in the
-//! header (CE/H2–Reach's Clear, Halo 4's Copy); the same and Select all on a
-//! right click.
+//! Log: Sapien's Output window for the tab: status lines, the level's load
+//! warnings, reloads and their reasons, and whatever a card or a binding
+//! reports ("speed is now 5x"). Clear and Copy in the header (CE/H2–Reach's
+//! Clear, Halo 4's Copy); the same and Select all on a right click.
 
 use std::collections::VecDeque;
 
 use eframe::egui;
 
 use super::{CardCx, CardDef, CardId, GameSet};
-use crate::app::model_preview::next::host::state::with_tab_state;
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, context_menu, icon_button};
 use crate::app::ui_kit::style::{subtle_dark, text_dark};
 
@@ -23,6 +21,8 @@ pub const CARD: CardDef = CardDef {
     header: Some(draw_header),
     body: draw_body,
     menu: None,
+    reset: None,
+    shown: None,
 };
 
 /// The most lines a tab keeps: the oldest go first.
@@ -96,31 +96,20 @@ pub fn line_text(line: &LogLine) -> String {
     format!("[{:.1}s] {level}{}", line.time, line.text)
 }
 
-/// Adds a line to `tab_key`'s log.
-pub fn push(ctx: &egui::Context, tab_key: &str, level: LogLevel, text: impl Into<String>) {
-    // Read before the memory lock: `with_tab_state` must not call into the
-    // context.
-    let time = ctx.input(|input| input.time);
-    let line = LogLine { time, level, text: text.into() };
-    with_tab_state::<ScenarioLog, _>(ctx, tab_key, |log| log.push(line));
-}
-
 fn draw_header(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
-    let (empty, text) = cx.tab_state::<ScenarioLog, _>(|log| (log.lines.is_empty(), log.text()));
-    if icon_button(ui, ButtonIcon::Clear, "Clear the log", !empty, text_dark()).clicked() {
-        cx.tab_state::<ScenarioLog, _>(ScenarioLog::clear);
+    let filled = !cx.tab.log.lines.is_empty();
+    if icon_button(ui, ButtonIcon::Clear, "Clear the log", filled, text_dark()).clicked() {
+        cx.tab.log.clear();
     }
-    if icon_button(ui, ButtonIcon::Copy, "Copy the log", !empty, text_dark()).clicked() {
-        cx.ctx.copy_text(text);
+    if icon_button(ui, ButtonIcon::Copy, "Copy the log", filled, text_dark()).clicked() {
+        cx.ctx.copy_text(cx.tab.log.text());
     }
 }
 
 fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
     // Open, everything in it has been seen.
-    let log = cx.tab_state::<ScenarioLog, _>(|log| {
-        log.unseen = 0;
-        log.clone()
-    });
+    cx.tab.log.unseen = 0;
+    let log = &cx.tab.log;
     if log.lines.is_empty() {
         ui.label(egui::RichText::new("Nothing logged yet.").color(subtle_dark()));
         return;
@@ -130,22 +119,22 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
     }
     let row_height = ui.text_style_height(&egui::TextStyle::Small) + 2.0;
     let output = crate::app::ScrollArea::vertical()
-        .id_salt(("scenario-log", cx.tab_key))
+        .id_salt("scenario-log")
         .max_height(240.0)
         .auto_shrink([false, true])
         .stick_to_bottom(true)
         .show_rows(ui, row_height, log.lines.len(), |ui, rows| {
             for line in log.lines.range(rows) {
-                let colour = match line.level {
+                let color = match line.level {
                     LogLevel::Info => ui.visuals().text_color(),
                     LogLevel::Warning => ui.visuals().warn_fg_color,
                     LogLevel::Error => ui.visuals().error_fg_color,
                 };
-                ui.add(egui::Label::new(egui::RichText::new(line_text(line)).small().color(colour)).truncate())
+                ui.add(egui::Label::new(egui::RichText::new(line_text(line)).small().color(color)).truncate())
                     .on_hover_text(line.text.as_str());
             }
         });
-    let area = ui.interact(output.inner_rect, ui.scope_id().with(("scenario-log-menu", cx.tab_key)), egui::Sense::click());
+    let area = ui.interact(output.inner_rect, ui.scope_id().with("scenario-log-menu"), egui::Sense::click());
     let mut clear = false;
     context_menu(&area, |ui| {
         // The log is one block of text: selecting all of it is copying it.
@@ -161,7 +150,7 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
         }
     });
     if clear {
-        cx.tab_state::<ScenarioLog, _>(ScenarioLog::clear);
+        cx.tab.log.clear();
     }
 }
 
@@ -196,18 +185,5 @@ mod tests {
         log.push(line(LogLevel::Info, "loaded"));
         log.push(line(LogLevel::Warning, "bsp 2 did not read"));
         assert_eq!(log.text(), "[1.5s] loaded\n[1.5s] warning: bsp 2 did not read\n");
-    }
-
-    #[test]
-    fn each_tab_has_its_own_log() {
-        let ctx = egui::Context::default();
-        push(&ctx, "a", LogLevel::Info, "one");
-        push(&ctx, "b", LogLevel::Error, "two");
-        push(&ctx, "a", LogLevel::Info, "three");
-        let a = with_tab_state::<ScenarioLog, _>(&ctx, "a", |log| log.clone());
-        let b = with_tab_state::<ScenarioLog, _>(&ctx, "b", |log| log.clone());
-        assert_eq!(a.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["one", "three"]);
-        assert_eq!(b.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["two"]);
-        assert_eq!((a.unseen, b.unseen), (0, 1));
     }
 }

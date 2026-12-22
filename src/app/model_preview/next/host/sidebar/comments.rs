@@ -1,17 +1,16 @@
-//! C17 Comments (P2-A, view): the scenario's comment flags, drawn in the
-//! world with their name and text (Ares `render_debug_scenario_comments`:
-//! name red, text salmon) and listed here with their text. Add / move /
-//! edit and Import comments are P4-D's.
+//! Comments: the scenario's comment flags, drawn in the world with their
+//! name and text (Ares `render_debug_scenario_comments`: name red, text
+//! salmon) and listed here with their text.
 
+use blam_render::render::old_render_debug::comment_text;
 use blam_sim::scenario::scenario::PlacementSource;
-use blam_sim::scenario::scenario_subjects::SubjectBlockId;
+use blam_sim::scenario::scenario_subjects::{SubjectBlockId, SubjectElement};
+use blam_tags::TagFile;
 use eframe::egui;
 
-use super::{CardCx, CardDef, GameSet, ToolbarMenu};
-use blam_render::render::old_render_debug::comment_text;
-use crate::app::model_preview::next::overlay::{self, CARD_COMMENTS, card_subjects, count_line, element_list, element_text};
+use super::{CardCx, CardDef, GameSet, ToolbarMenu, element_rows};
+use crate::app::model_preview::next::overlay::{self, CARD_COMMENTS, count_line, element_text};
 use crate::app::ui_kit::button_icons::ButtonIcon;
-use crate::app::ui_kit::style::subtle_dark;
 
 pub const CARD: CardDef = CardDef {
     id: CARD_COMMENTS,
@@ -23,37 +22,37 @@ pub const CARD: CardDef = CardDef {
     header: None,
     body: draw_body,
     menu: Some(draw_menu),
+    reset: None,
+    shown: None,
 };
 
 fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
     overlay::card_toggles(ui, cx, CARD_COMMENTS);
-    let Some(table) = card_subjects(cx) else {
-        ui.label(egui::RichText::new("The level's comments are not read yet.").color(subtle_dark()).small());
-        return;
-    };
-    let count = table.count(SubjectBlockId::Comment);
+    let count = cx.shown().map_or(0, |shown| shown.level.scenario.subjects.count(SubjectBlockId::Comment));
     count_line(ui, "Comments", count);
     if count == 0 {
         return;
     }
-    // The text of the document's own comments, by index (a merged
-    // comment's text is in its resource tag: its name only).
-    let texts: Vec<Option<String>> = cx
-        .tag
-        .root()
-        .field_path("comments")
-        .and_then(|f| f.as_block())
-        .map(|block| block.iter().map(comment_text).collect())
-        .unwrap_or_default();
-    let text_of = |e: &blam_sim::scenario::scenario_subjects::SubjectElement| {
-        let base = element_text("comment", e);
-        let body = (e.source == PlacementSource::Scenario).then(|| texts.get(e.index.own() as usize).cloned().flatten()).flatten();
-        match body {
-            Some(body) => format!("{base} — {}", first_line(&body)),
+    let texts = cx.tab.cards.comments.get(&cx.page, comment_texts);
+    let text_of = |element: &SubjectElement| {
+        let base = element_text("comment", element);
+        // A merged comment's text is in its resource tag: its name only.
+        let text = match element.source {
+            PlacementSource::Scenario => texts.get(element.index.own() as usize).and_then(Option::as_deref),
+            PlacementSource::Merged(_) => None,
+        };
+        match text {
+            Some(text) => format!("{base} — {}", first_line(text)),
             None => base,
         }
     };
-    element_list(ui, cx, SubjectBlockId::Comment, &text_of);
+    element_rows(ui, cx, SubjectBlockId::Comment, &text_of);
+}
+
+/// The text of each of the document's own comments, in block order.
+fn comment_texts(tag: &TagFile) -> Vec<Option<String>> {
+    let Some(block) = tag.root().field_path("comments").and_then(|field| field.as_block()) else { return Vec::new() };
+    block.iter().map(comment_text).collect()
 }
 
 /// A comment's first line, shortened for a row.
