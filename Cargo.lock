@@ -351,7 +351,7 @@ dependencies = [
 [[package]]
 name = "blam-audio"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=626c6c1b711010a8474e29f4ce60535bfb3a5c68#626c6c1b711010a8474e29f4ce60535bfb3a5c68"
 dependencies = [
  "blam-sim",
  "blam-tags",
@@ -362,7 +362,7 @@ dependencies = [
 [[package]]
 name = "blam-render"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=626c6c1b711010a8474e29f4ce60535bfb3a5c68#626c6c1b711010a8474e29f4ce60535bfb3a5c68"
 dependencies = [
  "anyhow",
  "ash",
@@ -384,7 +384,7 @@ dependencies = [
 [[package]]
 name = "blam-shade"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=626c6c1b711010a8474e29f4ce60535bfb3a5c68#626c6c1b711010a8474e29f4ce60535bfb3a5c68"
 dependencies = [
  "blam-tags",
  "bytemuck",
@@ -397,7 +397,7 @@ dependencies = [
 [[package]]
 name = "blam-sim"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=626c6c1b711010a8474e29f4ce60535bfb3a5c68#626c6c1b711010a8474e29f4ce60535bfb3a5c68"
 dependencies = [
  "anyhow",
  "blam-shade",
@@ -409,7 +409,7 @@ dependencies = [
 [[package]]
 name = "blam-tags"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=626c6c1b711010a8474e29f4ce60535bfb3a5c68#626c6c1b711010a8474e29f4ce60535bfb3a5c68"
 dependencies = [
  "anyhow",
  "bcdec_rs",
@@ -440,7 +440,7 @@ dependencies = [
 [[package]]
 name = "blam-tags-core"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=626c6c1b711010a8474e29f4ce60535bfb3a5c68#626c6c1b711010a8474e29f4ce60535bfb3a5c68"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -454,7 +454,7 @@ dependencies = [
 [[package]]
 name = "blam-tags-definitions"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=626c6c1b711010a8474e29f4ce60535bfb3a5c68#626c6c1b711010a8474e29f4ce60535bfb3a5c68"
 dependencies = [
  "blam-tags-core",
  "blam-tags-derive",
@@ -465,7 +465,7 @@ dependencies = [
 [[package]]
 name = "blam-tags-derive"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=626c6c1b711010a8474e29f4ce60535bfb3a5c68#626c6c1b711010a8474e29f4ce60535bfb3a5c68"
 dependencies = [
  "blam-tags-model",
  "proc-macro2",
@@ -477,7 +477,7 @@ dependencies = [
 [[package]]
 name = "blam-tags-model"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=7475ffd39f67a778f4d0b8167396763d6a900de2#7475ffd39f67a778f4d0b8167396763d6a900de2"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=626c6c1b711010a8474e29f4ce60535bfb3a5c68#626c6c1b711010a8474e29f4ce60535bfb3a5c68"
 dependencies = [
  "serde",
  "serde_json",
