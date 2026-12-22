@@ -889,7 +889,6 @@ mod tests {
         let source = PlacementSource::Merged(1);
         let fact = SubjectFact {
             subject: SubjectRef::element(source, SubjectBlockId::PlayerStartingLocation, ElementIndex::new(&[1])),
-            slot: None,
             object: None,
             name: Arc::from("Start 1"),
             target: Some(WriteTarget {
@@ -898,7 +897,6 @@ mod tests {
                 role: TagRole::Scenario,
                 editing_bsp: None,
             }),
-            pose: None,
             path: Some(Arc::from("player starting locations[1]")),
         };
         assert_eq!(target_of(source, Some(GameId::Halo4), None, &fact), PropertiesTarget::element(STARTS, 1));
