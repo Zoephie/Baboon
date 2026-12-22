@@ -103,15 +103,17 @@ fn run_window() -> Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-/// eframe's wgpu backend, on which the preview's renderer is installed.
+/// eframe's wgpu backend, on whose device the previews' renderer is installed:
+/// the features, limits and memory blocks are the renderer's
+/// (`Gpu::device_descriptor`).
 fn native_options(viewport: eframe::egui::ViewportBuilder) -> eframe::NativeOptions {
     use blam_render::rasterizer::Gpu;
     use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
     eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Wgpu,
-        // The new renderer's views draw into their own depth targets (route
-        // A); egui's pass needs none, and has one sample.
+        // The previews draw into depth targets of their own; egui's pass needs
+        // none, and has one sample.
         depth_buffer: 0,
         wgpu_options: WgpuConfiguration {
             surface: SurfaceConfig {

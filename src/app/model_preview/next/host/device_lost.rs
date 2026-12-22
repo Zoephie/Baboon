@@ -10,16 +10,16 @@
 //! (`Context::reupload_all_textures`), then the app's hook,
 //! [`sync_render_state`], at the next pass.
 //!
-//! The screen holds an object preview (a Halo 3 biped, as the object gate
-//! loads it), a level view (riverworld, Animate off, its exposure held) and
-//! egui's text. Its picture after the recovery must equal the one before,
-//! and both must equal the same screen drawn on a third device never lost
-//! (the control that the comparison is deterministic).
+//! The screen holds a Halo 3 biped as an object preview, a level
+//! (riverworld), both with their clocks stopped, a second tab on the biped,
+//! and egui's text. Its picture after the recovery must be the one before,
+//! and both must be the picture of a third device never lost.
 //!
-//! Between the loss and the recovery one pass draws on the lost device: its
-//! egui upload fails (reported, not a panic), and the views' paint
-//! callbacks are prepared and painted all the same, as a loss arriving
-//! between egui's upload and the views' prepare leaves them.
+//! Between the loss and the recovery one pass draws on the lost device, with
+//! the cameras moved so that there is something to draw: its egui upload
+//! fails (reported, not a panic), and the views' paint callbacks are prepared
+//! and painted all the same, as a loss arriving between egui's upload and the
+//! views' prepare leaves them.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,32 +28,42 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use eframe::egui_wgpu;
 
-use blam_render::main::main_game::{LevelRequest, LoadedLevel, load_level};
+use blam_render::main::preview_load::{Cancel, LevelRequest, LoadError, LoadOptions, LoadServices, LoadedPreview, ObjectRequest, PreviewLoad, VideoSettings};
 use blam_render::rasterizer::GpuTexture;
 use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
+use blam_render::render::render_layer_filter::LevelLayers;
+use blam_render::render::render_structure::starting_camera;
+use blam_render::render::render_studio::{Backdrop, DecoratorPage, RenderMode, ShownModel, StudioExposure, StudioInput, StudioLight, StudioSwitches};
 use blam_render::render::views::render_view::ViewportResources;
+use blam_render::render::views::render_view_frame::{OwnerId, ViewId, ViewInput, ViewProblem};
+use blam_sim::camera::flying_camera::FlyingCamera;
+use blam_sim::decorators::decorator_placement_reach::Layout;
+use blam_sim::game::game_rules::GameRules;
+use blam_sim::objects::object_placement::{CreationOptions, ObjectPicks};
+use blam_sim::tag_files::TagKit;
+use blam_sim::tag_files::object_load::ObjectLoadSettings;
+use blam_sim::tag_files::test_kits::kit;
+use blam_tags::game::GameId;
 
-use super::object_view::{last_view, report};
-use super::panel::{LevelView, PanelTag, draw_panel};
-use super::state::{GpuOwner, dropped_owners, generation, host, sync_render_state, with_tab_state};
-use crate::app::model_preview::data::ModelPreviewData;
-use crate::app::model_preview::harness::kit::kit_source;
-use crate::app::model_preview::harness::shot::{Shot, ShotOptions, shot_frame};
-use crate::app::model_preview::panel::say_preview_source;
-use crate::app::model_preview::state::{ModelPreviewState, ModelRenderMode};
-use crate::app::model_preview::viewport::draw_model_viewport;
-use crate::core::game::GameId;
+use super::clock::PreviewClock;
+use super::present::problem_text;
+use super::state::{begin_app_frame, generation, host, sync_render_state};
+use super::view::{ViewContent, ViewHost, WorldView};
+use crate::app::model_preview::load::job::JobCx;
+use crate::app::ui_kit::pace::Pace;
 
 /// The app's surface format on Metal.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const SCREEN: [u32; 2] = [1200, 600];
 /// The longest a view may take to land its pipelines and textures.
 const SETTLE: Duration = Duration::from_secs(300);
-/// egui's clock, held: the object preview's clock is egui's.
+/// egui's clock, held.
 const TIME: f64 = 2.0;
-const SCENARIO: &str = "levels\\multi\\riverworld\\riverworld";
-const LEVEL_KEY: &str = "device-lost-riverworld";
-const OBJECT: &str = "objects\\characters\\masterchief\\masterchief";
+const SCENARIO: &str = r"levels\multi\riverworld\riverworld";
+const OBJECT: &str = r"objects\characters\masterchief\masterchief";
+/// How far two devices' pictures may be apart in a channel: each measures
+/// its own way to the exposure the level settles at.
+const NEAR: u8 = 2;
 
 /// What a device told: its loss, and the errors no scope caught.
 #[derive(Default)]
@@ -96,23 +106,123 @@ fn screen_texture(device: &wgpu::Device) -> GpuTexture {
     GpuTexture { texture, view, format: FORMAT, size: [SCREEN[0], SCREEN[1], 1], mips: 1 }
 }
 
-/// The screen's two views: the object preview and the level's tab.
-struct Views<'a> {
-    data: &'a ModelPreviewData,
-    state: &'a mut ModelPreviewState,
-    level: &'a PanelTag<'a>,
+/// A page: a loaded world, its views, and a clock that stands still.
+struct Page {
+    loaded: LoadedPreview,
+    views: ViewHost,
+    clock: PreviewClock,
+    camera: FlyingCamera,
+    studio: Option<Arc<StudioInput>>,
 }
 
-impl Views<'_> {
+impl Page {
+    fn new(loaded: LoadedPreview, views: ViewHost, studio: Option<StudioInput>) -> Self {
+        let start = loaded.level.as_ref().and_then(|level| level.start.as_ref());
+        let camera = starting_camera(start, &loaded.world.assets.bounds);
+        Self { loaded, views, clock: a_stopped_clock(), camera, studio: studio.map(Arc::new) }
+    }
+}
+
+fn a_stopped_clock() -> PreviewClock {
+    let mut clock = PreviewClock::for_game(Some(GameId::Halo3));
+    clock.set_paused(true);
+    clock
+}
+
+/// How the biped stands alone.
+fn studio() -> StudioInput {
+    StudioInput {
+        backdrop: Backdrop::Theme([0.1, 0.1, 0.12]),
+        exposure: StudioExposure::Default,
+        light: StudioLight::Default,
+        switches: StudioSwitches { prt: true, bloom: true, lights: true, effects: true, ..StudioSwitches::default() },
+        mode: RenderMode::Textured,
+        slots: false,
+        shown: ShownModel::ByDistance,
+        decorators: DecoratorPage { fade: 1.0, sway: 0.0, level: None },
+    }
+}
+
+/// What is on screen.
+struct Screen {
+    object: Page,
+    level: Page,
+    /// Another tab on the biped, closed after the recovery.
+    second: Option<ViewHost>,
+    /// How far the cameras stand from their places, in world units.
+    moved: f32,
+}
+
+impl Screen {
     fn draw(&mut self, ui: &mut egui::Ui) {
         ui.label("A lost GPU device: the same screen on the new one");
         let top = ui.cursor().min;
-        let object = egui::Rect::from_min_size(top, egui::vec2(480.0, 400.0));
-        let level = egui::Rect::from_min_size(top + egui::vec2(500.0, 0.0), egui::vec2(680.0, 520.0));
-        let (data, state) = (self.data, &mut *self.state);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(object), |ui| draw_model_viewport(ui, data, state, object.size()));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(level), |ui| draw_panel(ui, self.level, None, None));
+        let at = |x: f32, y: f32, width: f32, height: f32| egui::Rect::from_min_size(top + egui::vec2(x, y), egui::vec2(width, height));
+        let app_frame = host(ui.ctx()).expect("the host").app_frame();
+        let moved = self.moved;
+        for (page, rect) in [(&mut self.object, at(0.0, 0.0, 480.0, 400.0)), (&mut self.level, at(500.0, 0.0, 680.0, 520.0))] {
+            draw_view(ui, &mut page.views, &mut page.loaded, &mut page.clock, (page.camera, moved), &page.studio, app_frame, rect);
+        }
+        if let Some(views) = &mut self.second {
+            let page = &mut self.object;
+            draw_view(ui, views, &mut page.loaded, &mut page.clock, (page.camera, moved), &page.studio, app_frame, at(0.0, 410.0, 200.0, 110.0));
+        }
     }
+
+    fn views(&self) -> impl Iterator<Item = &ViewHost> {
+        [&self.object.views, &self.level.views].into_iter().chain(&self.second)
+    }
+
+    fn settled(&self) -> bool {
+        self.views().all(ViewHost::settled)
+    }
+
+    /// The views and worlds on screen.
+    fn names(&self) -> Vec<Option<ViewId>> {
+        self.views().map(ViewHost::last_pane).collect()
+    }
+
+    /// Fails if a view could not draw its world.
+    fn check(&self) {
+        for views in self.views() {
+            let problem = views.last_pane().and_then(|pane| views.report(pane, |report| report.problem.clone())).flatten();
+            match problem {
+                None => {}
+                Some(ViewProblem::Partial(why)) => println!("drawn without something: {why}"),
+                Some(problem @ (ViewProblem::Fatal(_) | ViewProblem::OutOfMemory(_))) => panic!("{}", problem_text(&problem)),
+            }
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "one call for the three views")]
+fn draw_view(
+    ui: &mut egui::Ui,
+    views: &mut ViewHost,
+    loaded: &mut LoadedPreview,
+    clock: &mut PreviewClock,
+    (mut camera, moved): (FlyingCamera, f32),
+    studio: &Option<Arc<StudioInput>>,
+    app_frame: u64,
+    rect: egui::Rect,
+) {
+    let pane = views.pane(ui, rect, "page");
+    camera.position.z += moved;
+    let input = ViewInput {
+        view: camera.view(&GameRules::of(Some(GameId::Halo3)).camera, pane.size),
+        layers: LevelLayers::default(),
+        color: None,
+        all_clusters: false,
+        app_frame,
+        overlay: Arc::default(),
+        labels: None,
+        hidden: Arc::from([]),
+        only: None,
+        studio: studio.clone(),
+    };
+    let moments = clock.tick(TIME, app_frame, None);
+    let content = WorldView { world: &mut loaded.world, moments, input, pace: Pace::Moving, changed: false, sound: None };
+    views.show(ui, &pane, ViewContent::World(content));
 }
 
 /// egui and the app's host on one render state, painting as eframe paints.
@@ -122,8 +232,6 @@ struct Harness {
     watch: Arc<Watch>,
     generation: u64,
     screen: GpuTexture,
-    /// The level's exposure held at, once held ([`hold_exposure`]).
-    held: Option<(Arc<LoadedLevel>, f32)>,
 }
 
 impl Harness {
@@ -136,13 +244,13 @@ impl Harness {
         assert!(sync_render_state(&ctx, Some(&render_state), 0), "the first sync installs the host");
         assert!(!sync_render_state(&ctx, Some(&render_state), 0), "the same generation installs nothing again");
         let screen = screen_texture(&render_state.device);
-        Self { ctx, render_state, watch, generation: 0, screen, held: None }
+        Self { ctx, render_state, watch, generation: 0, screen }
     }
 
     /// One pass painted as eframe paints: the app's hook, the UI, the
     /// textures, egui's upload with the views' `prepare`, then egui's pass.
     /// Whether egui's upload failed.
-    fn pass(&mut self, views: &mut Views<'_>) -> bool {
+    fn pass(&mut self, content: &mut Screen) -> bool {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SCREEN[0] as f32, SCREEN[1] as f32))),
             time: Some(TIME),
@@ -151,13 +259,11 @@ impl Harness {
         };
         let (render_state, generation) = (&self.render_state, self.generation);
         let mut output = self.ctx.run_ui(input, |ui| {
-            // `App::logic`'s hook, before the views draw.
+            // `App::logic`'s hooks, before the views draw.
             sync_render_state(ui.ctx(), Some(render_state), generation);
-            egui::CentralPanel::default().show(ui, |ui| views.draw(ui));
+            begin_app_frame(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| content.draw(ui));
         });
-        if let Some((loaded, stops)) = &self.held {
-            hold_exposure(loaded, *stops);
-        }
         let rs = &self.render_state;
         let lost = self.watch.lost.load(Ordering::Acquire);
         let mut renderer = rs.renderer.write();
@@ -210,161 +316,107 @@ impl Harness {
         upload_failed
     }
 
-    fn with_resources<R>(&self, f: impl FnOnce(&ViewportResources) -> R) -> R {
-        let renderer = self.render_state.renderer.read();
-        f(renderer.callback_resources.get::<ViewportResources>().expect("the host's resources"))
-    }
-
-    /// Passes until both views drew everything with nothing pending.
-    fn settle(&mut self, views: &mut Views<'_>) {
+    /// Passes until every view shows its whole picture with nothing pending.
+    fn settle(&mut self, content: &mut Screen) {
         let started = Instant::now();
         loop {
-            self.pass(views);
-            let object = last_view(&self.ctx).and_then(|view| report(&self.ctx, view)).unwrap_or_default();
-            assert!(object.failure_text().is_none(), "the object view failed: {:?}", object.failure_text());
-            let (level_failure, level_settled, idle) = self.with_resources(|resources| (resources.level_failure().map(str::to_owned), resources.level_settled(), resources.pipelines_idle()));
-            assert!(level_failure.is_none(), "the level failed: {level_failure:?}");
-            let object_settled = object.drawing && object.stats.is_some() && object.shown && !object.settling();
-            if object_settled && level_settled && idle {
-                // The reports a pass reads are the frame before's: two more
-                // passes draw the settled picture.
-                self.pass(views);
-                self.pass(views);
+            self.pass(content);
+            content.check();
+            if content.settled() {
+                // The report is of the frame just drawn: that is on screen
+                // only where the picture was whole before it.
+                self.pass(content);
                 return;
             }
-            assert!(started.elapsed() < SETTLE, "the views never settled: object {object:?}, level settled {level_settled}, pipelines idle {idle}");
+            assert!(started.elapsed() < SETTLE, "the views never settled");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
 
     /// The screen as the app shows it.
     fn screen(&self) -> Vec<u8> {
-        let gpu = host(&self.ctx).expect("the host").gpu.clone();
-        read_back_rgba8(&gpu, &self.screen)
+        read_back_rgba8(host(&self.ctx).expect("the host").gpu(), &self.screen)
     }
 
     fn errors(&self) -> Vec<String> {
         self.watch.errors.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
-}
 
-fn differing(a: &[u8], b: &[u8]) -> usize {
-    assert_eq!(a.len(), b.len());
-    a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x != y).count()
-}
-
-/// The biped, loaded as the object gate loads it.
-fn object(source: &crate::core::source::TagSource) -> (ModelPreviewData, ModelPreviewState) {
-    let shot = Shot { model: OBJECT.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some("biped".to_owned()) };
-    let loaded = shot_frame(source, &shot, &ShotOptions::new(GameId::Halo3));
-    let (data, mut state) = (loaded.data, loaded.state);
-    state.game_shaders = true;
-    state.render_mode = ModelRenderMode::Textured;
-    state.show_grid = false;
-    (data, state)
-}
-
-/// The tab's kit said as the app's panel says it, over the state holding
-/// `data` as the app's state holds the loaded preview (as the object gate).
-fn say_as_the_panel(ctx: &egui::Context, state: &mut ModelPreviewState, data: &ModelPreviewData, source: &crate::core::source::TagSource) {
-    let kept = state.data.replace(Ok(data.clone()));
-    say_preview_source(ctx, state, source.loose_root(), source.definitions_root(), Some(GameId::Halo3));
-    state.data = kept;
-}
-
-/// The level's tab in `ctx`'s memory, loaded and held still (Animate off).
-fn open_level(ctx: &egui::Context, loaded: &Arc<LoadedLevel>) {
-    let view = with_tab_state::<LevelView, _>(ctx, LEVEL_KEY, |view| view.clone());
-    let mut inner = view.0.lock().unwrap_or_else(PoisonError::into_inner);
-    inner.started = true;
-    inner.loaded = Some(Arc::clone(loaded));
-    inner.paused = true;
-}
-
-/// Halo 3's auto exposure keeps metering with Animate off (as the game's
-/// does), and a view's walk puts it back on: held at `stops` after every
-/// pass's UI, before its frame is prepared (where the meter steps), as the
-/// panel clock's test holds it, so every screen here draws at one exposure.
-fn hold_exposure(loaded: &LoadedLevel, stops: f32) {
-    if let Some(halo3) = loaded.scene.halo3.as_ref() {
-        let mut fx = halo3.state.view().camera_fx;
-        fx.exposure.stops = stops;
-        fx.exposure.auto = false;
-        halo3.state.set_camera_fx(fx);
+    /// What a load for `owner` works with, as a page's job gets it.
+    fn services(&self, owner: OwnerId, kit: &TagKit) -> LoadServices {
+        let job = JobCx { cancel: Cancel::default(), progress: Arc::default() };
+        host(&self.ctx).expect("the host").load_services(owner, kit.clone(), &job)
     }
 }
 
-/// The exposure the level's meter has reached, stops.
-fn metered_stops(loaded: &LoadedLevel) -> Option<f32> {
-    loaded.scene.halo3.as_ref().map(|halo3| halo3.state.view().camera_fx.stops())
+/// How many pixels of the two are further apart than `most` in a channel.
+fn differing(a: &[u8], b: &[u8], most: u8) -> usize {
+    assert_eq!(a.len(), b.len());
+    let far = |(x, y): (&[u8; 4], &[u8; 4])| x.iter().zip(y).any(|(x, y)| x.abs_diff(*y) > most);
+    a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|pair| far(*pair)).count()
+}
+
+const OPTIONS: LoadOptions = LoadOptions { game_shaders: true, video: VideoSettings { high_shadow_quality: false, antialiasing: true } };
+
+fn load_object(harness: &Harness, kit: &TagKit) -> Page {
+    let views = ViewHost::default();
+    let request = ObjectRequest {
+        tag: kit.tags().key((b"bipd", OBJECT)).expect("the biped's name"),
+        settings: ObjectLoadSettings { game_shaders: true, picks: ObjectPicks::default() },
+        decorators: Layout::default(),
+        options: OPTIONS,
+        foreign: None,
+    };
+    let loaded = PreviewLoad::new(harness.services(views.owner(), kit)).object(request);
+    Page::new(loaded_or_fail(loaded, OBJECT), views, Some(studio()))
+}
+
+fn open_level(harness: &Harness, kit: &TagKit) -> Page {
+    let views = ViewHost::default();
+    let request = LevelRequest { scenario: SCENARIO.into(), selection: None, creation: CreationOptions::default(), previous: None, options: OPTIONS };
+    let loaded = PreviewLoad::new(harness.services(views.owner(), kit)).level(request);
+    Page::new(loaded_or_fail(loaded, SCENARIO), views, None)
+}
+
+fn loaded_or_fail(loaded: Result<LoadedPreview, LoadError>, tag: &str) -> LoadedPreview {
+    match loaded {
+        Ok(loaded) => loaded,
+        Err(LoadError::Failed(why)) => panic!("{tag} did not load: {why}"),
+        Err(LoadError::Cancelled) => panic!("{tag}: nobody cancelled this load"),
+    }
 }
 
 #[test]
 fn a_lost_device_resumes_in_place_with_the_same_pictures() {
     let name = "a_lost_device_resumes_in_place_with_the_same_pictures";
-    let Some(source) = kit_source(GameId::Halo3) else {
+    let Some(kit) = kit(GameId::Halo3) else {
         eprintln!("{name}: skipped, no Halo 3 kit");
         return;
     };
-    let tags = source.loose_root().expect("a loose kit").to_path_buf();
-    let file = tags.join("levels/multi/riverworld/riverworld.scenario");
-    if !file.exists() {
-        blam_tags::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
-        return;
-    }
     let Some(first) = crate::app::tests::shots::wgpu_render_state() else {
         eprintln!("{name}: skipped, no adapter");
         return;
     };
-    let definitions = crate::core::bundled::locate_definitions_root();
-    let request = LevelRequest {
-        host: crate::app::model_preview::load::render_host::render_host(),
-        tags_root: tags.clone(),
-        kit_root: None,
-        game: GameId::Halo3,
-        definitions_root: definitions.clone(),
-        scenario: SCENARIO.to_owned(),
-        document: None,
-        selection: None,
-    };
-    let loaded: Arc<LoadedLevel> = load_level(request).expect("riverworld loads");
-    let document = blam_tags::TagFile::read(&file).expect("the scenario reads");
-    let level = PanelTag {
-        key: LEVEL_KEY,
-        display_path: "levels/multi/riverworld/riverworld.scenario",
-        group_tag: u32::from_be_bytes(*b"scnr"),
-        group_name: Some("scenario"),
-        game: Some(GameId::Halo3),
-        tag: &document,
-        tags_root: Some(tags.as_path()),
-        kit_root: None,
-        definitions_root: Some(definitions.as_path()),
-    };
 
     // Before: everything drawn and settled on the first device.
-    let (data, mut state) = object(&source);
     let mut harness = Harness::new(first);
-    say_as_the_panel(&harness.ctx, &mut state, &data, &source);
-    open_level(&harness.ctx, &loaded);
-    let mut views = Views { data: &data, state: &mut state, level: &level };
-    harness.settle(&mut views);
-    let held = metered_stops(&loaded).map(|stops| (Arc::clone(&loaded), stops));
-    harness.held.clone_from(&held);
-    harness.settle(&mut views);
+    let (object, level) = (load_object(&harness, &kit), open_level(&harness, &kit));
+    let mut content = Screen { object, level, second: Some(ViewHost::default()), moved: 0.0 };
+    harness.pass(&mut content);
+    let nothing_yet = harness.screen();
+    harness.settle(&mut content);
     let before = harness.screen();
-    // Control: with no loss the screen holds still, pass after pass.
+    // Control: with no loss the screen holds still, pass after pass, and it
+    // is not the empty one.
     for _ in 0..20 {
-        harness.pass(&mut views);
+        harness.pass(&mut content);
     }
-    assert_eq!(differing(&before, &harness.screen()), 0, "control: with no loss the screen holds still");
+    assert_eq!(differing(&before, &harness.screen(), 0), 0, "control: with no loss the screen holds still");
+    assert!(differing(&before, &nothing_yet, NEAR) > before.len() / 16, "control: the views fill a good part of the screen");
     assert!(harness.errors().is_empty(), "errors before the loss: {:?}", harness.errors());
-    let old_id = host(&harness.ctx).expect("the host").gpu.id;
-    let open_tab = with_tab_state::<LevelView, _>(&harness.ctx, LEVEL_KEY, |view| view.clone());
-    let camera_before = open_tab.0.lock().unwrap_or_else(PoisonError::into_inner).camera.expect("the open level has a camera");
-    // An object view's claim taken on the first device, let go of after the
-    // recovery: its token must reach the new host's queue.
-    let owner = GpuOwner::default();
-    let token = owner.token(&harness.ctx).expect("the host is installed");
+    let old_id = host(&harness.ctx).expect("the host").gpu().id;
+    let panes = content.names();
+    let worlds = [content.object.loaded.world.id, content.level.loaded.world.id];
 
     // The loss.
     harness.render_state.device.destroy();
@@ -372,12 +424,14 @@ fn a_lost_device_resumes_in_place_with_the_same_pictures() {
     assert!(harness.watch.lost.load(Ordering::Acquire), "the device's lost callback ran");
 
     // A pass on the lost device: no panic, the upload failure reported.
-    let failed = harness.pass(&mut views);
+    content.moved = 0.05;
+    let failed = harness.pass(&mut content);
+    content.moved = 0.0;
     assert!(failed, "egui's upload on the lost device is reported as failed");
     println!("{name}: {} errors on the lost device let go of", harness.watch.ignored.load(Ordering::Relaxed));
 
-    // During failed replacement attempts eframe has no render state. The
-    // logic hook must leave the host and the open CPU scene in place.
+    // While eframe fails to make another device it has no render state. The
+    // logic hook must leave the host in place.
     let old_host = host(&harness.ctx).expect("the host before recovery");
     for _ in 0..3 {
         assert!(!sync_render_state(&harness.ctx, None, harness.generation));
@@ -392,51 +446,49 @@ fn a_lost_device_resumes_in_place_with_the_same_pictures() {
     harness.render_state = second;
     harness.generation = 1;
     assert!(harness.ctx.reupload_all_textures() > 0, "the managed textures are queued again");
-    harness.settle(&mut views);
+    harness.settle(&mut content);
     let after = harness.screen();
-    let resumed_tab = with_tab_state::<LevelView, _>(&harness.ctx, LEVEL_KEY, |view| view.clone());
-    assert!(Arc::ptr_eq(&resumed_tab.0, &open_tab.0), "recovery kept the open tab");
-    {
-        let tab = resumed_tab.0.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(Arc::ptr_eq(tab.loaded.as_ref().expect("the level is still open"), &loaded), "recovery kept the loaded level and its selection");
-        assert_eq!(tab.camera, Some(camera_before), "recovery kept the camera");
-        assert!(tab.job.is_none(), "recovery did not start another load");
-    }
+    assert_eq!(content.names(), panes, "the tabs kept their views");
+    assert_eq!([content.object.loaded.world.id, content.level.loaded.world.id], worlds, "nothing was loaded again");
     let new_host = host(&harness.ctx).expect("the host");
-    assert_ne!(new_host.gpu.id, old_id, "the host draws on the new device");
+    assert_ne!(new_host.gpu().id, old_id, "the host draws on the new device");
     assert_eq!(generation(&harness.ctx), Some(1), "installed for the recovery's generation");
-    assert!(harness.render_state.renderer.read().callback_resources.get::<ViewportResources>().is_some(), "the new renderer holds the host's resources");
     {
         let renderer = harness.render_state.renderer.read();
+        assert!(renderer.callback_resources.get::<ViewportResources>().is_some(), "the new renderer holds the host's resources");
         let textures = harness.ctx.tex_manager();
         let textures = textures.read();
         let missing: Vec<_> = textures.allocated().map(|(id, _)| *id).filter(|id| renderer.texture(id).is_none()).collect();
         assert!(missing.is_empty(), "every managed texture is on the new device ({} allocated), missing {missing:?}", textures.num_allocated());
     }
-    drop(owner);
-    assert!(dropped_owners(&harness.ctx).contains(&token), "an owner from before the loss frees through the new host");
+
+    // A tab from before the loss that closes now is let go of by the new
+    // host, and only that one.
+    let has_picture = |pane: Option<ViewId>| new_host.with_viewport(|viewport| pane.is_some_and(|pane| viewport.has_picture(pane)));
+    assert_eq!(has_picture(panes[2]), Some(true));
+    drop(content.second.take());
+    harness.pass(&mut content);
+    assert_eq!(panes.iter().map(|pane| has_picture(*pane)).collect::<Vec<_>>(), [Some(true), Some(true), Some(false)]);
     assert!(harness.errors().is_empty(), "errors on the new device: {:?}", harness.errors());
 
-    // The control: the same screen on a third device, never lost.
+    // The same worlds on a third device, never lost.
     let Some(third) = crate::app::tests::shots::wgpu_render_state() else { panic!("no third device") };
-    let (control_data, mut control_state) = object(&source);
     let mut control = Harness::new(third);
-    control.held = held;
-    say_as_the_panel(&control.ctx, &mut control_state, &control_data, &source);
-    open_level(&control.ctx, &loaded);
-    let mut control_views = Views { data: &control_data, state: &mut control_state, level: &level };
-    control.settle(&mut control_views);
+    content.object.views = ViewHost::default();
+    content.level.views = ViewHost::default();
+    content.second = Some(ViewHost::default());
+    control.settle(&mut content);
     let never_lost = control.screen();
     assert!(control.errors().is_empty(), "errors on the control's device: {:?}", control.errors());
 
-    let (recovered, deterministic) = (differing(&before, &after), differing(&before, &never_lost));
-    println!("{name}: {recovered} px differ after the recovery, {deterministic} px on a device never lost (the control)");
+    let (recovered, deterministic) = (differing(&before, &after, NEAR), differing(&before, &never_lost, NEAR));
+    println!("{name}: {recovered} px differ after the recovery, {deterministic} px on a device never lost");
     if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
         for (label, pixels) in [("before", &before), ("after", &after), ("never_lost", &never_lost)] {
             let path = std::path::PathBuf::from(&dir).join(format!("device_lost_{label}.png"));
             image::RgbaImage::from_raw(SCREEN[0], SCREEN[1], pixels.clone()).expect("a whole screen").save(&path).expect("the PNG saves");
         }
     }
-    assert_eq!(deterministic, 0, "control: the same screen drawn on a device never lost must match, or the comparison cannot tell");
+    assert_eq!(deterministic, 0, "control: a device never lost draws the same screen, or the comparison cannot tell");
     assert_eq!(recovered, 0, "the screen after the recovery is the screen before it");
 }

@@ -1,28 +1,38 @@
-//! The preview header's snapshot: the camera, which copies the frame on
-//! screen to the clipboard without its background, and its scale menu
+//! The snapshot's controls: the camera of an object's header, which copies
+//! what the viewport shows without its background, and its scale menu; and
+//! the same menu for a level's View menu, whose snapshot keeps the scene
 //! (`model_preview::snapshot`).
 
-use crate::app::ui_kit::button_icons::{ButtonIcon, split_icon_dropdown_button};
-use crate::app::ui_kit::style::{subtle_dark, text_dark};
-use crate::app::model_preview::snapshot::{LARGE_SNAPSHOT_BYTES, SnapshotPhase, snapshot_bytes, snapshot_refusal, snapshot_size};
-use crate::app::model_preview::state::ModelPreviewState;
+use blam_render::main::preview_load::LoadedPreview;
+use blam_render::main::screenshot::SnapshotBackground;
 use eframe::egui::{self, RichText, Ui};
 
-/// The slider's reach; the number box takes any scale above 0.
-pub(in crate::app::model_preview) const SLIDER_SCALES: std::ops::RangeInclusive<f32> = 0.1..=10.0;
+use crate::app::model_preview::next::host::state::host;
+use crate::app::model_preview::next::host::view::ViewHost;
+use crate::app::model_preview::prefs::ViewportPrefs;
+use crate::app::model_preview::snapshot::{
+    LARGE_SNAPSHOT_BYTES, NOTHING_DRAWN, SnapshotPhase, gigabytes, picture_size, snapshot_bytes, snapshot_size,
+};
+use crate::app::model_preview::state::PreviewTab;
+use crate::app::status::Status;
+use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, split_icon_dropdown_button};
+use crate::app::ui_kit::style::{subtle_dark, text_dark};
 
-/// The snapshot's split button: the camera with the scale on its main half,
-/// which copies the frame on screen, and a chevron that opens the scale menu.
-pub(in crate::app::model_preview) fn draw_snapshot_controls(ui: &mut Ui, state: &mut ModelPreviewState) {
-    let size = state
-        .snapshot_source
-        .as_ref()
-        .map(|source| snapshot_size(source.points, source.pixels_per_point, state.snapshot_scale));
-    let busy = state.snapshot.busy();
-    let ready = size.is_some() && !busy;
-    let label = scale_label(state.snapshot_scale);
+/// The slider's reach; the number box takes any scale above 0.
+const SLIDER_SCALES: std::ops::RangeInclusive<f32> = 0.1..=10.0;
+
+/// The snapshot's split button for an object: the camera with the scale on
+/// its main half, which copies the picture on screen, and a chevron that
+/// opens the scale menu.
+pub(in crate::app::model_preview) fn draw_snapshot_controls(ui: &mut Ui, tab: &mut PreviewTab, prefs: &mut ViewportPrefs) {
+    let picture = picture_size(&tab.views);
+    let size = picture.map(|picture| snapshot_size(picture, prefs.snapshot_scale));
+    let ready = size.is_some() && !tab.snapshot.busy();
+    let label = scale_label(prefs.snapshot_scale);
     let (response, chevron, _) = split_icon_dropdown_button(ui, ButtonIcon::Camera, &label, ready, |ui| {
-        draw_scale_menu(ui, state);
+        ui.set_width(MENU_WIDTH);
+        draw_progress(ui, &mut tab.snapshot);
+        draw_scale_menu(ui, picture, &mut prefs.snapshot_scale, None);
     });
     let chevron = chevron.on_hover_text("The snapshot's size, as a scale of the viewport's");
     // Icons paint no text for a test to find them by.
@@ -30,42 +40,97 @@ pub(in crate::app::model_preview) fn draw_snapshot_controls(ui: &mut Ui, state: 
     ui.ctx().data_mut(|data| data.insert_temp(snapshot_chevron_id(), chevron.rect));
     #[cfg(not(test))]
     let _ = chevron;
-    let tooltip = match size {
-        Some([width, height]) => format!("Copy the frame to the clipboard, without its background ({width} × {height})"),
-        None => "Copy the frame to the clipboard, without its background".to_owned(),
-    };
-    let response = if busy {
-        response.on_disabled_hover_text("Copying the last snapshot…")
-    } else if size.is_none() {
-        response.on_disabled_hover_text("The preview has drawn nothing to copy yet")
-    } else {
-        response.on_hover_text(tooltip)
+    let response = match (progress(&tab.snapshot), size) {
+        (Some(progress), _) => response.on_disabled_hover_text(progress),
+        (None, None) => response.on_disabled_hover_text(NOTHING_DRAWN),
+        (None, Some([width, height])) => {
+            response.on_hover_text(format!("Copy the frame to the clipboard, without its background ({width} × {height})"))
+        }
     };
     if response.clicked()
         && let Some(size) = size
     {
-        // A very large image asks first: it takes gigabytes on its way.
-        let confirmed = matches!(state.snapshot, SnapshotPhase::Confirming(asked) if asked == size);
-        if let Some(refusal) = snapshot_refusal(size) {
-            state.snapshot = SnapshotPhase::Idle;
-            state.snapshot_message = Some(crate::app::status::Status::warning(refusal));
-        } else if snapshot_bytes(size) > LARGE_SNAPSHOT_BYTES && !confirmed {
-            state.snapshot = SnapshotPhase::Confirming(size);
-            state.snapshot_message = Some(crate::app::status::Status::warning(format!(
-                "A {} × {} snapshot is {}: press the camera again to copy it",
-                size[0],
-                size[1],
-                gigabytes(snapshot_bytes(size))
-            )));
-        } else {
-            state.snapshot = SnapshotPhase::Asked;
+        // Out of the tab while it reads the rest of it.
+        let mut phase = std::mem::take(&mut tab.snapshot);
+        let said = phase.press(&tab.views, tab.shown(), size, prefs.snapshot_scale, SnapshotBackground::Transparent);
+        tab.snapshot = phase;
+        if said.is_some() {
+            tab.asks.status = said;
         }
     }
 }
 
-/// `bytes` as gigabytes, to one place.
-fn gigabytes(bytes: u64) -> String {
-    format!("{:.1} GB", bytes as f64 / 1e9)
+/// The parts of a tab a level's snapshot works on.
+pub(in crate::app::model_preview) struct LevelSnapshot<'a> {
+    pub(in crate::app::model_preview) phase: &'a mut SnapshotPhase,
+    /// The tab's `asks.status`.
+    pub(in crate::app::model_preview) status: &'a mut Option<Status>,
+    pub(in crate::app::model_preview) views: &'a ViewHost,
+    pub(in crate::app::model_preview) shown: Option<&'a LoadedPreview>,
+}
+
+/// The items of a level's View menu for its snapshot: the scale, and the
+/// button that copies the view as it stands, sky and all. It goes up to the
+/// largest texture the device makes.
+pub(in crate::app::model_preview) fn draw_level_snapshot_menu(ui: &mut Ui, of: LevelSnapshot<'_>, prefs: &mut ViewportPrefs) {
+    ui.set_width(MENU_WIDTH);
+    draw_progress(ui, of.phase);
+    let picture = picture_size(of.views);
+    let most = host(ui.ctx()).map(|host| host.gpu().limits.max_texture_dimension_2d);
+    draw_scale_menu(ui, picture, &mut prefs.snapshot_scale, most);
+    let busy = of.phase.busy();
+    let Some(picture) = picture else {
+        ui.add_enabled(false, egui::Button::new("Copy the view")).on_disabled_hover_text(NOTHING_DRAWN);
+        return;
+    };
+    let scale = held_scale(picture, prefs.snapshot_scale, most);
+    let size = snapshot_size(picture, scale);
+    let text = format!("Copy the view ({} × {})", size[0], size[1]);
+    if ui.add_enabled(!busy, egui::Button::new(text)).clicked() {
+        let said = of.phase.press(of.views, of.shown, size, scale, SnapshotBackground::Scene);
+        // One that asks for a second press has it here, in the open menu.
+        if !matches!(of.phase, SnapshotPhase::Confirming(_)) {
+            close_menu(ui);
+        }
+        if said.is_some() {
+            *of.status = said;
+        }
+    }
+    if matches!(of.phase, SnapshotPhase::Confirming(asked) if *asked == size) {
+        ui.label(RichText::new("Press again to copy it").color(text_dark()).small());
+    }
+}
+
+const MENU_WIDTH: f32 = 240.0;
+
+/// `scale`, or the largest below it that keeps both sides of a snapshot of
+/// `picture` within `most` pixels.
+fn held_scale(picture: [u32; 2], scale: f32, most: Option<u32>) -> f32 {
+    most.map_or(scale, |most| scale.min(most as f32 / picture[0].max(picture[1]).max(1) as f32))
+}
+
+/// What is happening to the snapshot on its way, if one is.
+fn progress(phase: &SnapshotPhase) -> Option<String> {
+    match phase {
+        SnapshotPhase::Drawing { done, total, .. } => Some(format!("Drawing the snapshot: {done} of {total} tiles")),
+        SnapshotPhase::Saving(_) => Some("Copying the last snapshot…".to_owned()),
+        SnapshotPhase::Idle | SnapshotPhase::Confirming(_) | SnapshotPhase::Message(_) => None,
+    }
+}
+
+/// How far the snapshot on its way is, and the button that stops it while it
+/// is still being drawn.
+fn draw_progress(ui: &mut Ui, phase: &mut SnapshotPhase) {
+    let Some(text) = progress(phase) else { return };
+    let mut cancel = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(text).color(text_dark()).small());
+        cancel = matches!(phase, SnapshotPhase::Drawing { .. }) && ui.small_button("Cancel").clicked();
+    });
+    if cancel {
+        *phase = SnapshotPhase::Idle;
+    }
+    ui.separator();
 }
 
 /// Where the snapshot's chevron was last drawn, for a test to press it.
@@ -114,16 +179,16 @@ fn committed_text(ui: &mut Ui, id: egui::Id, shown: &str, width: f32) -> Option<
 
 /// The scale menu: a slider from 0.1× to 10×, a number box for any scale,
 /// and the image's width and height, each editable, the other following at
-/// the viewport's ratio (both set the scale).
-fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
-    ui.set_width(240.0);
+/// the ratio of the `picture` on screen (both set the scale). `most`: the
+/// longest side the image may have.
+fn draw_scale_menu(ui: &mut Ui, picture: Option<[u32; 2]>, scale: &mut f32, most: Option<u32>) {
     ui.label(RichText::new("Snapshot scale").color(subtle_dark()).small());
     // Past its reach, the slider rests at its end; moving it sets the scale.
-    let mut slid = state.snapshot_scale.clamp(*SLIDER_SCALES.start(), *SLIDER_SCALES.end());
+    let mut slid = scale.clamp(*SLIDER_SCALES.start(), *SLIDER_SCALES.end());
     ui.spacing_mut().slider_width = ui.available_width();
     let slider = ui.add(egui::Slider::new(&mut slid, SLIDER_SCALES).logarithmic(true).show_value(false));
     if slider.changed() {
-        state.snapshot_scale = slid;
+        *scale = slid;
     }
     let id = ui.scope_id();
     // The labels in one column, so the boxes line up.
@@ -132,33 +197,34 @@ fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
     };
     ui.horizontal(|ui| {
         label(ui, "Scale");
-        let shown = scale_label(state.snapshot_scale);
-        if let Some(scale) = committed_text(ui, id.with("snapshot_scale_box"), &shown, 80.0).as_deref().and_then(parse_scale) {
-            state.snapshot_scale = scale;
+        let shown = scale_label(*scale);
+        if let Some(typed) = committed_text(ui, id.with("snapshot_scale_box"), &shown, 80.0).as_deref().and_then(parse_scale) {
+            *scale = typed;
         }
     });
-    let Some(source) = &state.snapshot_source else {
+    let Some(picture) = picture else {
         ui.label(RichText::new("the viewport's size, once it has drawn").color(text_dark()));
         return;
     };
-    let viewport = [source.points.x, source.points.y].map(|edge| edge * source.pixels_per_point);
-    let [width, height] = snapshot_size(source.points, source.pixels_per_point, state.snapshot_scale);
+    let held = held_scale(picture, *scale, most);
+    let [width, height] = snapshot_size(picture, held);
     ui.horizontal(|ui| {
         label(ui, "Size");
         let typed_width = committed_text(ui, id.with("snapshot_width_box"), &width.to_string(), 60.0);
         ui.label("×");
         let typed_height = committed_text(ui, id.with("snapshot_height_box"), &height.to_string(), 60.0);
-        // Either side sets the scale; the other follows at the viewport's ratio.
-        if let Some(pixels) = typed_width.as_deref().and_then(parse_pixels) {
-            state.snapshot_scale = pixels as f32 / viewport[0].max(1.0);
-        }
-        if let Some(pixels) = typed_height.as_deref().and_then(parse_pixels) {
-            state.snapshot_scale = pixels as f32 / viewport[1].max(1.0);
+        // Either side sets the scale; the other follows at the picture's ratio.
+        for (typed, edge) in [typed_width, typed_height].into_iter().zip(picture) {
+            if let Some(pixels) = typed.as_deref().and_then(parse_pixels) {
+                *scale = pixels as f32 / edge.max(1) as f32;
+            }
         }
     });
     let mut notes = Vec::new();
-    if snapshot_limit(ui.ctx()).is_some_and(|limit| width.max(height) > limit) {
-        notes.push("drawn in tiles".to_owned());
+    if let Some(most) = most
+        && held < *scale
+    {
+        notes.push(format!("held to {most} pixels a side"));
     }
     let bytes = snapshot_bytes([width, height]);
     if bytes > LARGE_SNAPSHOT_BYTES {
@@ -169,35 +235,18 @@ fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
     }
 }
 
-/// The largest side a snapshot draws at once, or `None` while it is not
-/// known: the installed device's
-/// (`blam_render::main::screenshot::snapshot_size_limit`), which draws it; `None`
-/// with no renderer installed.
-fn snapshot_limit(ctx: &egui::Context) -> Option<i32> {
-    if let Some(host) = crate::app::model_preview::next::host::state::host(ctx) {
-        return Some(blam_render::main::screenshot::snapshot_size_limit(&host.gpu));
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{parse_pixels, parse_scale, scale_label};
+    use super::{held_scale, parse_pixels, parse_scale, scale_label};
 
-    /// The limit is the installed device's, known before anything has
-    /// drawn; with no renderer installed (the control) it is unknown.
+    /// A level's snapshot stops at the device's largest texture, whichever
+    /// side is the long one; an object's has no such end.
     #[test]
-    fn the_snapshot_limit_is_the_installed_devices() {
-        use blam_render::main::screenshot::snapshot_size_limit;
-        use crate::app::model_preview::next::host::state::install_on;
-        let Some(gpu) = blam_render::harness::device::gpu_for("the_snapshot_limit_is_the_installed_devices") else { return };
-        let bare = eframe::egui::Context::default();
-        assert_eq!(super::snapshot_limit(&bare), None, "no host: unknown");
-        let ctx = eframe::egui::Context::default();
-        let _resources = install_on(&ctx, gpu.clone(), wgpu::TextureFormat::Rgba8Unorm);
-        let limit = super::snapshot_limit(&ctx);
-        assert_eq!(limit, Some(snapshot_size_limit(gpu)));
-        assert!(limit.is_some_and(|limit| limit > 0));
+    fn a_levels_scale_stops_at_the_largest_texture() {
+        assert_eq!(held_scale([1600, 900], 20.0, Some(16_000)), 10.0);
+        assert_eq!(held_scale([900, 1600], 20.0, Some(16_000)), 10.0);
+        assert_eq!(held_scale([1600, 900], 2.0, Some(16_000)), 2.0);
+        assert_eq!(held_scale([1600, 900], 20.0, None), 20.0);
     }
 
     #[test]

@@ -1,13 +1,11 @@
 //! The status strip under the scenario viewport: Sapien's status-bar
-//! readouts (plan §1.7) with its own strings, the pick description, and an
-//! on-screen speed slider (§2.2, so a trackpad never needs the wheel).
-//! Owned by P1-B.
+//! readouts with its own strings, the pick description, and an on-screen
+//! speed slider, so a trackpad never needs the wheel.
 //!
-//! Formats, from the census:
+//! Formats:
 //! - `Pointer - X : %.2f  Y : %.2f  Z : %.4f`, the world point under the
-//!   cursor, updated on pointer motion (H2–H4; CE writes Z with `%.2f`,
-//!   `haloce.md` §5).
-//! - `Camera - X : %.2f  Y : %.2f  Z : %.2f` (`halo2.md` §5, `halo4.md` §5).
+//!   cursor, updated on pointer motion (H2–H4; CE writes Z with `%.2f`).
+//! - `Camera - X : %.2f  Y : %.2f  Z : %.2f`.
 //! - `%dx%d`, the view's size (H2+).
 //! - `Camera Speed: %.1fx` up to 10×, then `%dx` (all).
 //! - `Camera BSP - %s` / `Camera BSP - NONE` (H4; Baboon shows it for all).
@@ -16,9 +14,10 @@
 use blam_tags::game::GameId;
 use eframe::egui;
 
-use super::input::{ViewportState, with_viewport_state};
+use super::input::ViewportState;
+use super::input::bindings::{SPEED_MAX, SPEED_MIN};
+use crate::app::model_preview::prefs::ViewportPrefs;
 use blam_sim::camera::flying_camera::FlyingCamera;
-use crate::app::model_preview::next::host::input::bindings::{SPEED_MAX, SPEED_MIN};
 
 /// The speed slider's width in the strip.
 const SLIDER_WIDTH: f32 = 110.0;
@@ -75,18 +74,11 @@ pub struct StripValues<'a> {
     pub size: [u32; 2],
     /// The camera's BSP's name: `None` outside every BSP.
     pub camera_bsp: Option<&'a str>,
-    /// How many instances are selected (P1-C), if a selection exists.
+    /// How many instances are selected.
     pub selected: Option<usize>,
-    /// The pick description (`panel::describe_pick`) or the hint.
+    /// What the last click hit, or what the view is busy with.
     pub note: Option<&'a str>,
-    /// What went wrong drawing the view, if anything: shown first, in the
-    /// warning colour, as [`PROBLEM_TEXT`] with the reason on hover.
-    pub problem: Option<&'a str>,
 }
-
-/// The strip's warning when the view is not fully drawn; its reason is the
-/// hover text (and the tab's log).
-pub const PROBLEM_TEXT: &str = "Not fully drawn — hover for why";
 
 /// The strip's readouts in order, from the state and `values`.
 pub fn strip_texts(state: &ViewportState, values: &StripValues<'_>) -> Vec<String> {
@@ -107,12 +99,12 @@ pub fn strip_texts(state: &ViewportState, values: &StripValues<'_>) -> Vec<Strin
     texts
 }
 
-/// Draw the strip into `rect` for the tab `tab_key`: the readouts left to
-/// right, as many as fit, and the speed slider at the right edge. Hidden
-/// (nothing drawn) when View > Status readouts is off.
-pub fn draw_status_strip(ui: &mut egui::Ui, rect: egui::Rect, tab_key: &str, values: &StripValues<'_>) {
-    let state = with_viewport_state(ui.ctx(), tab_key, |state| state.clone());
-    if state.prefs.hide_readouts {
+/// Draw the strip into `rect`: the readouts left to right, as many as fit,
+/// and the speed slider at the right edge. Hidden (nothing drawn) when View >
+/// Status readouts is off. The slider sets the state's speed; the view hands
+/// it to the camera and the saved settings the next time it reads input.
+pub fn draw_status_strip(ui: &mut egui::Ui, rect: egui::Rect, state: &mut ViewportState, prefs: &ViewportPrefs, values: &StripValues<'_>) {
+    if prefs.hide_readouts {
         return;
     }
     let painter = ui.painter_at(rect);
@@ -127,33 +119,24 @@ pub fn draw_status_strip(ui: &mut egui::Ui, rect: egui::Rect, tab_key: &str, val
         })
         .inner;
     if response.changed() {
-        with_viewport_state(ui.ctx(), tab_key, |state| state.speed.set_multiplier(multiplier));
+        state.speed.set_multiplier(multiplier);
     }
     let font = egui::FontId::proportional(12.0);
-    let colour = ui.visuals().text_color();
+    let color = ui.visuals().text_color();
     let weak = ui.visuals().weak_text_color();
     let mut x = rect.min.x + 6.0;
     let limit = slider_rect.min.x - 6.0;
-    if let Some(problem) = values.problem {
-        let galley = painter.layout_no_wrap(PROBLEM_TEXT.to_owned(), font.clone(), ui.visuals().warn_fg_color);
-        let at = egui::pos2(x, rect.center().y - galley.size().y * 0.5);
-        let hover = egui::Rect::from_min_size(at, galley.size());
-        let width = galley.size().x;
-        painter.galley(at, galley, ui.visuals().warn_fg_color);
-        ui.interact(hover, ui.scope_id().with((tab_key, "not fully drawn")), egui::Sense::hover()).on_hover_text(problem);
-        x += width + 18.0;
-    }
-    let texts = strip_texts(&state, values);
+    let texts = strip_texts(state, values);
     let last = texts.len().saturating_sub(1);
     for (i, text) in texts.into_iter().enumerate() {
         let is_note = values.note.is_some() && i == last;
-        let galley = painter.layout_no_wrap(text, font.clone(), if is_note { weak } else { colour });
+        let galley = painter.layout_no_wrap(text, font.clone(), if is_note { weak } else { color });
         if x + galley.size().x > limit {
             break;
         }
         let y = rect.center().y - galley.size().y * 0.5;
         let width = galley.size().x;
-        painter.galley(egui::pos2(x, y), galley, colour);
+        painter.galley(egui::pos2(x, y), galley, color);
         x += width + 18.0;
     }
 }
@@ -185,7 +168,7 @@ mod tests {
     #[test]
     fn the_pointer_readout_shows_only_after_a_hit() {
         let camera = FlyingCamera::default();
-        let values = StripValues { game: Some(GameId::Halo3), camera: &camera, size: [800, 600], camera_bsp: None, selected: Some(0), note: None, problem: None };
+        let values = StripValues { game: Some(GameId::Halo3), camera: &camera, size: [800, 600], camera_bsp: None, selected: Some(0), note: None };
         let mut state = ViewportState::default();
         let texts = strip_texts(&state, &values);
         assert!(!texts.iter().any(|t| t.starts_with("Pointer")));

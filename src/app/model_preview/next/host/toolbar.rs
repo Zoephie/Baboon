@@ -1,40 +1,45 @@
-//! The scenario tab's toolbar: one row over the level view, Sapien's menu
-//! bar inside the tab (plan §1.2), the tool-mode buttons (§2.1), and the
-//! save badge. Owned by P1-A (P3-B takes the Edit and Scenario edit items,
-//! P3-D the Move/Rotate/Scale/Place modes).
+//! The scenario tab's toolbar: one row over the level view with Sapien's menu
+//! bar, the tool-mode buttons, and the save badge.
 //!
 //! - **Menus** File, Edit, View, Scenario, Tools. The toolbar's own items
 //!   come first; then every card the tab's game has adds its own
 //!   ([`super::sidebar::CardDef::menu`]). These menus never stand in for the
 //!   app's: Save, Undo and Redo stay the app's actions.
-//! - **Modes.** Mutually exclusive buttons with keys `1`–`8`; a mode a phase
-//!   has not built is absent, not greyed ([`ToolMode::offered`]). The mode is
-//!   the tab's ([`tool_mode`]); the number keys live in the input bindings
-//!   (P1-B), which call [`set_tool_mode`].
+//! - **Modes.** Mutually exclusive buttons with keys `1`–`8`; a mode that is
+//!   not built is absent, not greyed ([`ToolMode::offered`]). The mode is the
+//!   tab's ([`ToolbarState`]); the number keys live in the input bindings.
 //! - **Narrow.** Below [`FOLDED_BELOW`] points the menus fold into one menu
 //!   button, so the mode buttons and the badge keep their room.
-//! - **Editing (P3-B).** The Edit menu (Cut, Copy, Paste, Duplicate, Delete,
+//! - **Editing.** The Edit menu (Cut, Copy, Paste, Duplicate, Delete,
 //!   copy / apply transform, Reset object Z…, drop to ground, snap to normal)
 //!   and the Scenario menu's edit commands (Drop objects at markers, Rename
 //!   selected objects, Transform objects, Duplicate between BSPs) run
-//!   through the edit session (`editor::edit`), which also runs the tab's
-//!   queued edit requests first thing each draw ([`draw_toolbar`]); their
-//!   dialogs are drawn here. Undo and Redo stay the app's (Cmd/Ctrl+Z, the
-//!   app's Edit menu).
+//!   through the edit session (`editor::edit`); their dialogs are drawn here
+//!   ([`EditDialogs`]). Undo and Redo stay the app's (Cmd/Ctrl+Z, the app's
+//!   Edit menu).
 
+use std::sync::Arc;
+
+use blam_render::main::preview_load::LoadError;
 use blam_tags::game::GameId;
 use eframe::egui;
 use eframe::egui::{Rect, Ui};
 
-use super::sidebar::{self, CardCx, CardDef, CardId, LogLevel, SidebarState, level};
+use super::gizmo;
+use super::level_tab::{LevelPageCx, LevelTab};
+use super::sidebar::{CardCx, CardDef, CardId, LogLevel, SidebarState, level};
 use crate::app::model_preview::next::editor::clipboard;
+use crate::app::model_preview::next::editor::lists::{LevelList, ListRow};
+use crate::app::model_preview::next::editor::pvs;
+use blam_sim::scenario::scenario::PlacementSource;
 use blam_sim::scenario::scenario_edit::MassTransform;
 use crate::app::model_preview::next::editor::edit::{
     self, AiPicks, DialogKind, EDIT_BINDINGS, EditAction, EditCommand, RenameScheme, ResetZDirection, ResetZParams, ToolRequest,
 };
 use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::scenario::scenario_subjects::object_type_key;
-use super::state::with_tab_state;
+use blam_sim::scenario::scenario_zone_sets::BspSelection;
+use crate::app::model_preview::panel::{LevelSnapshot, draw_level_snapshot_menu};
 use crate::app::ui_kit::CheckboxUi as _;
 use crate::app::ui_kit::button_icons::{
     ButtonIcon, close_menu, icon_button, icon_dropdown_button, selectable_icon_button, shortcut_menu_button,
@@ -73,7 +78,7 @@ impl ToolbarMenu {
     }
 }
 
-/// What the left mouse button does in the level view (plan §2.1).
+/// What the left mouse button does in the level view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ToolMode {
     /// A drag looks. The view opens in this mode.
@@ -160,9 +165,8 @@ impl ToolMode {
         }
     }
 
-    /// Whether the phases built so far offer the mode: P1 Look and
-    /// Select, P2 Ruler, P3 Move, Rotate, Scale and Place (the plan's §2.1:
-    /// Paint's button is absent until P4).
+    /// Whether the mode does anything: Paint needs a paint card, and there is
+    /// none.
     pub fn offered(self) -> bool {
         !matches!(self, ToolMode::Paint)
     }
@@ -174,54 +178,52 @@ impl ToolMode {
     }
 }
 
-/// The toolbar's per-tab state.
+/// The toolbar's part of the tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct ToolbarState {
-    mode: ToolMode,
+pub struct ToolbarState {
+    /// What the left button does: Look until another is chosen. Change it with
+    /// [`ToolbarState::set_tool_mode`].
+    pub mode: ToolMode,
     /// The tab's game as the toolbar last drew it, for the modes a key
     /// press may choose.
     game: Option<GameId>,
 }
 
-/// The tab's tool mode (Select until another is chosen).
-pub fn tool_mode(ctx: &egui::Context, tab_key: &str) -> ToolMode {
-    with_tab_state::<ToolbarState, _>(ctx, tab_key, |state| state.mode)
-}
+impl ToolbarState {
+    pub fn tool_mode(&self) -> ToolMode {
+        self.mode
+    }
 
-/// Chooses the tab's tool mode; a mode the tab does not offer
-/// ([`ToolMode::offered_in`] its game as the toolbar last drew it) is
-/// refused. Whether it was taken.
-pub fn set_tool_mode(ctx: &egui::Context, tab_key: &str, mode: ToolMode) -> bool {
-    with_tab_state::<ToolbarState, _>(ctx, tab_key, |state| {
-        if !mode.offered_in(state.game) {
+    /// Choose the tool mode; a mode the tab does not offer
+    /// ([`ToolMode::offered_in`] its game as the toolbar last drew it) is
+    /// refused. Whether it was taken.
+    pub fn set_tool_mode(&mut self, mode: ToolMode) -> bool {
+        if !mode.offered_in(self.game) {
             return false;
         }
-        state.mode = mode;
+        self.mode = mode;
         true
-    })
-}
+    }
 
-/// Record the tab's game for [`set_tool_mode`]; a mode the game does not
-/// offer falls back to Look, the opening mode.
-fn note_game(ctx: &egui::Context, tab_key: &str, game: Option<GameId>) {
-    with_tab_state::<ToolbarState, _>(ctx, tab_key, |state| {
-        state.game = game;
-        if !state.mode.offered_in(game) {
-            state.mode = ToolMode::Look;
+    /// Record the tab's game; a mode the game does not offer falls back to
+    /// Look, the opening mode.
+    fn note_game(&mut self, game: Option<GameId>) {
+        self.game = game;
+        if !self.mode.offered_in(game) {
+            self.mode = ToolMode::Look;
         }
-    });
+    }
 }
 
 /// The toolbar in `rect` for `cx`'s tab, with `registry`'s cards' menu items.
 pub fn draw_toolbar(ui: &mut Ui, rect: Rect, registry: &[CardDef], cx: &mut CardCx<'_, '_>) {
-    // The tab's queued edit (P3-B): one a frame, inside the card scope.
-    if !cx.view.switching_zone() {
-        edit::flush(cx);
+    if !cx.tab.switching() {
         draw_edit_dialogs(cx);
     }
+    take_generated_pvs(cx);
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .id_salt(("scenario_toolbar", cx.tab_key))
+            .id_salt("scenario_toolbar")
             .max_rect(rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
@@ -240,10 +242,11 @@ pub fn draw_toolbar(ui: &mut Ui, rect: Rect, registry: &[CardDef], cx: &mut Card
 
     // Middle: the mode buttons, centred in the row unless that would run
     // into the badge.
-    note_game(&cx.ctx, cx.tab_key, cx.game);
-    let modes: Vec<ToolMode> = ToolMode::ALL.into_iter().filter(|mode| mode.offered_in(cx.game)).collect();
+    let game = cx.game();
+    cx.tab.tools.note_game(game);
+    let modes: Vec<ToolMode> = ToolMode::ALL.into_iter().filter(|mode| mode.offered_in(game)).collect();
     let spacing = ui.spacing().item_spacing.x;
-    // The modes, and the Local axes chip after them (P3-D).
+    // The modes, and the Local axes chip after them.
     let modes_width = modes.len() as f32 * (crate::app::ui_kit::style::ICON_BUTTON_SIZE.x + spacing) + LOCAL_CHIP_WIDTH;
     let centre_left = (inner.center().x - modes_width / 2.0).min(inner.right() - right_used - modes_width - 8.0);
     let mode_rect = Rect::from_min_max(
@@ -272,11 +275,11 @@ pub fn draw_toolbar(ui: &mut Ui, rect: Rect, registry: &[CardDef], cx: &mut Card
     let mut middle = ui.new_child(
         egui::UiBuilder::new().max_rect(mode_rect).layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    let current = tool_mode(&cx.ctx, cx.tab_key);
+    let current = cx.tab.tools.tool_mode();
     for mode in modes {
         let tooltip = format!("{} ({}): {}", mode.label(), shortcut_text(&cx.ctx, egui::Modifiers::NONE, mode.key()), mode.hint());
         if selectable_icon_button(&mut middle, mode.icon(), &tooltip, mode == current, true).clicked() {
-            set_tool_mode(&cx.ctx, cx.tab_key, mode);
+            cx.tab.tools.set_tool_mode(mode);
         }
     }
     draw_local_chip(&mut middle, current, cx);
@@ -285,41 +288,41 @@ pub fn draw_toolbar(ui: &mut Ui, rect: Rect, registry: &[CardDef], cx: &mut Card
 /// The room the Local axes chip takes after the mode buttons.
 const LOCAL_CHIP_WIDTH: f32 = 52.0;
 
-/// The Local axes chip (plan §2.5: Tab held, the Tool options toggle, and
-/// this chip), while the mode shows the gizmo.
-fn draw_local_chip(ui: &mut Ui, mode: ToolMode, cx: &CardCx<'_, '_>) {
-    use super::gizmo;
+/// The Local axes chip (Tab held and the Tool options toggle do the same),
+/// while the mode shows the gizmo.
+fn draw_local_chip(ui: &mut Ui, mode: ToolMode, cx: &mut CardCx<'_, '_>) {
     if !matches!(mode, ToolMode::Select | ToolMode::Move | ToolMode::Rotate | ToolMode::Scale) {
         return;
     }
-    let mut options = gizmo::options(&cx.ctx, cx.tab_key, cx.game);
+    let game = cx.game();
+    let mut options = gizmo::options(&mut cx.tab.gizmo, game);
     let tab = ui.input(|input| input.key_down(egui::Key::Tab)) && !cx.ctx.egui_wants_keyboard_input();
     let response = ui
         .selectable_label(options.local_axes || tab, "Local")
         .on_hover_text("Local axes: the gizmo and the nudges follow the anchor's own axes (hold Tab for the same)");
     if response.clicked() {
         options.local_axes = !options.local_axes;
-        gizmo::set_options(&cx.ctx, cx.tab_key, options);
+        gizmo::set_options(&mut cx.tab.gizmo, options);
     }
 }
 
 /// The button that folds the sidebar to its rail, or unfolds it.
-fn draw_rail_toggle(ui: &mut Ui, page_width: f32, cx: &CardCx<'_, '_>) {
-    let rail = with_tab_state::<SidebarState, _>(&cx.ctx, cx.tab_key, |state| state.rail_on(page_width));
+fn draw_rail_toggle(ui: &mut Ui, page_width: f32, cx: &mut CardCx<'_, '_>) {
+    let rail = cx.tab.sidebar.rail_on(page_width);
     let (icon, tooltip) = if rail {
         (ButtonIcon::ListDropdownLeft, "Show the sidebar")
     } else {
         (ButtonIcon::ListDropdownRight, "Fold the sidebar to icons")
     };
     if icon_button(ui, icon, tooltip, true, text_dark()).clicked() {
-        with_tab_state::<SidebarState, _>(&cx.ctx, cx.tab_key, |state| state.rail = Some(!rail));
+        cx.tab.sidebar.rail = Some(!rail);
     }
 }
 
-/// Why the scenario cannot be saved, when it cannot (P3-E: the entry's
-/// location too, through `core::document::value::unsaveable_reason`).
+/// Why the scenario cannot be saved, when it cannot (the entry's location
+/// too, through `core::document::value::unsaveable_reason`).
 fn draw_save_badge(ui: &mut Ui, cx: &CardCx<'_, '_>) {
-    let Some(reason) = super::sidebar::properties::unsaveable(&cx.ctx, cx.tab_key, cx.tag) else { return };
+    let Some(reason) = super::sidebar::properties::unsaveable(cx.tab).or_else(|| cx.page.tag.unsaveable_reason()) else { return };
     ui.label(egui::RichText::new("Read only").color(ui.visuals().warn_fg_color).small())
         .on_hover_text(format!("Edits stay in memory: {reason}"));
 }
@@ -333,8 +336,8 @@ fn menu_contents(ui: &mut Ui, menu: ToolbarMenu, registry: &[CardDef], page_widt
         ToolbarMenu::Scenario => scenario_menu(ui, cx),
         ToolbarMenu::Tools => tools_menu(ui, cx),
     }
-    if !cx.view.switching_zone() {
-        let game = cx.game;
+    if !cx.tab.switching() {
+        let game = cx.game();
         for card in registry.iter().filter(|card| card.games.admits(game)) {
             if let Some(items) = card.menu {
                 items(ui, menu, cx);
@@ -344,23 +347,24 @@ fn menu_contents(ui: &mut Ui, menu: ToolbarMenu, registry: &[CardDef], page_widt
 }
 
 fn file_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
-    let enabled = cx.loaded.is_some() && !cx.view.switching_zone() && cx.view.job.is_none();
+    let enabled = cx.level().is_some() && !cx.tab.switching() && cx.tab.job.is_none();
     if ui
         .add_enabled(enabled, egui::Button::new("Reload level"))
         .on_hover_text("Load the level again from the open scenario, unsaved edits and all.")
         .clicked()
     {
-        cx.requests.selection = Some(cx.loaded.as_ref().and_then(|loaded| loaded.selection));
-        cx.log(sidebar::LogLevel::Info, "reloaded: asked from File > Reload level");
+        cx.tab.reload(&LevelPageCx { ctx: &cx.ctx, tag: &cx.page, prefs: &*cx.prefs, owner: cx.views.owner() });
+        cx.log(LogLevel::Info, "reloaded: asked from File > Reload level");
         close_menu(ui);
     }
 }
 
-/// One toggle per card the game has, the rail, and Reset layout.
+/// One toggle per card the game has, the rail, Reset layout, and a snapshot
+/// of the view.
 fn view_menu(ui: &mut Ui, registry: &[CardDef], page_width: f32, cx: &mut CardCx<'_, '_>) {
-    let mut state = with_tab_state::<SidebarState, _>(&cx.ctx, cx.tab_key, |state| state.clone());
-    let before = state.clone();
-    for card in state.arranged(registry, cx.game) {
+    let game = cx.game();
+    let state = &mut cx.tab.sidebar;
+    for card in state.arranged(registry, game) {
         let mut shown = !state.is_hidden(card.id);
         if ui.baboon_checkbox(&mut shown, card.title).changed() {
             state.set_hidden(card.id, !shown);
@@ -372,22 +376,25 @@ fn view_menu(ui: &mut Ui, registry: &[CardDef], page_width: f32, cx: &mut CardCx
         state.rail = Some(rail);
     }
     if ui.button("Reset layout").on_hover_text("Every card shown, open as it starts, in Sapien's order.").clicked() {
-        state = SidebarState::default();
+        *state = SidebarState::default();
         close_menu(ui);
     }
-    if state != before {
-        with_tab_state::<SidebarState, _>(&cx.ctx, cx.tab_key, |kept| *kept = state);
-    }
+    ui.separator();
+    ui.menu_button("Snapshot", |ui| {
+        let LevelTab { shown, page, .. } = &mut *cx.tab;
+        let of = LevelSnapshot { phase: &mut page.snapshot, status: &mut page.status, views: cx.views, shown: shown.as_ref() };
+        draw_level_snapshot_menu(ui, of, cx.prefs);
+    });
 }
 
 fn scenario_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
-    let loaded = cx.loaded.is_some() || cx.view.switching_zone();
+    let loaded = cx.level().is_some();
     if shortcut_menu_button(ui, "Switch zone set / BSP…", None, egui::Modifiers::COMMAND, egui::Key::B, loaded).clicked() {
         cx.reveal(CardId::LEVEL);
-        level::open_picker(&cx.ctx, cx.tab_key);
+        level::open_picker(cx.tab);
         close_menu(ui);
     }
-    let warnings = cx.loaded.as_ref().map_or(0, |loaded| loaded.level.warnings.len());
+    let warnings = cx.tab.shown.as_ref().map_or(0, |shown| shown.notes.len());
     if ui.add_enabled(warnings > 0, egui::Button::new(format!("Load warnings ({warnings})…"))).clicked() {
         cx.reveal(CardId::LOG);
         close_menu(ui);
@@ -396,15 +403,16 @@ fn scenario_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
     generate_pvs_items(ui, cx);
 }
 
-/// Scenario > Generate PVS data (P3-G; Sapien's Reach, Halo 4 and H2AMP
-/// item, offered from Halo 3 on): the current zone set's, or every zone
-/// set's, PVS rebuilt from its BSPs as one undoable edit.
+/// Scenario > Generate PVS data (Sapien's Reach, Halo 4 and H2AMP item,
+/// offered from Halo 3 on): the current zone set's, or every zone set's, PVS
+/// rebuilt from its BSPs as one undoable edit. It is made on a worker;
+/// [`take_generated_pvs`] writes it.
 fn generate_pvs_items(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
-    use crate::app::model_preview::next::editor::pvs;
-    use blam_sim::scenario::scenario_zone_sets::BspSelection;
     ui.separator();
-    let refused = pvs::why_not_offered(cx.game).map(str::to_owned).or_else(|| cx.loaded.is_none().then(|| "the level has not loaded".to_owned()));
-    let current = cx.loaded.as_ref().and_then(|loaded| match loaded.level.selection {
+    let refused = pvs::why_not_offered(cx.game())
+        .or_else(|| cx.level().is_none().then_some("the level has not loaded"))
+        .or_else(|| cx.tab.pvs.is_some().then_some("the last one is still being made"));
+    let current = cx.level().and_then(|level| match level.selection {
         BspSelection::ZoneSet(i) => Some(usize::from(i)),
         BspSelection::SingleBsp(_) => None,
     });
@@ -418,36 +426,55 @@ fn generate_pvs_items(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
                 close_menu(ui);
             }
             if ui.button("All Zone Sets").clicked() {
-                chosen = Some((0..pvs::zone_set_count(cx.tag)).collect());
+                chosen = cx.tab.live.shown().map(|shown| (0..pvs::zone_set_count(shown)).collect());
                 close_menu(ui);
             }
         });
     });
-    if let Some(why) = &refused {
-        response.response.on_disabled_hover_text(why.as_str());
+    if let Some(why) = refused {
+        response.response.on_disabled_hover_text(why);
     }
-    let (Some(zone_sets), Some(game), Some(loaded)) = (chosen, cx.game, cx.loaded.clone()) else { return };
-    let source = &loaded.source;
-    let provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
-    match pvs::generate_pvs_ops(cx.tag, game, &provider, &zone_sets) {
+    if let (Some(zone_sets), Some(shown)) = (chosen, cx.tab.live.shown()) {
+        cx.tab.page.pvs_zone_sets = Some(Arc::clone(&shown.level.scenario.zone_sets));
+        cx.tab.pvs = Some(pvs::generate_pvs(&cx.ctx, shown, cx.page.tags, zone_sets));
+        cx.log(LogLevel::Info, "generating PVS data");
+    }
+}
+
+/// Write the PVS a worker has made, once the document's rows are the shown
+/// level's again. Its operations name zone sets by row, so it is dropped when
+/// the zone sets are others by then.
+fn take_generated_pvs(cx: &mut CardCx<'_, '_>) {
+    if !cx.tab.rows_ready() {
+        return;
+    }
+    let Some(finished) = cx.tab.pvs.as_mut().and_then(|job| job.poll()) else { return };
+    cx.tab.pvs = None;
+    let made_for = cx.tab.page.pvs_zone_sets.take();
+    let same_rows = cx.level().zip(made_for).is_some_and(|(level, made_for)| Arc::ptr_eq(&level.scenario.zone_sets, &made_for));
+    match finished {
+        Ok(_) if !same_rows => cx.log(LogLevel::Warning, "Generate PVS data: the zone sets changed meanwhile, ask again"),
         Ok(generated) => {
             for note in generated.notes {
                 cx.log(LogLevel::Info, note);
             }
-            let _ = edit::submit_ops(cx, "Generate PVS data", generated.ops);
+            if let Err(why) = edit::submit_ops(cx, "Generate PVS data", PlacementSource::Scenario, generated.ops) {
+                cx.log(LogLevel::Warning, format!("Generate PVS data: {why}"));
+            }
         }
-        Err(why) => cx.log(LogLevel::Warning, format!("Generate PVS data: {why}")),
+        Err(LoadError::Failed(why)) => cx.log(LogLevel::Warning, format!("Generate PVS data: {why}")),
+        Err(LoadError::Cancelled) => {}
     }
 }
 
 fn tools_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
-    let current = tool_mode(&cx.ctx, cx.tab_key);
-    for mode in ToolMode::ALL.into_iter().filter(|mode| mode.offered_in(cx.game)) {
+    let (game, current) = (cx.game(), cx.tab.tools.tool_mode());
+    for mode in ToolMode::ALL.into_iter().filter(|mode| mode.offered_in(game)) {
         let shortcut = egui::RichText::new(shortcut_text(&cx.ctx, egui::Modifiers::NONE, mode.key()))
             .color(ui.visuals().text_color().gamma_multiply(0.5));
         let button = egui::Button::new(mode.label()).selected(mode == current).right_text(shortcut);
         if ui.add(button).on_hover_text(mode.hint()).clicked() {
-            set_tool_mode(&cx.ctx, cx.tab_key, mode);
+            cx.tab.tools.set_tool_mode(mode);
             close_menu(ui);
         }
     }
@@ -505,7 +532,7 @@ fn scenario_menu_commands(game: Option<GameId>) -> Vec<EditCommand> {
 
 /// Whether `command` can run now, and why not.
 fn command_state(cx: &CardCx<'_, '_>, command: EditCommand, selected: usize) -> Result<(), String> {
-    if cx.view.switching_zone() {
+    if cx.tab.switching() {
         return Err("wait for the zone switch to finish".to_owned());
     }
     if command.structural()
@@ -520,15 +547,15 @@ fn command_state(cx: &CardCx<'_, '_>, command: EditCommand, selected: usize) -> 
         EditCommand::CopyTransform => if selected == 1 { Ok(()) } else { Err("select exactly one object".to_owned()) },
         EditCommand::ApplyTransform => {
             needs_selection(1)?;
-            edit::copied_transform(&cx.ctx, cx.tab_key).map(|_| ()).ok_or_else(|| "copy a transform first".to_owned())
+            cx.tab.edits.copied().map(|_| ()).ok_or_else(|| "copy a transform first".to_owned())
         }
         EditCommand::Paste => match clipboard::get(&cx.ctx) {
-            Some(clip) if Some(clip.game) == cx.game => Ok(()),
+            Some(clip) if Some(clip.game) == cx.game() => Ok(()),
             Some(_) => Err("the clipboard holds another game's elements".to_owned()),
             None => Err("the clipboard is empty".to_owned()),
         },
         EditCommand::Open(DialogKind::DropAtMarkers | DialogKind::DuplicateBetweenBsps) => {
-            if cx.loaded.is_some() { Ok(()) } else { Err("the level has not loaded".to_owned()) }
+            if cx.level().is_some() { Ok(()) } else { Err("the level has not loaded".to_owned()) }
         }
         _ => Ok(()),
     }
@@ -552,8 +579,8 @@ fn command_row(ui: &mut Ui, cx: &mut CardCx<'_, '_>, command: EditCommand, selec
 }
 
 fn edit_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
-    let selected = edit::selection(&cx.ctx, cx.tab_key).len();
-    for row in edit_menu_commands(cx.game) {
+    let selected = cx.tab.editor.selection.len();
+    for row in edit_menu_commands(cx.game()) {
         match row {
             Some(command) => command_row(ui, cx, command, selected),
             None => {
@@ -564,12 +591,12 @@ fn edit_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
 }
 
 fn scenario_edit_items(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
-    let commands = scenario_menu_commands(cx.game);
+    let commands = scenario_menu_commands(cx.game());
     if commands.is_empty() {
         return;
     }
     ui.separator();
-    let selected = edit::selection(&cx.ctx, cx.tab_key).len();
+    let selected = cx.tab.editor.selection.len();
     let (transforms, others): (Vec<EditCommand>, Vec<EditCommand>) = commands
         .into_iter()
         .partition(|c| matches!(c, EditCommand::Open(DialogKind::Translate | DialogKind::Rotate | DialogKind::Mirror)));
@@ -585,28 +612,25 @@ fn scenario_edit_items(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
     }
 }
 
-/// The open Edit/Scenario dialog's fields, per tab.
+/// The open Edit/Scenario dialog and what its fields say. The fields stay when
+/// it closes, as Sapien's dialogs keep theirs.
 #[derive(Clone, Debug, Default)]
-struct EditDialogs {
-    open: Option<DialogKind>,
-    reset_z: ResetZParams,
-    drop_kind: Option<ObjectType>,
-    drop_palette: u16,
-    drop_substring: String,
-    rename: RenameScheme,
-    offset: [f32; 3],
-    axis: [f32; 3],
-    degrees: f32,
-    point: [f32; 3],
-    normal: [f32; 3],
-    bsp: Option<u8>,
-    ai: AiPicks,
-    from_bsp: u8,
-    to_bsp: u8,
-}
-
-pub(super) fn cancel_edit_dialog(ctx: &egui::Context, key: &str) {
-    with_tab_state::<EditDialogs, _>(ctx, key, |state| state.open = None);
+pub struct EditDialogs {
+    pub open: Option<DialogKind>,
+    pub reset_z: ResetZParams,
+    pub drop_kind: Option<ObjectType>,
+    pub drop_palette: u16,
+    pub drop_substring: String,
+    pub rename: RenameScheme,
+    pub offset: [f32; 3],
+    pub axis: [f32; 3],
+    pub degrees: f32,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub bsp: Option<u8>,
+    pub ai: AiPicks,
+    pub from_bsp: u8,
+    pub to_bsp: u8,
 }
 
 impl DialogKind {
@@ -633,22 +657,27 @@ fn xyz(ui: &mut Ui, label: &str, value: &mut [f32; 3]) {
     });
 }
 
-/// A list of checkboxes over `names`, choosing indices into `picked`; a
-/// scroll bar, not a wheel, reaches the rest.
-fn pick_list(ui: &mut Ui, id: (&str, &str), title: &str, names: &[String], picked: &mut Vec<u32>) {
-    if names.is_empty() {
+/// A list of checkboxes over `rows`, choosing rows of each tag's own block
+/// into `picked`; a scroll bar, not a wheel, reaches the rest. `None`: the
+/// list is still being read.
+fn pick_list(ui: &mut Ui, id: &str, title: &str, rows: Option<&[ListRow]>, picked: &mut Vec<(PlacementSource, u32)>) {
+    let Some(rows) = rows else {
+        ui.weak(format!("{title}: reading…"));
+        return;
+    };
+    if rows.is_empty() {
         return;
     }
     ui.label(title);
     egui::ScrollArea::vertical().id_salt(id).max_height(96.0).show(ui, |ui| {
-        for (i, name) in names.iter().enumerate() {
-            let i = i as u32;
-            let mut on = picked.contains(&i);
-            if ui.baboon_checkbox(&mut on, name.as_str()).changed() {
+        for row in rows {
+            let place = (row.source, row.index);
+            let mut on = picked.contains(&place);
+            if ui.baboon_checkbox(&mut on, &*row.name).changed() {
                 if on {
-                    picked.push(i);
+                    picked.push(place);
                 } else {
-                    picked.retain(|&p| p != i);
+                    picked.retain(|&p| p != place);
                 }
             }
         }
@@ -660,36 +689,40 @@ fn pick_list(ui: &mut Ui, id: (&str, &str), title: &str, names: &[String], picke
 /// Transform objects dialogs (20026–20028 with the AI lists of 20029–20031)
 /// and Duplicate scenario objects (20025).
 fn draw_edit_dialogs(cx: &mut CardCx<'_, '_>) {
-    let ctx = cx.ctx.clone();
-    let key = cx.tab_key.to_owned();
-    if let Some(kind) = edit::take_dialog_request(&ctx, &key) {
-        let reset_z = edit::reset_z_params(&ctx, &key);
-        cx.tab_state::<EditDialogs, _>(|d| {
-            d.open = Some(kind);
-            d.reset_z = reset_z;
-            if d.axis == [0.0; 3] {
-                d.axis = [0.0, 0.0, 1.0];
-            }
-            if d.normal == [0.0; 3] {
-                d.normal = [1.0, 0.0, 0.0];
-            }
-        });
+    if let Some(kind) = cx.tab.edits.take_dialog() {
+        let dialogs = &mut cx.tab.dialogs;
+        dialogs.open = Some(kind);
+        dialogs.reset_z = cx.tab.edits.reset_z();
+        if dialogs.axis == [0.0; 3] {
+            dialogs.axis = [0.0, 0.0, 1.0];
+        }
+        if dialogs.normal == [0.0; 3] {
+            dialogs.normal = [1.0, 0.0, 0.0];
+        }
     }
-    let mut state = cx.tab_state::<EditDialogs, _>(|d| d.clone());
-    let Some(kind) = state.open else { return };
-    let Some(game) = cx.game else { return };
-    let selection = edit::selection(&ctx, &key);
-    let palettes = if kind == DialogKind::DropAtMarkers { edit::palettes(cx.tag, game) } else { Vec::new() };
-    let markers = if kind == DialogKind::DropAtMarkers { edit::markers_of(cx.loaded.as_deref()) } else { Vec::new() };
+    let Some(kind) = cx.tab.dialogs.open else { return };
+    let Some(game) = cx.game() else { return };
+    let ctx = cx.ctx.clone();
+    // The fields leave the tab while the window draws, which also reads it.
+    let mut state = std::mem::take(&mut cx.tab.dialogs);
+    let shown = cx.tab.live.shown().cloned();
+    let dropping = shown.as_deref().filter(|_| kind == DialogKind::DropAtMarkers);
+    let palettes = dropping.map(|shown| edit::palettes(shown, cx.tab.editor.active_layer)).unwrap_or_default();
+    let markers = dropping.map(edit::markers_of).unwrap_or_default();
     let mass = matches!(kind, DialogKind::Translate | DialogKind::Rotate | DialogKind::Mirror);
-    let (zones, point_sets, squads) = if mass { edit::ai_lists(cx.tag, game) } else { Default::default() };
-    let bsps = cx.loaded.as_ref().map_or(0, |loaded| loaded.level.scenario.bsps.len()).min(usize::from(u8::MAX));
+    let mut rows = |list: LevelList| {
+        let shown = shown.as_deref().filter(|_| mass)?;
+        cx.tab.cards.lists.rows(&cx.ctx, shown, cx.page.tags, list)
+    };
+    let (zones, point_sets, squads) = (rows(LevelList::Zones), rows(LevelList::PointSets), rows(LevelList::Squads));
+    let selection = &cx.tab.editor.selection;
+    let bsps = cx.tab.level().map_or(0, |level| level.scenario.bsps.len()).min(usize::from(u8::MAX));
     let mut open = true;
     let mut close = false;
     let mut action: Option<EditAction> = None;
     let mut tool: Option<ToolRequest> = None;
     egui::Window::new(kind.title())
-        .id(egui::Id::unique(("scenario-edit-dialog", key.as_str())))
+        .id(egui::Id::unique(("scenario-edit-dialog", cx.page.kit, cx.page.key)))
         .collapsible(false)
         .resizable(false)
         .open(&mut open)
@@ -752,7 +785,7 @@ fn draw_edit_dialogs(cx: &mut CardCx<'_, '_>) {
                 }
                 DialogKind::Rename => {
                     let scheme = &mut state.rename;
-                    egui::Grid::new(("rename-grid", key.as_str())).num_columns(2).show(ui, |ui| {
+                    egui::Grid::new("rename-grid").num_columns(2).show(ui, |ui| {
                         ui.label("Base name");
                         ui.text_edit_singleline(&mut scheme.base);
                         ui.end_row();
@@ -808,9 +841,9 @@ fn draw_edit_dialogs(cx: &mut CardCx<'_, '_>) {
                             MassTransform::Mirror { point: state.point, normal: state.normal }
                         }
                     };
-                    pick_list(ui, ("zones", key.as_str()), "AI zones that move too", &zones, &mut state.ai.zones);
-                    pick_list(ui, ("point sets", key.as_str()), "AI point sets that move too", &point_sets, &mut state.ai.point_sets);
-                    pick_list(ui, ("squads", key.as_str()), "AI squads that move too", &squads, &mut state.ai.squads);
+                    pick_list(ui, "zones", "AI zones that move too", zones.as_deref(), &mut state.ai.zones);
+                    pick_list(ui, "point sets", "AI point sets that move too", point_sets.as_deref(), &mut state.ai.point_sets);
+                    pick_list(ui, "squads", "AI squads that move too", squads.as_deref(), &mut state.ai.squads);
                     if ui.button("OK").clicked() {
                         let bsp = if kind == DialogKind::Translate { state.bsp } else { None };
                         action = Some(EditAction::MassTransform { op, bsp, ai: state.ai.clone() });
@@ -836,13 +869,14 @@ fn draw_edit_dialogs(cx: &mut CardCx<'_, '_>) {
     if close || !open {
         state.open = None;
     }
-    cx.tab_state::<EditDialogs, _>(|d| *d = state);
+    cx.tab.dialogs = state;
     if let Some(request) = tool {
-        edit::set_tool_request(&ctx, &key, request);
+        cx.tab.edits.tool(request);
         cx.log(LogLevel::Info, "Reset object z: asked of the Move tool");
     }
+    // `run` says in the log why it refused.
     if let Some(action) = action {
-        let _ = edit::run(cx, &action);
+        let _ = edit::run(cx, action);
     }
 }
 
@@ -869,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn p3_offers_every_mode_but_paint_and_halo_ce_no_scale() {
+    fn every_mode_but_paint_is_offered_and_halo_ce_has_no_scale() {
         let offered: Vec<ToolMode> = ToolMode::ALL.into_iter().filter(|mode| mode.offered()).collect();
         assert_eq!(
             offered,
@@ -900,22 +934,18 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_is_the_tabs_and_an_unbuilt_mode_is_refused() {
-        let ctx = egui::Context::default();
-        assert_eq!(tool_mode(&ctx, "a"), ToolMode::Look, "Look (camera) by default");
-        assert!(set_tool_mode(&ctx, "a", ToolMode::Select));
-        assert_eq!(tool_mode(&ctx, "a"), ToolMode::Select);
-        assert_eq!(tool_mode(&ctx, "b"), ToolMode::Look, "another tab keeps its own");
-        // Control: Paint is not built until P4, so it is refused and Select stays.
-        assert!(!set_tool_mode(&ctx, "a", ToolMode::Paint));
-        assert_eq!(tool_mode(&ctx, "a"), ToolMode::Select);
-        // A Halo CE tab refuses Scale; its key does nothing there.
-        note_game(&ctx, "ce", Some(GameId::HaloCe));
-        assert!(!set_tool_mode(&ctx, "ce", ToolMode::Scale));
-        assert!(set_tool_mode(&ctx, "ce", ToolMode::Move));
-        assert!(set_tool_mode(&ctx, "a", ToolMode::Scale), "control: a tab of another game takes it");
+    fn a_mode_the_game_does_not_offer_is_refused() {
+        let mut tools = ToolbarState::default();
+        assert_eq!(tools.tool_mode(), ToolMode::Look, "Look (camera) by default");
+        assert!(tools.set_tool_mode(ToolMode::Select));
+        // Control: Paint has no card, so it is refused and Select stays.
+        assert!(!tools.set_tool_mode(ToolMode::Paint));
+        assert_eq!(tools.tool_mode(), ToolMode::Select);
+        assert!(tools.set_tool_mode(ToolMode::Scale), "control: a game with a scale takes it");
         // A tab whose game turns out to lack its mode falls back to Look.
-        note_game(&ctx, "a", Some(GameId::HaloCe));
-        assert_eq!(tool_mode(&ctx, "a"), ToolMode::Look);
+        tools.note_game(Some(GameId::HaloCe));
+        assert_eq!(tools.tool_mode(), ToolMode::Look);
+        assert!(!tools.set_tool_mode(ToolMode::Scale));
+        assert!(tools.set_tool_mode(ToolMode::Move));
     }
 }

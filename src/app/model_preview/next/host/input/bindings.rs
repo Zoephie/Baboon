@@ -1,5 +1,6 @@
-//! Every binding of the scenario viewport, in one table (the plan's §2,
-//! `todo/scenario-preview/sapien-ui/PLAN.md`). Owned by P1-B.
+//! Every binding of the two viewports, in one place.
+//!
+//! A level ([`super::InputTable::Level`]) has Sapien's:
 //!
 //! - [`KEY_BINDINGS`]: the key presses that run an [`Action`]. The viewport
 //!   dispatches through [`action_for`], so the code and the table cannot
@@ -7,9 +8,14 @@
 //! - [`HELP_ROWS`]: the held keys and pointer gestures, which the gesture
 //!   machine ([`super::gestures`]) reads from the key lists below
 //!   ([`MOVE_FORWARD`] …). They are listed for the help overlay.
-//! - [`speed_steps`]: each game's speed step table (§2.3).
+//! - [`speed_steps`]: each game's speed step table.
 //!
-//! The rule (§2): every action works with a one-button pointer or a
+//! An object ([`super::InputTable::Object`]) has a model viewer's: a drag
+//! turns it, the middle button or Shift moves it, the wheel zooms to the
+//! pointer ([`OBJECT_HELP_ROWS`]), and of the keys only those of
+//! [`object_action_for`].
+//!
+//! The rule for a level: every action works with a one-button pointer or a
 //! trackpad and the keyboard; nothing needs a middle button or a wheel.
 //! Sapien's own bindings are kept where they need neither and do not clash
 //! with a platform convention. On macOS Sapien's Ctrl is Cmd (Ctrl+click is
@@ -129,7 +135,7 @@ impl On {
     }
 }
 
-/// Back or forward through the selection history (P1-C keeps it).
+/// Back or forward through the selection history (the editor keeps it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryStep {
     Back,
@@ -157,7 +163,7 @@ pub enum Action {
     SwitchZoneSet,
     /// Halo CE: flip the encounter labels (Sapien's `M`).
     EncounterLabels,
-    /// Reveal the Palettes card, Sapien's Edit Types (Cmd/Ctrl+E, P3-E).
+    /// Reveal the Palettes card, Sapien's Edit Types (Cmd/Ctrl+E).
     EditTypes,
 }
 
@@ -213,9 +219,14 @@ pub fn action_for(key: Key, modifiers: Modifiers, platform: Platform) -> Option<
         .map(|binding| binding.action)
 }
 
+/// The actions an object's viewport answers: the overlay and its Escape. The
+/// level's others have nothing to act on there.
+pub fn object_action_for(key: Key, modifiers: Modifiers, platform: Platform) -> Option<Action> {
+    action_for(key, modifiers, platform).filter(|action| matches!(action, Action::Help | Action::Escape))
+}
+
 // Held keys, read by the gesture machine. Sapien CE and Reach fly on
-// W/A/S/D with R/F up and down (`haloce.md` §5, `haloreach.md` §5); Baboon
-// keeps its own E/Q as well. Sapien's optional Q look toggle (an HS global,
+// W/A/S/D with R/F up and down; Baboon keeps its own E/Q as well. Sapien's optional Q look toggle (an HS global,
 // off by default in R/H4) is not taken.
 pub const MOVE_FORWARD: &[Key] = &[Key::W];
 pub const MOVE_BACK: &[Key] = &[Key::S];
@@ -231,8 +242,8 @@ pub const LOOK_HOLD: Key = Key::Space;
 
 /// A tap is a press and release inside this many seconds (Shift).
 pub const TAP_SECONDS: f64 = 0.25;
-/// A pointer press that moves this many points becomes a drag (§2.2: RMB
-/// past 4 pt looks, under it is the context menu).
+/// A pointer press that moves this many points becomes a drag (the right
+/// button looks past it; under it, it is the context menu).
 pub const DRAG_THRESHOLD: f32 = 4.0;
 /// Two clicks inside this time and distance make a double-click.
 pub const DOUBLE_CLICK_SECONDS: f64 = 0.3;
@@ -246,6 +257,17 @@ pub const SPEED_MIN: f32 = 1.0 / 1024.0;
 pub const SPEED_MAX: f32 = 256.0;
 /// Points of scroll a wheel line counts as, where a line scroll dollies.
 pub const POINTS_PER_LINE: f32 = 40.0;
+/// Points of scroll that dolly one second of flight.
+pub const DOLLY_POINTS_PER_SECOND: f32 = 100.0;
+/// Seconds of flight a pinch dollies per e-fold of its factor.
+pub const PINCH_SECONDS: f32 = 4.0;
+
+/// Radians an object turns per point of a drag.
+pub const TURN_RADIANS_PER_POINT: f32 = 0.01;
+/// How far over an object the view climbs, radians either way.
+pub const OBJECT_PITCH_LIMIT: f32 = 1.45;
+/// Points of scroll that zoom an object by one e-fold.
+pub const ZOOM_POINTS_PER_E_FOLD: f32 = 450.0;
 
 /// One row of the help overlay for a held key or pointer gesture.
 #[derive(Clone, Copy, Debug)]
@@ -253,6 +275,7 @@ pub struct HelpRow {
     pub what: &'static str,
     /// The binding, `{cmd}` and `{alt}` standing for the platform's names.
     pub how: &'static str,
+    /// What Sapien binds; empty for an object, which no Sapien shows alone.
     pub sapien: &'static str,
 }
 
@@ -267,8 +290,15 @@ pub const HELP_ROWS: &[HelpRow] = &[
     HelpRow { what: "Dolly", how: "two-finger scroll (sideways strafes) · pinch · {cmd}+scroll", sapien: "–" },
     HelpRow { what: "Select", how: "click · Shift+click adds · {cmd}+click toggles · drag on empty space in Select mode boxes", sapien: "click, Shift adds, Ctrl toggles (H3+)" },
     HelpRow { what: "Fly to", how: "double-click: 2.5 wu back from the point (an object: from its origin)", sapien: "double-click (all)" },
-    HelpRow { what: "Frame selection", how: "tap F · the Camera card's Go To", sapien: "Go To Selection (CE)" },
+    HelpRow { what: "Frame selection", how: "G · the Camera card's Go To", sapien: "Go To Selection (CE)" },
     HelpRow { what: "Selection history", how: "mouse back / forward buttons", sapien: "X1 / X2 (H2+)" },
+];
+
+/// An object's pointer bindings.
+pub const OBJECT_HELP_ROWS: &[HelpRow] = &[
+    HelpRow { what: "Turn", how: "drag", sapien: "" },
+    HelpRow { what: "Move", how: "middle-drag · Shift+drag", sapien: "" },
+    HelpRow { what: "Zoom to the pointer", how: "mouse wheel · two-finger scroll · pinch", sapien: "" },
 ];
 
 /// `row.how` with the platform's modifier names.
@@ -276,7 +306,7 @@ pub fn help_text(row: &HelpRow, platform: Platform) -> String {
     row.how.replace("{cmd}", platform.command_name()).replace("{alt}", platform.alt_name())
 }
 
-/// The speed steps a Shift tap cycles in `game` (§2.3, from the census):
+/// The speed steps a Shift tap cycles in `game`, as its Sapien has them:
 /// multipliers of the level's base speed.
 pub fn speed_steps(game: Option<GameId>) -> &'static [f32] {
     const CE: &[f32] = &[1.0, 5.0, 20.0, 40.0, 60.0];
@@ -286,7 +316,7 @@ pub fn speed_steps(game: Option<GameId>) -> &'static [f32] {
     match game {
         Some(GameId::HaloCe) => CE,
         Some(GameId::Halo3 | GameId::Halo3Odst) => H3,
-        // H2AMP's Sapien is Halo 4's recompiled (`halo2amp.md`). Halo 5 has
+        // H2AMP's Sapien is Halo 4's recompiled. Halo 5 has
         // no Sapien: it takes its parent engine's.
         Some(GameId::Halo4 | GameId::Halo2Amp | GameId::Halo5) => H4,
         // Campaign Evolved has no Sapien; its tags are Reach's.
@@ -381,6 +411,20 @@ mod tests {
         assert_eq!(action_for(Key::G, mac_cmd(), Platform::MacOs), Some(Action::SnapCamera));
         assert_eq!(action_for(Key::OpenBracket, mac_ctrl(), Platform::MacOs), None);
         assert_eq!(action_for(Key::G, windows_ctrl(), Platform::Other), Some(Action::SnapCamera));
+    }
+
+    /// An object's view opens and closes the overlay and answers nothing
+    /// else: a level's keys would act on things it does not have.
+    #[test]
+    fn an_object_answers_only_the_overlays_keys() {
+        for platform in [Platform::MacOs, Platform::Other] {
+            let answered: Vec<_> = KEY_BINDINGS
+                .iter()
+                .filter(|binding| binding.on.includes(platform))
+                .filter_map(|binding| object_action_for(binding.chord.key, modifiers_of(binding.chord, platform), platform))
+                .collect();
+            assert_eq!(answered, [Action::Escape, Action::Help], "{platform:?}");
+        }
     }
 
     #[test]
