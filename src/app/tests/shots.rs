@@ -1821,13 +1821,15 @@ fn app_on_wgpu_draws_a_scenario() {
     let shot = loop {
         let shot = h.shoot_wgpu(&render_state);
         let views = &h.app.views[id].caches.model_previews[&key].views;
-        if views.settled() {
-            if let Some(pane) = views.last_pane() {
-                views.report(pane, |report| {
-                    let stats = &report.stats;
-                    println!("frame: {} draws, {} instances, {} triangles", stats.draws, stats.instances, stats.triangles);
-                });
-            }
+        // An animated scenario keeps asking for frames even after every
+        // resource is ready. Check the frame just submitted to the viewport.
+        if let Some(pane) = views.last_pane()
+            && views.report(pane, scenario_rotation::is_whole) == Some(true)
+        {
+            views.report(pane, |report| {
+                let stats = &report.stats;
+                println!("frame: {} draws, {} instances, {} triangles", stats.draws, stats.instances, stats.triangles);
+            });
             break shot;
         }
         assert!(started.elapsed().as_secs() < 120, "the level's picture was never whole");

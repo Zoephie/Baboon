@@ -40,7 +40,7 @@ fn report<R>(h: &Harness, page: &PageOf, read: impl FnOnce(&ViewReport) -> R) ->
 
 /// Whether the last frame left nothing out and is on screen. Not
 /// `ViewHost::settled`: a level whose clock runs always wants another frame.
-fn is_whole(report: &ViewReport) -> bool {
+pub(super) fn is_whole(report: &ViewReport) -> bool {
     report.gate.shown
         && report.problem.is_none()
         && report.stats.pipelines_pending == 0
