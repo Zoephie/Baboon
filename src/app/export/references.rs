@@ -3,7 +3,8 @@
 //! normalization, and file output belong to the export that asks for it.
 
 use super::*;
-use crate::core::source::{TagDependency, TagDependencies, tag_dependency_key};
+use crate::core::source::{TagDependencies, tag_dependency_key};
+use blam_tags::tag_files::tag_group_dependencies::TagDependencyRef;
 use std::collections::HashSet;
 
 /// Marks a tag whose own references were already listed further up the file.
@@ -72,25 +73,24 @@ struct ReferenceWalk<'a> {
 impl ReferenceWalk<'_> {
     /// `key`'s line and, depth first, each of its references': a tag already
     /// expanded is marked rather than expanded again, and one with no loaded
-    /// tag behind it is marked missing. An explicit stack of (tag, depth, next
-    /// reference) rather than recursion, so a long chain of references cannot
-    /// run the thread out of stack.
+    /// tag behind it is marked missing. An explicit stack of (depth, references
+    /// left) rather than recursion, so a long chain of references cannot run
+    /// the thread out of stack.
     fn write(&mut self, key: &str, display_path: &str) {
         // Copied out, so what they lend is not a borrow of the walk.
         let (index, by_dependency_key) = (self.index, self.by_dependency_key);
         self.line(0, display_path, None);
-        let mut stack: Vec<(String, usize, usize)> = vec![(key.to_owned(), 0, 0)];
-        while let Some((key, depth, next)) = stack.last_mut() {
-            let Some(dep) = index.dependencies_of(key).get(*next) else {
+        let mut stack = vec![(0usize, index.dependencies_of(key).iter())];
+        while let Some((depth, references)) = stack.last_mut() {
+            let depth = *depth + 1;
+            let Some(dep) = references.next() else {
                 stack.pop();
                 continue;
             };
-            *next += 1;
-            let depth = *depth + 1;
             // A marked or missing line is still a line the reader sees at
             // this depth, so it counts toward the reported depth like any
             // other.
-            let Some(entry) = by_dependency_key.get(&tag_dependency_key(dep.group_tag, &dep.rel_path))
+            let Some(entry) = by_dependency_key.get(&tag_dependency_key(dep.group_tag, dep.rel_path))
             else {
                 self.line(depth, &missing_label(dep), Some(MISSING_MARKER));
                 continue;
@@ -100,7 +100,7 @@ impl ReferenceWalk<'_> {
             // exists for.
             if self.visited.insert(entry.key.clone()) {
                 self.line(depth, &entry.display_path, None);
-                stack.push((entry.key.clone(), depth, 0));
+                stack.push((depth, index.dependencies_of(&entry.key).iter()));
             } else {
                 self.line(depth, &entry.display_path, Some(REPEAT_MARKER));
             }
@@ -118,10 +118,10 @@ impl ReferenceWalk<'_> {
 
 /// A dependency with no loaded tag behind it, named the way the index recorded
 /// it: the group is all that is left to identify it by.
-fn missing_label(dep: &TagDependency) -> String {
+fn missing_label(dep: TagDependencyRef<'_>) -> String {
     match group_tag_to_extension(dep.group_tag) {
         Some(extension) => format!("{}.{extension}", dep.rel_path),
-        None => dep.rel_path.clone(),
+        None => dep.rel_path.to_owned(),
     }
 }
 

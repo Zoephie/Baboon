@@ -6,7 +6,11 @@ use crate::app::mods::in_place::ContainerSaveRoute;
 use crate::app::mods::in_place::container_save_route;
 use crate::app::kits::KitMut;
 use crate::app::tag_ops::rename_in_place::rekey_tag_in_kit;
-use crate::core::fs_atomic::save_tag;
+use crate::core::document::ContentStamp;
+use crate::core::source::rows::{KitTagRow, RowParts, row_of};
+use crate::core::source::store::{instances, tag_key};
+use crate::core::source::{IndexRowWrite, write_index_row_soon, write_saved_index_row_soon};
+use blam_tags::{ChangeCause, ChangedParts, TagChange, TagHandle, TagVersion};
 
 use std::time::Instant;
 use std::fmt::Write as _;
@@ -551,13 +555,8 @@ impl Baboon {
     pub(in crate::app) fn save_tag_by_key(&mut self, key: &str) -> Result<PathBuf, String> {
         let save = self.prepare_loose_save(key)?;
         let active = self.model.active;
-        let doc = &self.model.kits[active].parsed_tags[key];
-        save_tag(doc.tag(), &save.output).map_err(|error| error.to_string())?;
-        let written = LooseWritten {
-            stamp: doc.content_stamp(),
-            dependencies: dependencies_of(doc.tag()),
-            disk: TagFileStamp::of_written(&save.output).ok(),
-        };
+        let (tag, stamp) = self.model.kits[active].parsed_tags[key].share();
+        let written = write_loose_tag(tag, stamp, &save.output, save.entry.group_tag, self.kit_game(active))?;
         let output = save.output.clone();
         self.finish_loose_save(active, key, save, written);
         Ok(output)
@@ -573,22 +572,14 @@ impl Baboon {
         let active = self.model.active;
         let (tag, stamp) = self.model.kits[active].parsed_tags[key].share();
         let kit = self.model.kits[active].id;
+        let game = self.kit_game(active);
+        self.documents.changes.loose_writes.insert((kit, key.to_owned()), (save.session, save.output.clone()));
         self.model.kits[active].disk.saving.insert(key.to_owned(), save.output.clone());
-        let output = save.output.clone();
         let done_key = key.to_owned();
         let (panic_key, panic_save) = (key.to_owned(), save.clone());
         self.spawn_job(
             move || {
-                let result = save_tag(&tag, &output)
-                    .map(|()| LooseWritten {
-                        stamp,
-                        dependencies: dependencies_of(&tag),
-                        disk: TagFileStamp::of_written(&output).ok(),
-                    })
-                    .map_err(|error| error.to_string());
-                // Dropped here, not with the message: the document's next
-                // edit then copies nothing.
-                drop(tag);
+                let result = write_loose_tag(tag, stamp, &save.output, save.entry.group_tag, game);
                 WorkerMessage::LooseSaveFinished { kit, key: done_key, save: Box::new(save), result }
             },
             move |error| WorkerMessage::LooseSaveFinished {
@@ -610,9 +601,15 @@ impl Baboon {
         save: LooseSave,
         result: Result<LooseWritten, String>,
     ) {
+        let Some((session, _)) = self.documents.changes.loose_writes.remove(&(kit, key.to_owned())) else {
+            return;
+        };
         let Some(index) = self.model.resolve_kit(kit) else {
             return;
         };
+        if self.model.kits[index].source_session != session {
+            return;
+        }
         self.model.kits[index].disk.saving.remove(key);
         match result {
             Ok(written) => {
@@ -654,7 +651,7 @@ impl Baboon {
         };
         // Two writes of one file in flight could land in either order, the
         // older over the newer.
-        if self.model.kits[self.model.active].disk.saving.contains_key(key) {
+        if self.loose_save_in_flight(key, path) {
             return Err(format!("{} is still being saved; try again in a moment", tag_file_name(&entry)));
         }
         let output = path.clone();
@@ -663,7 +660,7 @@ impl Baboon {
         // restamps the document), the save stops and the banner asks. This
         // catches what the focus check could not see, such as a change made
         // while Baboon kept the focus.
-        let on_disk = doc.disk.map(|stamp| stamp.check(&output));
+        let on_disk = doc.disk().map(|stamp| stamp.check(&output));
         if let Some(TagFileCheck::Changed(now)) = on_disk {
             let name = tag_file_name(&entry);
             let kit = &mut self.model.kits[self.model.active];
@@ -690,27 +687,15 @@ impl Baboon {
         {
             std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
         }
-        Ok(LooseSave { entry, output, restoring })
+        let session = self.model.kits[self.model.active].source_session;
+        Ok(LooseSave { entry, output, restoring, session })
     }
 
     /// What follows a loose save of `key` in kit `kit` once the file is
-    /// written: the document is clean if it still holds what was written
-    /// (an edit made while a worker wrote it keeps it modified), the write is
-    /// Baboon's own, the browser, banners, previews, caches and indexes catch
-    /// up.
+    /// written: a tag put back is in the browser again, its banners go, and
+    /// the rest is what every save does ([`Self::document_saved`]).
     fn finish_loose_save(&mut self, kit: usize, key: &str, save: LooseSave, written: LooseWritten) {
-        let LooseSave { entry, output, restoring } = save;
-        if let Some(doc) = self.model.kits[kit].parsed_tags.get_mut(key)
-            && doc.id == written.stamp.document
-        {
-            if doc.content_stamp() == written.stamp {
-                doc.mark_saved();
-            }
-            // Baboon's own write, so the next check for changes on disk
-            // does not take it for someone else's.
-            doc.disk = written.disk;
-        }
-        self.model.kits[kit].disk.note_own_write(&output);
+        let LooseSave { output, restoring, .. } = save;
         // Back in the browser before the banner holding its entry goes. The
         // file is written either way, so a failure here is not a failed
         // save: the browser's own refresh finds the file instead.
@@ -725,78 +710,112 @@ impl Baboon {
             let ctx = self.egui_ctx.clone();
             self.refresh_entry_index_soon(kit, &ctx);
         }
+        let LooseWritten { stamp, tag, row, disk } = written;
+        self.document_saved(kit, key, stamp, TagVersion::File(disk), tag, Some(row));
         self.model.kits[kit].disk.notices.remove(key);
-        // A preview drawn from this tag (a model using a shader being
-        // edited) shows the saved version.
-        let ctx = self.egui_ctx.clone();
-        self.reload_previews_reading(kit, &Changed::Files(&[&output]), &ctx);
-        self.forget_render_caches_for(kit, entry.group_tag);
-        self.record_saved_tag_in_kit_indexes(kit, &entry, written.dependencies);
     }
 
-    /// Drop the shader grid's caches a saved tag of `group_tag` feeds. A save
-    /// also writes the index row, so the periodic refresh, the other place
-    /// that drops them, will not see the file change; Save and Save As both
-    /// have to say it here.
-    fn forget_render_caches_for(&mut self, kit: usize, group_tag: u32) {
-        let game = self.model.kits[kit].source.as_ref().and_then(|source| source.game);
-        let caches = &mut self.views[self.model.kits[kit].id].caches;
-        if is_render_method_layout_group(group_tag) {
-            caches.forget_render_methods();
-        } else if is_shader_grid_template_group(group_tag, game) {
-            caches.forget_shader_templates();
-        }
-    }
-
-    /// Bring the on-disk indexes and the reference index of kit `kit` up to
-    /// date with a tag the user just saved.
+    /// Everything after a document reached its file, for all kinds of save:
+    /// a loose tag's file, or the package a container tag went into.
     ///
-    /// A plain Save touched neither. The next periodic refresh then saw the
-    /// file's new modified time as a change, and (before refreshes were
-    /// patched in) dropped the whole reference index for it. Writing the row
-    /// here means the refresh sees nothing to do, and the references are the
-    /// ones the saved document holds.
+    /// `written` says which contents of which document were written, `stored`
+    /// is the file or package as it is now, and `tag` is what it holds. The
+    /// document is clean if it still holds that (an edit made while a worker
+    /// wrote it keeps it modified). The tag goes into the shared table, so
+    /// nobody parses the file that was just written; the write is noted as
+    /// Baboon's own, so the folder watch does not report it back; and whoever
+    /// read the tag hears of its new version.
     ///
-    /// The row and the references are written in one transaction, so a
-    /// failure leaves both as they were and the refresh picks the change up;
-    /// the failure goes to the terminal, with the other index warnings.
-    ///
-    /// For kit `kit`: a save finished on a worker may no longer have it in
-    /// front.
-    fn record_saved_tag_in_kit_indexes(&mut self, kit: usize, entry: &TagEntry, dependencies: Vec<TagDependency>) {
-        let Some(source) = self.model.kits[kit].source.as_mut() else {
+    /// `row` is what the kit keeps of the tag (references, searchable text),
+    /// made where the tag was written. Without one the kit keeps the row it
+    /// has.
+    pub(in crate::app) fn document_saved(
+        &mut self,
+        kit_index: usize,
+        key: &str,
+        written: ContentStamp,
+        stored: TagVersion,
+        tag: Arc<TagFile>,
+        row: Option<KitTagRow>,
+    ) {
+        let Some(kit) = self.model.kits.get_mut(kit_index) else {
             return;
         };
-        if let (Some(root), Some(game)) =
-            (source.source.loose_root(), source.game.map(GameId::as_str))
+        let Some(entry) = kit.entry_for_key(key).cloned() else {
+            return;
+        };
+        let Some(source) = kit.source.as_ref() else {
+            return;
+        };
+        let saved = TagHandle { tag, key: tag_key(&source.tags, &entry), version: stored };
+        let document = kit.parsed_tags.get_mut(key).filter(|doc| doc.id == written.document);
+        let saved_open_document = document.is_some();
+        let (from, parts) = match document {
+            Some(doc) => {
+                let (shown, last_stored) = (doc.version(), doc.stored().clone());
+                if doc.mark_saved(written, saved.version.clone()) {
+                    // Who shows the document shows what was written.
+                    (shown, ChangedParts::Nothing)
+                } else {
+                    // Edited since: the document stays at its own version, and
+                    // the change is one between two saved states.
+                    (last_stored, ChangedParts::Whole)
+                }
+            }
+            // Closed while the worker wrote it: what was read of the tag since
+            // is the file from before, whose version nobody holds here.
+            None => (TagVersion::Missing, ChangedParts::Whole),
+        };
+        instances().offer(&saved);
+        if let (TagVersion::File(stamp), TagEntryLocation::LooseFile(path)) = (&saved.version, &entry.location) {
+            kit.disk.note_own_write(path, Some(*stamp));
+        }
+        if let Some(row) = row {
+            self.record_saved_row_at(kit_index, &entry, row, &saved.version);
+        }
+        if saved_open_document {
+            let _ = self.documents.changes.register(&self.model.kits[kit_index], key);
+        }
+        let kit = self.model.kits[kit_index].id;
+        let change = TagChange { tag: saved.key, from, to: saved.version, parts, cause: ChangeCause::Save, settled: true };
+        self.queue_change(kit, change, Some(Arc::from(key)));
+    }
+
+    /// Keep `row` as the kit's and the index database's row of the tag at
+    /// `entry`, whose file was just saved, so the next refresh finds nothing
+    /// to do for it.
+    ///
+    /// The database takes the file's fingerprint and its references in one
+    /// transaction, on the index row writer's thread: a failure leaves both as
+    /// they were, and the refresh picks the change up.
+    pub(in crate::app) fn record_saved_row(&mut self, kit_index: usize, entry: &TagEntry, row: KitTagRow) {
+        self.record_saved_row_at(kit_index, entry, row, &TagVersion::Missing);
+    }
+
+    fn record_saved_row_at(&mut self, kit_index: usize, entry: &TagEntry, row: KitTagRow, version: &TagVersion) {
+        let kit = &mut self.model.kits[kit_index];
+        // A folder that was not scanned yet has no index: its scan reads the
+        // file as it is now.
+        if let Some(source) = kit.source.as_ref()
+            && let (Some(root), Some(game)) = (source.source.loose_root(), source.game)
             && !source.all_entries.is_empty()
-            && let Err(error) = crate::core::source::upsert_entry_with_dependencies(
-                game,
-                root,
-                entry,
-                Some(&dependencies),
-            )
         {
-            let _ = self.tx.send(WorkerMessage::TerminalLine(format!(
-                "Warning: could not record {} in the tag index: {error:#}",
-                entry.display_path
-            )));
+            let write = IndexRowWrite::Upsert {
+                game, root: root.to_path_buf(), entry: entry.clone(), row: Some(row.clone()),
+            };
+            if let TagVersion::File(stamp) = version {
+                write_saved_index_row_soon(write, *stamp, &source.notices);
+            } else {
+                write_index_row_soon(write, &source.notices);
+            }
         }
-        self.model.kits[kit].set_tag_references(&entry.key, Some(dependencies));
-        // The field-value index answers from what it read when it was built;
-        // a save bumps no generation, so it is told about the new values here.
-        let kit = &mut self.model.kits[kit];
-        let blob = kit.parsed_tags.get(&entry.key).map(|doc| {
-            let mut blob = String::new();
-            crate::app::search::collect_searchable_text(&doc.tag().root(), &mut blob);
-            blob
-        });
-        match blob {
-            Some(blob) => kit.field_index.refresh_tag(&entry.key, blob),
-            // Saved from a document under another key (Save As): rebuild
-            // rather than answer with stale or missing text.
-            None => kit.field_index.invalidate(),
-        }
+        kit.set_tag_row(&entry.key, row);
+    }
+
+    /// The game of kit `kit_index`'s source, which names the groups of its
+    /// tags.
+    fn kit_game(&self, kit_index: usize) -> Option<GameId> {
+        self.model.kits[kit_index].source.as_ref().and_then(|source| source.game)
     }
 
     pub(in crate::app) fn save_current_tag_as(&mut self) {
@@ -866,30 +885,26 @@ impl Baboon {
             return;
         };
         // Two writes for one document in flight could land in either order.
-        if self.model.kits[active].disk.saving.contains_key(key) {
+        if self.loose_save_in_flight(key, output) {
             let name = self.model.entry_for_key(key).map_or_else(|| key.to_owned(), tag_file_name);
             self.model.warning(format!("{name} is still being saved; try again in a moment"));
             return;
         }
         let (tag, stamp) = doc.share();
         let kit = self.model.kits[active].id;
+        // The group the file's header names, whatever extension was chosen.
+        let group = tag.group().tag;
+        let game = self.kit_game(active);
+        let session = self.model.kits[active].source_session;
+        self.documents.changes.loose_writes.insert((kit, key.to_owned()), (session, output.to_path_buf()));
         self.model.kits[active].disk.saving.insert(key.to_owned(), output.to_path_buf());
         let output = output.to_path_buf();
-        let (done_key, done_output) = (key.to_owned(), output.clone());
+        let done_key = key.to_owned();
         let (panic_key, panic_output) = (key.to_owned(), output.clone());
         self.spawn_job(
             move || {
-                let result = save_tag(&tag, &output)
-                    .map(|()| LooseWritten {
-                        stamp,
-                        dependencies: dependencies_of(&tag),
-                        disk: TagFileStamp::of_written(&output).ok(),
-                    })
-                    .map_err(|error| error.to_string());
-                // Dropped here, not with the message: the document's next
-                // edit then copies nothing.
-                drop(tag);
-                WorkerMessage::SaveAsFinished { kit, key: done_key, output: done_output, result }
+                let result = write_loose_tag(tag, stamp, &output, group, game);
+                WorkerMessage::SaveAsFinished { kit, key: done_key, output, result }
             },
             move |error| WorkerMessage::SaveAsFinished {
                 kit,
@@ -909,9 +924,15 @@ impl Baboon {
         output: &Path,
         result: Result<LooseWritten, String>,
     ) {
+        let Some((session, _)) = self.documents.changes.loose_writes.remove(&(kit, key.to_owned())) else {
+            return;
+        };
         let Some(index) = self.model.resolve_kit(kit) else {
             return;
         };
+        if self.model.kits[index].source_session != session {
+            return;
+        }
         self.model.kits[index].disk.saving.remove(key);
         let written = match result {
             Ok(written) => written,
@@ -920,11 +941,6 @@ impl Baboon {
                 return;
             }
         };
-        self.model.kits[index].disk.note_own_write(output);
-        // Written over a tag a preview draws: as for Save, it shows the new
-        // file without waiting on the folder watch (or with none).
-        let ctx = self.egui_ctx.clone();
-        self.reload_previews_reading(index, &Changed::Files(&[output]), &ctx);
         // The document moves onto the copy only if it is the one that was
         // written (it may have been closed meanwhile), and only if no other
         // tag open at the copy's path picked up unsaved edits meanwhile:
@@ -939,21 +955,40 @@ impl Baboon {
                 self.switch_to_saved_copy(index, key, &saved, written);
                 Status::info(format!("Saved as {}", output.display()))
             }
-            Ok(Some(_)) => match blocked {
-                Some(open) => Status::warning(format!(
-                    "Saved copy to {}; {open} is open there with unsaved changes, so it was not opened",
-                    output.display()
-                )),
-                None => Status::info(format!("Saved as {}", output.display())),
-            },
-            Ok(None) => Status::warning(format!(
-                "Saved copy to {}; it is outside the loaded tags folder, so it was not opened",
-                output.display()
-            )),
-            Err(error) => Status::error(format!(
-                "Saved copy to {}, but did not update browser: {error}",
-                output.display()
-            )),
+            registered => {
+                // No document stands for the copy, but it may lie over a tag
+                // that something shows: that hears of the file, without
+                // waiting on the folder watch (or with none).
+                if let Ok(Some(saved)) = &registered {
+                    let stored = TagVersion::File(written.disk);
+                    let state = &mut self.model.kits[index];
+                    if let Some(source) = &state.source {
+                        instances().offer(&TagHandle {
+                            tag: written.tag,
+                            key: tag_key(&source.tags, saved),
+                            version: stored.clone(),
+                        });
+                    }
+                    state.disk.note_own_write(output, Some(written.disk));
+                    self.record_saved_row_at(index, saved, written.row, &stored);
+                    self.queue_saved_over(index, saved, stored);
+                }
+                match (registered, blocked) {
+                    (Ok(Some(_)), Some(open)) => Status::warning(format!(
+                        "Saved copy to {}; {open} is open there with unsaved changes, so it was not opened",
+                        output.display()
+                    )),
+                    (Ok(Some(_)), None) => Status::info(format!("Saved as {}", output.display())),
+                    (Ok(None), _) => Status::warning(format!(
+                        "Saved copy to {}; it is outside the loaded tags folder, so it was not opened",
+                        output.display()
+                    )),
+                    (Err(error), _) => Status::error(format!(
+                        "Saved copy to {}, but did not update browser: {error}",
+                        output.display()
+                    )),
+                }
+            }
         };
         self.model.set_status(status);
     }
@@ -979,23 +1014,37 @@ impl Baboon {
             // read still in flight for the old key has nothing to add.
             let _ = rekey_tag_in_kit(moved, view, old, &new);
         }
-        let state = &mut self.model.kits[kit];
-        if let Some(doc) = state.parsed_tags.get_mut(&new) {
-            if doc.content_stamp() == written.stamp {
-                doc.mark_saved();
-            }
-            doc.disk = match &saved.location {
-                TagEntryLocation::LooseFile(_) => written.disk,
-                _ => None,
-            };
+        let LooseWritten { stamp, tag, row, disk } = written;
+        self.document_saved(kit, &new, stamp, TagVersion::File(disk), tag, Some(row));
+        if new != old {
+            // The document's readers saw what was written, but not under this
+            // name: whoever read the tag that lay here before read another.
+            self.queue_saved_over(kit, saved, TagVersion::File(disk));
         }
+        let state = &mut self.model.kits[kit];
         // The copy was just written from this document, so the original's
         // changed-on-disk banner or pending reload, moved here by the rekey
         // (or left here by a Save As onto its own path), says nothing true.
         state.disk.forget(&new);
         state.selected_key = Some(new);
-        self.forget_render_caches_for(kit, saved.group_tag);
-        self.record_saved_tag_in_kit_indexes(kit, saved, written.dependencies);
+    }
+
+    /// Say that the tag at `entry` in kit `kit_index` holds other contents
+    /// than before, now at `to`.
+    fn queue_saved_over(&mut self, kit_index: usize, entry: &TagEntry, to: TagVersion) {
+        let kit = &self.model.kits[kit_index];
+        let Some(source) = kit.source.as_ref() else {
+            return;
+        };
+        let change = TagChange {
+            tag: tag_key(&source.tags, entry),
+            from: TagVersion::Missing,
+            to,
+            parts: ChangedParts::Whole,
+            cause: ChangeCause::Save,
+            settled: true,
+        };
+        self.queue_change(kit.id, change, Some(Arc::from(entry.key.as_str())));
     }
 
     /// The display path of a tag in kit `kit` other than `except` that is
@@ -1020,6 +1069,13 @@ impl Baboon {
             })
             .map(|entry| entry.display_path.clone())
     }
+
+    fn loose_save_in_flight(&self, key: &str, path: &Path) -> bool {
+        let active = self.model.kits[self.model.active].id;
+        self.documents.changes.loose_writes.iter().any(|((kit, pending), (_, output))| {
+            (*kit == active && pending == key) || same_comparable_path(output, path)
+        })
+    }
 }
 
 /// A loose save that passed its checks: what is saved, where, and whether
@@ -1029,21 +1085,36 @@ pub(in crate::app) struct LooseSave {
     entry: TagEntry,
     output: PathBuf,
     restoring: bool,
+    session: u64,
 }
 
-/// What a loose save's write left: which contents of which document it
-/// wrote, what they reference, and the file as written.
+/// What a loose save's write left, all made where it ran: which contents of
+/// which document it wrote, the tag itself, what the kit keeps of it, and the
+/// file as written.
 pub(in crate::app) struct LooseWritten {
-    stamp: crate::core::document::ContentStamp,
-    dependencies: Vec<TagDependency>,
-    disk: Option<TagFileStamp>,
+    stamp: ContentStamp,
+    tag: Arc<TagFile>,
+    row: KitTagRow,
+    disk: TagFileStamp,
 }
 
-/// The references `tag` holds, for the reference index.
-fn dependencies_of(tag: &TagFile) -> Vec<TagDependency> {
-    let mut refs = Vec::new();
-    refs.extend(crate::core::source::TagDependencies::of_tag(tag.root()));
-    refs
+/// Write `tag`, a document's contents at `stamp`, to `output`, and make the
+/// kit's row of it while it is in hand; `group` is its group and `game` the
+/// kit's. No UI state: runs on a worker, or inline for a caller that waits.
+fn write_loose_tag(
+    tag: Arc<TagFile>,
+    stamp: ContentStamp,
+    output: &Path,
+    group: u32,
+    game: Option<GameId>,
+) -> Result<LooseWritten, String> {
+    // The encoded copy goes before the row's text is collected.
+    let disk = {
+        let bytes = tag.write_atomic_bytes().map_err(|error| error.to_string())?;
+        tag.save(output, &bytes).map_err(|error| error.to_string())?
+    };
+    let row = row_of(&tag, group, game, RowParts { references: true, values: true });
+    Ok(LooseWritten { stamp, tag, row, disk })
 }
 
 /// `path` with its folder canonicalized, for comparing paths that may not
@@ -1086,7 +1157,7 @@ mod tests {
         let mut app = app();
         kit.install(&mut app);
         let key = kit.open(&mut app, "crate.model");
-        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().dirty.touch();
+        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().test_touch();
         std::fs::remove_file(&path).unwrap();
         assert!(app.modified_tag_open_at(0, &path, "another tag").is_some());
         assert!(app.modified_tag_open_at(0, &path, &key).is_none(), "the tag being saved is not its own clash");
@@ -1095,11 +1166,56 @@ mod tests {
     /// What a write of the document `key` as it stands now would have left,
     /// for the steps after a Save As's worker.
     fn written_as_it_stands(app: &Baboon, key: &str) -> LooseWritten {
-        LooseWritten {
-            stamp: app.model.kits[0].parsed_tags[key].content_stamp(),
-            dependencies: Vec::new(),
-            disk: None,
-        }
+        let (tag, stamp) = app.model.kits[0].parsed_tags[key].share();
+        let TagEntryLocation::LooseFile(path) = &app.model.entry_for_key_in(0, key).unwrap().location else {
+            panic!("{key} is a loose tag");
+        };
+        LooseWritten { stamp, tag, row: KitTagRow::default(), disk: TagFileStamp::of_file(path).unwrap() }
+    }
+
+    /// A save puts the document's own tag into the shared table under the
+    /// file's new stamp: the next reader of the file that was just written
+    /// gets it, and nothing is parsed.
+    #[test]
+    fn a_saved_tag_is_not_parsed_again() {
+        use crate::app::loose_fixture::{LooseKit, app};
+        let fixture = LooseKit::new("save-offers", "halo3_mcc");
+        fixture.write_mcc("crate", "model", |_| {});
+        let mut app = app();
+        fixture.install(&mut app);
+        let key = fixture.open(&mut app, "crate.model");
+        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().test_touch();
+        app.save_tag_by_key(&key).expect("save");
+
+        let kit = &app.model.kits[0];
+        let doc = &kit.parsed_tags[&key];
+        assert!(doc.matches_file());
+        let entry = kit.entry_for_key(&key).unwrap();
+        let read = read_entry_handle(&kit.source.as_ref().unwrap().source, entry).unwrap();
+        assert!(read.version.same(doc.stored()), "the document stands for the file as written");
+        assert!(Arc::ptr_eq(&read.tag, &doc.share().0), "and readers share its tag");
+    }
+
+    #[test]
+    fn undo_to_the_pre_save_file_while_saving_leaves_unsaved_work() {
+        use crate::app::loose_fixture::{LooseKit, app, edit_field};
+        let fixture = LooseKit::new("undo-during-save", "halo3_mcc");
+        fixture.write_mcc("crate", "render_model", |_| {});
+        let mut app = app();
+        fixture.install(&mut app);
+        let key = fixture.open(&mut app, "crate.render_model");
+        edit_field(&mut app, &key, "node list checksum", "7");
+        let (tag, stamp) = app.model.kits[0].parsed_tags[&key].share();
+        app.undo_current_tag();
+        assert!(app.model.kits[0].parsed_tags[&key].matches_file());
+
+        let path = fixture.path("crate.render_model");
+        let written = write_loose_tag(tag, stamp, &path, u32::from_be_bytes(*b"mode"), app.kit_game(0)).unwrap();
+        app.document_saved(0, &key, stamp, TagVersion::File(written.disk), written.tag, Some(written.row));
+
+        let doc = &app.model.kits[0].parsed_tags[&key];
+        assert!(doc.dirty.is_set());
+        assert!(matches!(doc.version(), TagVersion::Document { .. }));
     }
 
     use crate::app::documents::saving::new_tag_output_path_from_dialog;
@@ -1193,23 +1309,6 @@ mod tests {
         app.switch_to_saved_copy(0, &source, &saved, written_as_it_stands(&app, &source));
         assert!(!app.model.kits[0].disk.notices.contains_key(&destination), "Save As elsewhere");
         assert!(!app.model.kits[0].disk.notices.contains_key(&source));
-    }
-
-    /// Save As of a render method option onto its own path drops the cached
-    /// options, as Save does.
-    #[test]
-    fn save_as_of_a_render_method_option_drops_the_cached_ones() {
-        use crate::app::loose_fixture::{LooseKit, app};
-        let fixture = LooseKit::new("save-as-rmop", "halo3_mcc");
-        fixture.write_mcc("shaders\\bump", "render_method_option", |_| {});
-        let mut app = app();
-        fixture.install(&mut app);
-        let key = fixture.open(&mut app, "shaders\\bump.render_method_option");
-        let entry = app.model.entry_for_key(&key).unwrap().clone();
-        let id = app.model.kits[0].id;
-        app.views[id].caches.render_methods.rmop.insert("rmop:shaders\\bump".to_owned(), None);
-        app.switch_to_saved_copy(0, &key, &entry, written_as_it_stands(&app, &key));
-        assert!(app.views[id].caches.render_methods.rmop.is_empty());
     }
 
     /// Many exports share `ExportFinished`; one finishing while a level export
@@ -1400,66 +1499,6 @@ mod tests {
         assert_eq!(refresh.touched_dependencies.len(), 1, "the good tag is read");
         assert_eq!(refresh.errors.len(), 1, "{:?}", refresh.errors);
         assert!(refresh.errors[0].contains("bad.model"), "{:?}", refresh.errors);
-    }
-
-    /// The shader grid reads definitions and options through per-kit caches
-    /// that never looked at the file again, so saving one left the grid
-    /// showing the old parameters until the source was reloaded.
-    #[test]
-    fn saving_a_render_method_option_drops_the_cached_ones() {
-        let root = crate::core::test_kits::unique_temp_path("save-rmop");
-        // Rows under a real game are told apart by this test's own folder.
-        let game = GameId::Halo3;
-        std::fs::create_dir_all(root.join("shaders")).unwrap();
-        for (file, group) in [
-            ("shaders/bump.render_method_option", "render_method_option"),
-            ("shaders/crate.model", "model"),
-        ] {
-            TagFile::new(locate_definitions_root().join(format!("halo3_mcc/{group}.json")))
-                .unwrap()
-                .write_atomic(root.join(file))
-                .unwrap();
-        }
-        let names = TagNameIndex::default();
-        let entries =
-            crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
-        let mut app = Baboon::for_test();
-        app.install_loaded_source(LoadedSourceData {
-            all_entries: Vec::new().into(),
-            ..loose_source(&root, Some(game), names, entries.clone())
-        });
-        let key_of = |group: &[u8; 4]| {
-            entries
-                .iter()
-                .find(|entry| entry.group_tag == u32::from_be_bytes(*group))
-                .map(|entry| entry.key.clone())
-                .unwrap()
-        };
-        let save = |app: &mut Baboon, key: &str, group: &str| {
-            let tag =
-                TagFile::new(locate_definitions_root().join(format!("halo3_mcc/{group}.json")))
-                    .unwrap();
-            app.model.kits[0]
-                .parsed_tags
-                .insert(key.to_owned(), TagDocument::modified(tag));
-            app.views[app.model.kits[0].id]
-                .caches.render_methods.rmop
-                .insert("rmop:shaders\\bump".to_owned(), None);
-            let epoch = app.views[app.model.kits[0].id].caches.render_method_epoch;
-            let saved = app.save_tag_by_key(key);
-            assert!(saved.is_ok(), "{saved:?}");
-            (
-                app.views[app.model.kits[0].id].caches.render_methods.rmop.is_empty(),
-                app.views[app.model.kits[0].id].caches.render_method_epoch != epoch,
-            )
-        };
-
-        let model = save(&mut app, &key_of(b"hlmt"), "model");
-        let option = save(&mut app, &key_of(b"rmop"), "render_method_option");
-        crate::core::source::remove_test_index_source(game.as_str(), &root);
-        std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(model, (false, false), "saving another group leaves them");
-        assert_eq!(option, (true, true), "saving an option drops them");
     }
 
     fn write_classic_ce_tag(path: &Path, group: [u8; 4]) {

@@ -406,17 +406,11 @@ impl Baboon {
         let open = self.model.kits[kit].open_tabs.clone();
         // Every parsed document goes, not just the dirty ones: a document
         // opened from the project reads clean while still holding the stashed
-        // bytes, so keeping it would put the edits straight back.
-        {
-            let kit_state = &mut self.model.kits[kit];
-            let view = &mut self.views[kit_state.id];
-            kit_state.parsed_tags.clear();
-            kit_state.loading_tags.clear();
-            view.caches.bitmap_previews.clear();
-            view.caches.model_previews.clear();
-            view.find_filter_applied.clear();
-            view.edit_buffers.clear();
-        }
+        // bytes, so keeping it would put the edits straight back. The tabs
+        // stay, and what is drawn elsewhere from these edits hears of the
+        // closed documents like of any other.
+        self.stop_stash_reads(kit);
+        self.kit_and_view(kit).forget_all_documents();
         let now = ctx.input(|input| input.time);
         if let Err(error) = self.checkpoint_campaign_project(kit, now) {
             self.model.error(format!("Could not update the Campaign Evolved project: {error}"));

@@ -97,8 +97,8 @@ impl Baboon {
         if let Some(source) = kit_state.source.as_mut() {
             source.remove_entry(key, &folder_seeds);
         }
-        kit_state.set_tag_references(key, None);
-        kit_state.generation = kit_state.generation.wrapping_add(1);
+        kit_state.forget_tag_row(key);
+        kit_state.entries_changed();
         true
     }
 
@@ -126,7 +126,7 @@ impl Baboon {
         both.drop_document(key);
         let id = self.model.kits[kit].id;
         self.close_tag_popups(id, |tag| tag == key);
-        self.forget_dead_string_row_links();
+        self.forget_dead_linked_steps();
     }
 
     /// Save the active kit's document at `key` wherever its kind of tag
@@ -485,7 +485,7 @@ impl Baboon {
                             if let Some(document) =
                                 self.model.kits[self.model.active].parsed_tags.get_mut(&entry.tag_id)
                             {
-                                document.dirty.clear();
+                                document.set_unsaved_aside();
                             }
                         }
                         self.model.info(match self.model.kits[self.model.active]
@@ -528,7 +528,7 @@ impl Baboon {
                     .collect();
                 for tag_id in &tag_ids {
                     if let Some(doc) = self.model.kits[kit].parsed_tags.get_mut(tag_id) {
-                        doc.dirty.clear();
+                        doc.set_unsaved_aside();
                     }
                     // And forget anything the project stashed for it. Autosave
                     // captures a dirty tag within a second of the edit, so
@@ -1633,7 +1633,7 @@ mod tests {
 
         // A big-endian document has no writer.
         kit.open(&mut app, MODEL);
-        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().tag_mut().endian = blam_tags::Endian::Be;
+        let _ = app.model.kits[0].parsed_tags.get_mut(&key).unwrap().test_edit(|tag| tag.endian = blam_tags::Endian::Be);
         let refused = app.save_tag_by_key(&key).unwrap_err();
         let entry = app.model.entry_for_key(&key).cloned().unwrap();
         assert_eq!(
@@ -1643,7 +1643,9 @@ mod tests {
         );
 
         // A clean, loaded tag saves even with nothing to save.
-        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().tag_mut().endian = blam_tags::Endian::Le;
+        let doc = app.model.kits[0].parsed_tags.get_mut(&key).unwrap();
+        let _ = doc.test_edit(|tag| tag.endian = blam_tags::Endian::Le);
+        doc.test_saved();
         assert_eq!(app.save_tag_by_key(&key), Ok(kit.path(MODEL)));
     }
 
@@ -2168,7 +2170,7 @@ mod tests {
         assert!(!doc(&app, &key).journal.can_undo(), "and takes no undo step");
 
         edit_field(&mut app, &key, "air friction", "0.25");
-        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().mark_saved();
+        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().test_saved();
         edit_field(&mut app, &key, "air friction", "0.5");
         assert!(doc(&app, &key).dirty.is_set());
 

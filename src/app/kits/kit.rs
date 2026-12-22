@@ -1,10 +1,15 @@
 //! One loaded editing kit (tag source) and the state scoped to it.
 //! It owns kit identity and per-source state; global preferences, dialogs, and process-level services belong on [`Baboon`].
 
+use blam_tags::{ChangeCause, ChangedParts, TagChange, TagVersion};
+
 use super::*;
+use super::loading::retire_catalog;
 use crate::app::browser::KitBrowser;
+use crate::app::documents::changes::ChangeBatch;
 use crate::app::mods::project::KitProject;
 use crate::app::shell::session::RestorePlan;
+use crate::core::source::{KitTagRow, KitValues};
 
 /// Stable, never-reused identity for a loaded kit.
 ///
@@ -85,11 +90,15 @@ pub(in crate::app) struct Kit {
     /// kit: loading one kit reset another's in-flight reference build, and one
     /// kit's build or refresh blocked every other kit's.
     pub(in crate::app) index_jobs: IndexJobs,
-    /// Bumped whenever this kit's source or its `all_entries` set is replaced,
-    /// so caches and in-flight async results know to recompute or drop against
-    /// fresh data. Per kit, so reloading one kit cannot invalidate another's.
+    /// Moved whenever this kit gets another source or entries come and go
+    /// ([`Kit::entries_changed`]), so caches and in-flight async results know
+    /// to recompute or drop against fresh data. A tag's contents changing
+    /// moves nothing here. Per kit, so reloading one kit cannot invalidate
+    /// another's.
     pub(in crate::app) generation: u64,
-    pub(in crate::app) field_index: FieldValueIndex,
+    /// The searchable text and the listed facts of this kit's saved tags, by
+    /// key: known or unknown for each, and only another source drops them all.
+    pub(in crate::app) values: KitValues,
     /// Source replacement only; unlike generation, ordinary reindexing keeps it.
     pub(in crate::app) source_session: u64,
     pub(in crate::app) keywords: KeywordStore,
@@ -158,7 +167,7 @@ impl Kit {
             index_jobs: IndexJobs::default(),
             generation: 0,
             source_session: 0,
-            field_index: FieldValueIndex::default(),
+            values: KitValues::default(),
             keywords: KeywordStore::default(),
             active_favorite_entries: Vec::new(),
             favorite_keys: std::sync::Arc::default(),
@@ -319,7 +328,7 @@ impl Kit {
         self.restore.pending_restore_model_library = false;
         self.restore.pending_restore_active_chimp_package = None;
         self.restore.pending_launch_tags = None;
-        self.project.pending = None;
+        self.project.forget_pending();
         // Folders belong to the source that was being loaded, so a reused kit
         // must not seed them into whatever mounts here next.
         self.pending_container_folders.clear();
@@ -479,10 +488,13 @@ impl Baboon {
             self.model.prefs.browser_mode = self.views[id].browser.home_view().mode;
             self.model.prefs.browser_sort = self.views[id].browser.home_view().sort;
         }
-        self.model.kits.remove(index);
+        // Out of the list, its running scan and refresh are told to stop, and
+        // the next reconcile of the open documents finds this kit's gone.
+        let closed = self.model.kits.remove(index);
         // A running command's output and its finish go to its own kit's
         // terminal; once that kit closes they have nowhere to show, so its
-        // process stops with it rather than running on out of sight.
+        // process stops with it rather than running on out of sight. The
+        // view's previews stop their own loads as they are dropped.
         if let Some(view) = self.views.remove(id)
             && view.terminal.running
             && let Some(process) = view.terminal.process.as_ref()
@@ -490,6 +502,7 @@ impl Baboon {
             process.stop_requested.store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = crate::app::kits::terminal::stop_terminal_process(process);
         }
+        self.let_go_of_source(closed);
         if self.model.kits.is_empty() {
             self.push_empty_kit();
         }
@@ -568,7 +581,7 @@ impl Baboon {
         let restore = std::mem::take(&mut self.model.kits[index].restore);
         // A project staged for this source is still waiting for it; the
         // previous source's open project is not carried.
-        let pending_project = std::mem::take(&mut self.model.kits[index].project.pending);
+        let project = self.model.kits[index].project.for_next_source();
         // The browser view belongs to the workspace, not to the source in it:
         // reloading a kit — or restoring one, which stages the saved view
         // before the load lands — must not snap it back to the default.
@@ -581,49 +594,108 @@ impl Baboon {
         // from `Kit::empty` reset it to 0, and the load handler's bump then
         // gave every source in the kit generation 1, so a stale result from
         // the previous source passed `resolve_stamp`.
-        let generation = self.model.kits[index].generation.wrapping_add(1);
+        let generation = self.model.kits[index].generation;
         let source_session = self.model.kits[index].source_session.wrapping_add(1);
-        self.model.kits[index] = Kit {
+        let tag_load_epoch = self.model.kits[index].tag_load_epoch.wrapping_add(1);
+        let mut kit = Kit {
             source: Some(source),
             generation,
             source_session,
+            tag_load_epoch,
             names: Arc::new(names),
             requested_path,
             profile,
             restore,
-            project: KitProject {
-                active: None,
-                pending: pending_project,
-                held_open: None,
-            },
+            project,
             // `names` above replaces the base's, so the base takes an empty
             // index rather than a second copy of the defaults.
             ..Kit::empty(id, TagNameIndex::default())
         };
+        kit.entries_changed();
+        let replaced = std::mem::replace(&mut self.model.kits[index], kit);
+        self.let_go_of_source(replaced);
         // An open mod review describes the source just replaced: its rows,
         // names and diffs are about tags this workspace no longer holds, and
         // its Export would write nothing.
         self.dialogs.close_where::<crate::app::mods::ModExportDialog>(|dialog| dialog.kit == id);
         self.start_folder_watch(index);
     }
+
+    /// What `kit`, closed or given another source, leaves behind: the tags and
+    /// forms the process's tables keep for its source, its thumbnails, and
+    /// its own lists and documents, which are freed on a worker. A whole kit
+    /// is hundreds of thousands of allocations, and freeing them here held
+    /// the frame it closed in.
+    ///
+    /// The tables are asked by store, so they are left alone while another
+    /// workspace shows the same folder, the kit's own next source included.
+    fn let_go_of_source(&mut self, kit: Kit) {
+        let Kit { source, parsed_tags, values, index_jobs, .. } = kit;
+        // First, so that no scan reads more of a source nobody shows.
+        drop(index_jobs);
+        let Some(source) = source else { return };
+        let store = source.tags.store().id();
+        let still_shown = self
+            .model
+            .kits
+            .iter()
+            .filter_map(|kit| kit.source.as_ref())
+            .any(|open| open.tags.store().id() == store);
+        if !still_shown {
+            crate::core::source::store::forms().forget(store);
+            crate::core::source::store::instances().trim(0);
+            self.thumbnails.forget_kit(store);
+        }
+        let entries = source.entries.len() + source.all_entries.len();
+        retire_catalog(entries, (source, parsed_tags, values));
+    }
+
+    /// Hears of every batch of changed tags. The rows of `batch`'s kit are of
+    /// saved tags, so only what happened to a saved tag counts: one written,
+    /// moved or mounted over from outside is unknown until a refresh or a
+    /// search reads it again, one that is gone loses its row. An edit, and a
+    /// save, whose row came with it ([`Kit::set_tag_row`]), change nothing.
+    pub(in crate::app) fn kit_rows_changed(&mut self, batch: &ChangeBatch) {
+        let Some(index) = self.model.kit_index(batch.kit) else {
+            return;
+        };
+        let kit = &mut self.model.kits[index];
+        let read_already = std::mem::take(&mut kit.index_jobs.rows_read_with_change);
+        for (change, entry) in batch.changes.iter().zip(&batch.entries) {
+            let Some(key) = entry.as_deref() else { continue };
+            match row_after(change) {
+                RowAfter::Kept => {}
+                RowAfter::Unknown if read_already.contains(key) => {}
+                RowAfter::Unknown => kit.values.forget(key),
+                RowAfter::Gone => kit.forget_tag_row(key),
+            }
+        }
+    }
 }
 
-/// The groups whose tags the shader grid reads through `rmdf_cache` and
-/// `rmop_cache`.
-pub(in crate::app) fn is_render_method_layout_group(group_tag: u32) -> bool {
-    group_tag == u32::from_be_bytes(*b"rmdf") || group_tag == u32::from_be_bytes(*b"rmop")
+/// What a change leaves of the row of the tag it happened to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowAfter {
+    Kept,
+    /// Read again by the next refresh or search.
+    Unknown,
+    Gone,
 }
 
-/// Whether a tag of `group_tag` may be a template another shader's grid reads
-/// (see `EditorCaches::forget_shader_templates`): a render method of any kind
-/// in `game`, a Halo 2 `.shader_template`, or a Halo 4 / Halo 2 Anniversary
-/// `.material_shader`. The last two sit outside the `rm  ` hierarchy, so
-/// asking only for render methods left H2 shader and material grids showing
-/// a saved template's old parameters until the shader itself was edited.
-pub(in crate::app) fn is_shader_grid_template_group(group_tag: u32, game: Option<GameId>) -> bool {
-    group_tag == u32::from_be_bytes(*b"stem")
-        || group_tag == u32::from_be_bytes(*b"mats")
-        || crate::app::help::bundled_group_hierarchy(game).is_a(group_tag, u32::from_be_bytes(*b"rm  "))
+fn row_after(change: &TagChange) -> RowAfter {
+    match change.cause {
+        ChangeCause::Edit | ChangeCause::Undo | ChangeCause::Save | ChangeCause::Close => return RowAfter::Kept,
+        ChangeCause::Disk | ChangeCause::Import | ChangeCause::Rename | ChangeCause::Delete | ChangeCause::Mount => {}
+    }
+    match change.to {
+        // Unsaved: the saved tag is as it was.
+        TagVersion::Document { .. } => RowAfter::Kept,
+        TagVersion::Missing => RowAfter::Gone,
+        TagVersion::File(..) | TagVersion::Packed(..) => match change.parts {
+            ChangedParts::Nothing => RowAfter::Kept,
+            ChangedParts::Fields(..) | ChangedParts::Whole => RowAfter::Unknown,
+        },
+    }
 }
 
 impl Kit {
@@ -641,8 +713,12 @@ impl Kit {
 
     /// Set one tag's references in the loaded reference index, or with `None`
     /// drop the tag from it. Every change made during a session goes through
-    /// here, so a rebuild running at the time can be told about it.
+    /// here, so a rebuild or a refresh running at the time can be told about
+    /// it.
     pub(in crate::app) fn set_tag_references(&mut self, key: &str, references: Option<Vec<TagDependency>>) {
+        if self.index_jobs.refreshing {
+            self.index_jobs.rows_changed_during_refresh.insert(key.to_owned());
+        }
         if let Some(index) = self
             .source
             .as_mut()
@@ -659,6 +735,59 @@ impl Kit {
                 .references_changed_during_build
                 .insert(key.to_owned(), references);
         }
+    }
+
+    /// [`Self::set_tag_references`] for the tags a refresh read again, which
+    /// after a checkout are thousands: the index sorts each list of referrers
+    /// once for the lot.
+    pub(in crate::app::kits) fn set_references_of_many(&mut self, tags: Vec<(String, Vec<TagDependency>)>) {
+        if self.index_jobs.building_references {
+            self.index_jobs
+                .references_changed_during_build
+                .extend(tags.iter().map(|(key, references)| (key.clone(), Some(references.clone()))));
+        }
+        if let Some(index) = self.source.as_mut().and_then(|source| source.reverse_dependencies.as_mut()) {
+            std::sync::Arc::make_mut(index).set_many(tags);
+        }
+    }
+
+    /// Take the row of a tag that was just saved, imported or rebuilt: its
+    /// references, its text and its facts, made by whoever had the tag.
+    pub(in crate::app) fn set_tag_row(&mut self, key: &str, row: KitTagRow) {
+        self.set_tag_references(key, Some(row.references));
+        self.values.set(key, row.values);
+    }
+
+    /// The tag at `key` left the kit: its row goes. Hits and thumbnails follow
+    /// the change the caller queues for it.
+    pub(in crate::app) fn forget_tag_row(&mut self, key: &str) {
+        self.set_tag_references(key, None);
+        self.values.remove(key);
+    }
+
+    /// The tag at `old` is at `new` now, the same tag: its row goes with it.
+    pub(in crate::app) fn rename_tag_row(&mut self, old: &str, new: &str) {
+        let references = self
+            .source
+            .as_ref()
+            .and_then(|source| source.reverse_dependencies.as_ref())
+            .filter(|index| index.contains_tag(old))
+            .map(|index| index.dependencies_of(old).to_vec());
+        // A build running now read the tag under its old key, if at all; what
+        // it is told of the new one wins over that.
+        let references = references.or_else(|| self.index_jobs.references_changed_during_build.get(old).cloned().flatten());
+        self.set_tag_references(old, None);
+        if let Some(references) = references {
+            self.set_tag_references(new, Some(references));
+        }
+        self.values.rename(old, new);
+    }
+
+    /// Entries came or went: another source, a scan or refresh that found
+    /// some, a new, moved or deleted tag, a container mounted or taken away.
+    /// Moves [`Kit::generation`] on and nothing else.
+    pub(in crate::app) fn entries_changed(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 }
 
@@ -778,14 +907,39 @@ pub(in crate::app) struct IndexJobs {
     /// When the last refresh ended. Refreshes the folder watch asks for
     /// leave a gap after it (`WATCHED_REFRESH_GAP`).
     pub(in crate::app) last_refresh_ended: Option<std::time::Instant>,
+    /// A refresh was asked for while another kit's ran: it starts when that
+    /// one ends. Two at once read two folders against each other.
+    pub(in crate::app) refresh_waiting: bool,
+    /// The running refresh's stop request, dropped with these jobs as
+    /// [`Self::scan_cancel`] is.
+    pub(in crate::app) refresh_cancel: Option<ScanCancel>,
+    /// A full scan landed while that refresh ran. What the refresh says is
+    /// older than what the scan and the work behind it take in, so it is
+    /// dropped when it comes.
+    pub(in crate::app) refresh_overtaken: bool,
+    /// Tags whose rows were set or dropped while a refresh ran (a save, a
+    /// move, a delete). It may have read them before that, so what it says of
+    /// them is passed over. See [`Kit::set_tag_references`].
+    pub(in crate::app) rows_changed_during_refresh: HashSet<String>,
+    /// Tags whose rows a refresh read together with a change that is still to
+    /// be told: the change is no reason to read them again.
+    pub(in crate::app) rows_read_with_change: HashSet<String>,
+    /// The values earlier sessions saved have been taken in, which the first
+    /// refresh of a source brings.
+    pub(in crate::app) saved_values_taken: bool,
+    /// The window was last seen without the focus.
+    pub(in crate::app) window_was_away: bool,
+    /// No timed or watched refresh starts before this, in egui time: a moment
+    /// after the window has the focus back.
+    pub(in crate::app) refresh_not_before: f64,
     /// A reference-index build is running.
     pub(in crate::app) building_references: bool,
-    /// The kit generation that build started at. Routine work (an entry
-    /// refresh, a new tag) bumps the generation while a long build runs; the
-    /// build's result is still this source's, so it is matched by this rather
-    /// than by the current generation. A reload resets these jobs, which
-    /// clears it.
-    pub(in crate::app) references_build_generation: Option<u64>,
+    /// Dropped when the source is retired, stopping both reads and persistence.
+    pub(in crate::app) reference_cancel: Option<ScanCancel>,
+    /// The active reference build's request number, sent in the stamp's
+    /// generation field. An ordinary refresh can move the kit's generation
+    /// while the same reference build continues.
+    pub(in crate::app) references_build_request: Option<u64>,
     /// That build was started by a tag-index build, which reports them as one.
     pub(in crate::app) references_for_entry_index: bool,
     pub(in crate::app) reference_progress: Option<ReferenceIndexProgressState>,
@@ -970,17 +1124,48 @@ mod tests {
     use super::EditingKitProfileIdentity;
     use super::{Kit, KitId, TagDocument, active_after_removal, kit_has_dirty_documents};
 
-    /// A Halo 2 shader template and a Halo 4 material shader feed the shader
-    /// and material grids just as render methods do, so saving or changing
-    /// one must count as touching a grid template.
+    /// One tag changed outside Baboon is unknown until it is read again, and
+    /// a deleted one is gone; the text and facts of every other tag stay
+    /// known, or the next search would read the whole kit for one file. An
+    /// unsaved edit is no change of a saved tag.
     #[test]
-    fn shader_and_material_templates_count_as_grid_templates() {
-        use crate::core::game::GameId;
-        let group = |tag: &[u8; 4]| u32::from_be_bytes(*tag);
-        assert!(super::is_shader_grid_template_group(group(b"stem"), Some(GameId::Halo2)));
-        assert!(super::is_shader_grid_template_group(group(b"mats"), Some(GameId::Halo4)));
-        assert!(super::is_shader_grid_template_group(group(b"rmsh"), Some(GameId::Halo3)));
-        assert!(!super::is_shader_grid_template_group(group(b"bitm"), Some(GameId::Halo3)));
+    fn a_changed_file_leaves_every_other_row_known() {
+        let mut app = Baboon::for_test();
+        let entry = |name: &str| TagEntry {
+            key: format!("file:{name}"),
+            display_path: name.to_owned(),
+            group_tag: u32::from_be_bytes(*b"mode"),
+            group_name: Some("render_model".into()),
+            location: TagEntryLocation::LooseFile(PathBuf::from(name)),
+        };
+        let entries = [entry("a.render_model"), entry("b.render_model"), entry("c.render_model")];
+        let kit = app.model.kits[0].id;
+        for entry in &entries {
+            app.model.kits[0].set_tag_row(&entry.key, KitTagRow::default());
+        }
+        assert!(app.model.kits[0].values.is_complete(&entries));
+
+        let change = |name: &str, to: TagVersion, cause: ChangeCause| {
+            let tag = blam_tags::TagKey {
+                store: blam_tags::StoreId::of(Path::new("tags"), None, None),
+                group: u32::from_be_bytes(*b"mode"),
+                name: blam_tags::TagName::new(name.trim_end_matches(".render_model")),
+            };
+            let change = TagChange { tag, from: TagVersion::Missing, to, parts: ChangedParts::Whole, cause, settled: true };
+            ChangeBatch { kit, changes: vec![change], entries: vec![Some(format!("file:{name}").into())] }
+        };
+        let written = TagVersion::File(Default::default());
+        app.kit_rows_changed(&change("a.render_model", TagVersion::Document { id: 1, revision: 1 }, ChangeCause::Edit));
+        assert!(app.model.kits[0].values.is_complete(&entries), "an unsaved edit is no change of the file");
+
+        app.kit_rows_changed(&change("b.render_model", written, ChangeCause::Disk));
+        let values = &app.model.kits[0].values;
+        assert!(!values.is_complete(&entries[1..2]), "read again before the next search");
+        assert!(values.is_complete(&entries[..1]) && values.is_complete(&entries[2..]), "the others stay known");
+
+        app.kit_rows_changed(&change("c.render_model", TagVersion::Missing, ChangeCause::Delete));
+        assert!(app.model.kits[0].values.is_complete(&entries[..1]));
+        assert!(!app.model.kits[0].values.is_complete(&entries[2..]));
     }
 
     /// A closed Materials card asked to release its held documents every
@@ -991,7 +1176,7 @@ mod tests {
         let mut kit = Kit::empty(KitId(0), Default::default());
         let tag = || TagFile::new(test_definition_path("halo3_mcc/shader.json")).unwrap();
         let mut dirty = TagDocument::clean(tag());
-        dirty.dirty.touch();
+        dirty.test_touch();
         kit.parsed_tags.insert("file:a.shader".to_owned(), dirty);
         kit.held_documents
             .entry("file:a.shader".to_owned())
@@ -1025,23 +1210,22 @@ mod tests {
         kit.hold_document(shader, model);
         let step = |kit: &mut Kit, key: &str| {
             let doc = kit.parsed_tags.get_mut(key).unwrap();
-            let (before, _) = doc.share();
-            doc.journal_record_step(before, "Move objects");
-            doc.dirty.touch();
+            let _ = doc.test_edit(|tag| tag.endian = blam_tags::Endian::Be);
         };
         let undo = |kit: &mut Kit, key: &str| {
-            kit.parsed_tags.get_mut(key).unwrap().journal_undo().expect("a step");
+            let parse = |bytes: &[u8]| TagFile::read_from_bytes(bytes).map_err(|error| error.to_string());
+            let _ = kit.parsed_tags.get_mut(key).unwrap().step(false, parse).expect("a step").expect("it applies");
         };
         step(&mut kit, scenario);
         step(&mut kit, resource);
         assert_eq!(kit.history_document(scenario, false), resource, "the newest step is the resource tag's");
         assert_eq!(kit.history_document(scenario, true), scenario, "nothing to redo: the tab's own");
+        assert_eq!(kit.dirty_scenario_documents_held_by(scenario), [resource.to_owned()], "the tab's Save writes the resource tag");
         undo(&mut kit, resource);
         assert_eq!(kit.history_document(scenario, false), scenario, "then the scenario's");
         assert_eq!(kit.history_document(scenario, true), resource, "and Redo takes the resource step back");
         undo(&mut kit, scenario);
         assert_eq!(kit.history_document(scenario, true), scenario, "Redo goes in the order the steps were made");
-        assert_eq!(kit.dirty_scenario_documents_held_by(scenario), [resource.to_owned()], "the tab's Save writes the resource tag");
 
         // Control: the model tab's newer shader step stays the shader's.
         step(&mut kit, model);
@@ -1298,17 +1482,21 @@ mod tests {
         let mut view = KitView::for_test(&kit);
         for key in ["kept", "closed"] {
             view.caches.model_previews
-                .insert(key.to_owned(), ModelPreviewState::default());
+                .insert(key.to_owned(), crate::app::model_preview::state::PreviewTab::default());
             view.caches.bitmap_previews
                 .insert(key.to_owned(), BitmapPreviewState::default());
             view.caches.shader_models.insert(
                 key.to_owned(),
                 crate::app::editor::ShaderModelMemo {
-                    revision: crate::app::editor::DrawRevision::default(),
+                    revision: crate::app::editor::DrawRevision { document: 0, edit: 0, inputs: 0 },
                     model: None,
                     failure: None,
                     embedded: Vec::new(),
                 },
+            );
+            view.caches.grids.insert(
+                key.to_owned(),
+                crate::app::editor::shader::grid_forms::GridInputs { forms: Arc::default(), reads: Default::default(), number: 0 },
             );
             kit.loading_tags.insert(key.to_owned());
             view.edit_buffers
@@ -1323,12 +1511,14 @@ mod tests {
             ["kept"],
             "a closed shader's grid goes with it"
         );
+        assert_eq!(view.caches.grids.keys().collect::<Vec<_>>(), ["kept"], "and the forms it was built from");
         assert_eq!(kit.loading_tags.iter().collect::<Vec<_>>(), ["kept"]);
 
         KitMut::new(&mut kit, &mut view).drop_all_documents();
         assert!(view.caches.model_previews.is_empty());
         assert!(view.caches.bitmap_previews.is_empty());
         assert!(view.caches.shader_models.is_empty());
+        assert!(view.caches.grids.is_empty());
         assert!(kit.loading_tags.is_empty());
     }
 }

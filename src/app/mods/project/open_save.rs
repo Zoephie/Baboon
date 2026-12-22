@@ -165,25 +165,35 @@ impl Baboon {
             })
         }) {
             self.focus_kit(index);
-            self.model.kits[index].project.pending = Some(PendingCampaignProject {
-                path,
-                snapshot: Some(snapshot),
-                source: Some(source_path),
-            });
+            self.stage_project_open(index, path, snapshot, source_path, &ctx);
             let now = ctx.input(|input| input.time);
             self.apply_pending_campaign_project(index, now, &ctx);
             return;
         }
-        self.begin_load_folder_path(source_path.clone(), ctx);
+        self.begin_load_folder_path(source_path.clone(), ctx.clone());
         // Staged after the load starts: the loader has routed to a kit and
         // left it active, so this lands on the kit the source will mount into.
-        self.model.kits[self.model.active].project.pending = Some(PendingCampaignProject {
-            path,
-            snapshot: Some(snapshot),
-            source: Some(source_path),
-        });
+        self.stage_project_open(self.model.active, path, snapshot, source_path, &ctx);
     }
 
+    /// Stage a project for `kit`, to be opened there once `source` is mounted,
+    /// and start parsing the stashed tags it opens with.
+    fn stage_project_open(
+        &mut self,
+        kit: usize,
+        path: PathBuf,
+        snapshot: CampaignProjectSnapshot,
+        source: PathBuf,
+        ctx: &egui::Context,
+    ) {
+        let project = &mut self.model.kits[kit].project;
+        project.stash.read(overlays_opened_with(&snapshot), ctx);
+        project.pending = Some(PendingCampaignProject { path, snapshot: Some(snapshot), source: Some(source) });
+    }
+
+    /// Open the project staged for `kit`, whose source is mounted, or adopt
+    /// its recovery file when none is. A project whose stashed tags are still
+    /// being parsed is held until they are ([`HeldOpen::Reading`]).
     pub(in crate::app) fn apply_pending_campaign_project(
         &mut self,
         kit: usize,
@@ -192,6 +202,7 @@ impl Baboon {
     ) {
         let Some(pending) = self.model.kits[kit].project.pending.take() else {
             self.ensure_campaign_project(kit, now);
+            self.read_new_overlays(kit, ctx);
             return;
         };
         if !self.model.current_source_is_campaign_project_capable(kit) {
@@ -203,6 +214,7 @@ impl Baboon {
         // and `ensure_campaign_project` has just picked it back up.
         let Some(snapshot) = pending.snapshot else {
             self.ensure_campaign_project(kit, now);
+            self.read_new_overlays(kit, ctx);
             if let Some(project) = self.model.kits[kit].project.active.as_mut() {
                 project.project_path = Some(pending.path);
             }
@@ -225,6 +237,17 @@ impl Baboon {
                 source.display(),
                 root.display()
             ));
+            return;
+        }
+        let project = &mut self.model.kits[kit].project;
+        if project.stash.is_reading_any(overlays_opened_with(&snapshot)) {
+            let opening = format!("Opening {}...", project_path.display());
+            project.held_open = Some(HeldOpen::Reading(PendingCampaignProject {
+                path: project_path,
+                snapshot: Some(snapshot),
+                source: pending.source,
+            }));
+            self.model.info(opening);
             return;
         }
         adopt_legacy_recovery_file(root.as_deref());
@@ -265,8 +288,12 @@ impl Baboon {
             RecoveryBeforeOpen::Ask(recovery) => {
                 let lacking = stash_the_project_lacks(&recovery, &snapshot);
                 let project = project_path.display().to_string();
-                self.model.kits[kit].project.held_open =
-                    Some(HeldProjectOpen { path: project_path, snapshot, recovery });
+                let state = &mut self.model.kits[kit].project;
+                // The answer may be to add them, and it takes the user longer
+                // than parsing them takes a worker.
+                state.stash.read(overlays_opened_with(&recovery), ctx);
+                state.held_open =
+                    Some(HeldOpen::Asking(HeldProjectOpen { path: project_path, snapshot, recovery }));
                 self.dialogs.open(OpenProjectConfirm {
                     kit: self.model.kits[kit].id,
                     project,
@@ -284,8 +311,14 @@ impl Baboon {
         now: f64,
         ctx: &egui::Context,
     ) {
-        let Some(held) = self.model.kits[kit].project.held_open.take() else {
-            return;
+        let project = &mut self.model.kits[kit].project;
+        let held = match project.held_open.take() {
+            Some(HeldOpen::Asking(held)) => held,
+            // Another project was opened since the question was asked.
+            other => {
+                project.held_open = other;
+                return;
+            }
         };
         let HeldProjectOpen { path, mut snapshot, recovery } = held;
         match choice {
@@ -329,6 +362,7 @@ impl Baboon {
             }
             ProjectOpenChoice::Cancel => {
                 self.ensure_campaign_project(kit, now);
+                self.read_new_overlays(kit, ctx);
                 self.model.warning(format!(
                     "Did not open {}; this workspace's stashed modifications are kept",
                     path.display()
@@ -347,6 +381,7 @@ impl Baboon {
         ctx: &egui::Context,
     ) {
         let OpenedProject { path: project_path, snapshot, recovery_writable, note } = opened;
+        self.stop_stash_reads(kit);
         self.adopt_project_container_folders(kit, snapshot.folders.clone());
 
         let mut identity_to_key = HashMap::<String, String>::new();
@@ -447,9 +482,8 @@ impl Baboon {
                 // them again only replaced that document with its twin. Its
                 // trail is applied with the other registered tags below.
             } else if let Some(overlay) = snapshot.overlays.get(&tab.identity) {
-                if let Ok(tag) = TagFile::read_from_bytes(&overlay.bytes) {
-                    let payload = self.model.container_payload_for_key(kit, &key);
-                    let document = stashed_document(tag, overlay, payload.as_deref());
+                if let Ok(tag) = self.model.kits[kit].project.stash.tag(overlay) {
+                    let document = self.model.stashed_document_for_key(kit, &key, tag, overlay);
                     // The document was parsed from the overlay's own bytes, so
                     // the project already holds its serialization. Recording
                     // that spares the first autosave after a restore from
@@ -546,6 +580,37 @@ impl Baboon {
         });
     }
 
+    /// Schedule a tab's stashed payload instead of parsing it during selection.
+    pub(in crate::app) fn open_campaign_overlay_in_background(
+        &mut self, kit: usize, key: &str, ctx: &egui::Context,
+    ) -> bool {
+        let state = &self.model.kits[kit];
+        if state.parsed_tags.contains_key(key) {
+            return true;
+        }
+        let Some(overlay) = self.campaign_overlay_for_key(kit, key).cloned() else { return false };
+        let state = &mut self.model.kits[kit];
+        if !state.project.stash.wait_for(key, &overlay, state.tag_load_epoch) {
+            return self.load_campaign_overlay_for_key(kit, key);
+        }
+        state.disk.cancel_tag_load(key);
+        state.loading_tags.insert(key.to_owned());
+        if !state.project.stash.gathering_tabs() {
+            state.project.stash.read(std::iter::once(&overlay), ctx);
+        }
+        true
+    }
+
+    fn campaign_overlay_for_key(&self, kit: usize, key: &str) -> Option<&CampaignProjectOverlay> {
+        let entry = self.model.entry_for_key_in(kit, key)?;
+        let (identity, _, _, _) = campaign_entry_project_parts(entry)?;
+        self.model.kits[kit].project.active.as_ref()?.overlays.get(&identity)
+    }
+
+    /// Open the tag at `key` from the project, if the project has edits of it
+    /// stashed. Returns whether it did. The document is there on return,
+    /// except while a restore opens its tabs ([`Self::open_restored_tabs`]):
+    /// then the tag is parsed on a worker, and its tab loads until it lands.
     pub(in crate::app) fn load_campaign_overlay_for_key(&mut self, kit: usize, key: &str) -> bool {
         if self.model.kits[kit].parsed_tags.contains_key(key) {
             return true;
@@ -553,23 +618,19 @@ impl Baboon {
         let Some(entry) = self.model.entry_for_key_in(kit, key).cloned() else {
             return false;
         };
-        let Some((identity, _, _, _)) = campaign_entry_project_parts(&entry) else {
+        let Some(overlay) = self.campaign_overlay_for_key(kit, key).cloned() else {
             return false;
         };
-        let Some(overlay) = self.model.kits[kit]
-            .project.active
-            .as_ref()
-            .and_then(|project| project.overlays.get(&identity))
-            .cloned()
-        else {
-            return false;
-        };
-        match TagFile::read_from_bytes(&overlay.bytes) {
+        let state = &mut self.model.kits[kit];
+        if state.project.stash.gathering_tabs() && state.project.stash.wait_for(key, &overlay, state.tag_load_epoch) {
+            state.loading_tags.insert(key.to_owned());
+            return true;
+        }
+        match state.project.stash.tag(&overlay) {
             Ok(tag) => {
                 // Same as a restore: the stashed bytes are this document's
                 // serialization already, so autosave need not redo it.
-                let payload = self.model.container_payload_for_key(kit, key);
-                let document = stashed_document(tag, &overlay, payload.as_deref());
+                let document = self.model.stashed_document_for_key(kit, key, tag, &overlay);
                 let revision = document.dirty.is_set().then(|| document.content_stamp());
                 self.model.kits[kit].parsed_tags.insert(key.to_owned(), document);
                 // Only a dirty document is captured; a clean one recorded here
@@ -591,6 +652,30 @@ impl Baboon {
                 false
             }
         }
+    }
+}
+
+impl Model {
+    /// [`stashed_document`] for the tag at `key`. What its container serves is
+    /// read for a new tag only: a shipped one may be a hundred megabytes, and
+    /// its stash is an edit whatever they are.
+    fn stashed_document_for_key(&self, kit: usize, key: &str, tag: TagFile, overlay: &CampaignProjectOverlay) -> TagDocument {
+        let payload = match overlay.kind {
+            CampaignProjectTagKind::New => self.container_payload_for_key(kit, key),
+            CampaignProjectTagKind::Existing => None,
+        };
+        let mut document = stashed_document(tag, overlay, payload.as_deref());
+        // The tag it is an edit of, or a copy of, is still in its package.
+        let state = &self.kits[kit];
+        if let Some(source) = state.source.as_ref()
+            && let Some(entry) = state.entry_for_key(key)
+            && matches!(entry.location, TagEntryLocation::Container { .. })
+        {
+            let name = crate::core::source::store::tag_file_name(&source.source, entry);
+            let saved = source.tags.store().saved_only();
+            document.note_stored(saved.version(&name));
+        }
+        document
     }
 }
 

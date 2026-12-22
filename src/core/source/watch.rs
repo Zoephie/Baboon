@@ -14,6 +14,18 @@ use notify::{EventKind, RecursiveMode, Watcher};
 /// How long changes must stop before a burst of them counts as settled.
 pub(crate) const WATCH_QUIET: Duration = Duration::from_millis(300);
 
+/// How two spellings of one file compare: the file system is not case
+/// sensitive on Windows, and references, saves and the OS each spell paths
+/// their own way.
+pub(crate) fn file_key(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('/', "\\").to_lowercase()
+    } else {
+        text.into_owned()
+    }
+}
+
 /// Git's own records, which a repository kept inside the tags folder
 /// rewrites on every `git status`. Watching them would make anything that
 /// reads Git on a change (Git Review) trigger itself forever.

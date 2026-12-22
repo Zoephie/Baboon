@@ -11,17 +11,15 @@
 //! The edits themselves are the engine's (`blam_tags::tag_files::tag_group_editing`,
 //! `render_method::editing(_halo2)`, `tag_function::editing_halo2`,
 //! `models::model_variants`); this module batches them, keeps the undo step
-//! and the dirty flag, parses what the GUI typed, and turns their errors into
-//! the status lines it shows.
+//! and says what the batch changed, parses what the GUI typed, and turns
+//! their errors into the status lines it shows.
 
 use std::sync::Arc;
 
 use blam_tags::models::model_variants::{ModelVariantOp, apply_model_variant_op};
 use blam_tags::render_method::editing::{apply_shader_op, apply_shader_param_op};
 use blam_tags::render_method::editing_halo2::{apply_h2_shader_param_op, h2_shader_param_op_failure_may_change};
-use blam_tags::string_list::apply_string_list_edits;
-#[cfg(test)]
-use blam_tags::string_list::StringListEdit;
+use blam_tags::string_list::{StringListEdit, apply_string_list_edits};
 use blam_tags::tag_files::tag_group_editing::block_edits::{apply_block_deletes, apply_block_edit};
 use blam_tags::tag_files::tag_group_editing::block_index_targets::IndexTargets;
 use blam_tags::tag_files::tag_group_editing::{
@@ -34,7 +32,7 @@ use crate::core::document::ops::{
     BlockOp, FunctionDataOp, H2ShaderParamOp, PendingFieldEdit, ShaderOp, ShaderParamOp, ObjectiveEdit, ObjectiveOp, StringListOp,
 };
 use crate::core::document::value::parse_gui_field_value_in_game;
-use crate::core::document::{Dirty, TagDocument};
+use crate::core::document::{Committed, Dirty, TagDocument};
 
 pub(crate) struct FieldEditOutcome {
     pub(crate) path: String,
@@ -96,7 +94,10 @@ impl DeferredOps {
             && objective_ops.is_empty()
     }
 
-    /// Whether these ops can move fields, not just change their values.
+    /// Whether these ops can move fields, not just change their values. By
+    /// kind alone, before any of them ran: a popup opened in the frame that
+    /// applies them already says the layout it will find
+    /// (`pane::colour_popup_layout_stamp`).
     fn change_layout(&self) -> bool {
         let Self {
             pending: _,
@@ -119,6 +120,39 @@ impl DeferredOps {
             && string_list_ops.is_empty()
             && objective_ops.is_empty())
     }
+
+    /// Whether these ops made elements come, go or move, so that a half-typed
+    /// field keyed by element indices may name another element now. A value
+    /// typed, and a string's text set, moves nothing. `None` where the kind
+    /// does not tell (a shader's option may add a parameter, a task op may
+    /// only relink): then the paths that changed do.
+    fn moves_elements(&self) -> Option<bool> {
+        let Self {
+            pending: _,
+            block_ops,
+            index_targets: _,
+            shader_ops,
+            shader_param_ops,
+            h2_shader_param_ops,
+            model_variant_ops,
+            function_data_ops: _,
+            string_list_ops,
+            objective_ops,
+        } = self;
+        let moves_strings = string_list_ops.iter().any(|op| match &op.edit {
+            StringListEdit::Insert { .. } | StringListEdit::Remove { .. } => true,
+            StringListEdit::SetText { .. } | StringListEdit::SetId { .. } => false,
+        });
+        if !block_ops.is_empty() || moves_strings {
+            return Some(true);
+        }
+        let told = shader_ops.is_empty()
+            && shader_param_ops.is_empty()
+            && h2_shader_param_ops.is_empty()
+            && model_variant_ops.is_empty()
+            && objective_ops.is_empty();
+        told.then_some(false)
+    }
 }
 
 /// Whether a batch of edits is its own undo step or joins the one open.
@@ -136,11 +170,12 @@ pub(crate) struct AppliedDeferredOps {
     pub(crate) status: Option<String>,
     /// Per-draft outcomes of the plain field edits.
     pub(crate) outcomes: Vec<FieldEditOutcome>,
-    /// A model-variant op ran, so a cached model preview is stale.
-    pub(crate) model_variants_changed: bool,
     /// The first op that failed (beyond the plain field edits, whose
     /// failures are in `outcomes`), however many ops ran after it.
     pub(crate) failure: Option<String>,
+    /// What changed; `None` when every op was refused or set what was there
+    /// already.
+    pub(crate) committed: Option<Committed>,
 }
 
 /// What a run of one kind of op left: the last op's status line, and the
@@ -164,21 +199,18 @@ impl OpsStatus {
     }
 }
 
-/// Apply one frame's deferred edits to `doc`. Any edit at all takes (or
-/// extends) an undo step first; a frame with none closes the window.
+/// Apply one frame's deferred edits to `doc`, resolving typed tag references
+/// against `game`: the one entry for ops. A batch that changes the tag,
+/// whatever kinds of op it holds, takes (or extends) an undo step and says in
+/// [`AppliedDeferredOps::committed`] what it changed; a frame with no ops
+/// closes the window.
 ///
-/// The undo decision used to list the op kinds by hand, and missed the H2
-/// shader-parameter and function-data ops: the H2 shader grid's main edits
-/// changed the tag with no snapshot to undo to.
-///
-/// The step is held aside while the batch runs and kept only if the batch
-/// marked the tag dirty: a batch whose every op failed before touching the
-/// tag used to push a step that undid nothing and clear the redo history.
-/// That leans on every op path touching `dirty` whenever it changed the tag,
-/// including a failure part-way and a caught panic; each op loop below says
-/// how it does.
-///
-/// Apply one frame's edits to `doc`, resolving typed tag references against `game`.
+/// The batch runs on the document's tag with the version before it held
+/// aside, and that version is put back unless the batch says it wrote and the
+/// content differs. So a batch whose every op failed, or set what was there,
+/// leaves no step that undoes nothing and keeps the redo history. That leans
+/// on every op path touching `dirty` whenever it changed the tag, including a
+/// failure part-way and a caught panic; each op loop below says how it does.
 ///
 /// The game has to come from the caller because a `TagDocument` does not carry one:
 /// the same bytes can be open in a Campaign Evolved kit and a Halo 3 kit through a
@@ -230,21 +262,11 @@ pub(crate) fn apply_deferred_ops(
         parsed.push(value);
     }
     if ops.is_empty() && !unchanged.is_empty() {
-        return AppliedDeferredOps {
-            status: None,
-            outcomes: unchanged,
-            model_variants_changed: false,
-            failure: None,
-        };
+        return AppliedDeferredOps { status: None, outcomes: unchanged, failure: None, committed: None };
     }
     if ops.is_empty() {
         doc.journal.end_edit_window();
-        return AppliedDeferredOps {
-            status: None,
-            outcomes: Vec::new(),
-            model_variants_changed: false,
-            failure: None,
-        };
+        return AppliedDeferredOps { status: None, outcomes: Vec::new(), failure: None, committed: None };
     }
     if let Err(error) = block_edit_targets(&ops) {
         return refused_batch(ops, unchanged, &error);
@@ -252,17 +274,15 @@ pub(crate) fn apply_deferred_ops(
     if doc.tag().is_halo5() {
         return apply_halo5_ops(doc, ops, parsed, label, unchanged, game);
     }
-    let revision = doc.dirty.revision();
-    doc.journal.begin_pending_edit(&doc.tag, label);
-    if ops.change_layout() {
-        doc.note_layout_change();
-    }
-    let (tag, dirty) = doc.edit_parts();
-    let mut applied = apply_ops_to(tag, dirty, ops, parsed, game);
-    if doc.dirty.revision() == revision {
-        doc.journal.discard_pending_edit();
+    let before = doc.now();
+    let moves = ops.moves_elements();
+    doc.layout_revision += u64::from(ops.change_layout());
+    let mut written = Dirty::default();
+    let mut applied = apply_ops_to(Arc::make_mut(&mut doc.tag), &mut written, ops, parsed, game);
+    if written.is_set() {
+        applied.committed = doc.keep_edit(before, label, moves);
     } else {
-        doc.journal.commit_pending_edit();
+        doc.tag = before.tag;
     }
     applied.outcomes.extend(unchanged);
     applied
@@ -281,24 +301,21 @@ fn apply_halo5_ops(
     unchanged: Vec<FieldEditOutcome>,
     game: Option<crate::core::game::GameId>,
 ) -> AppliedDeferredOps {
-    let change_layout = ops.change_layout();
+    let (change_layout, moves) = (ops.change_layout(), ops.moves_elements());
     let mut trial = doc.tag().clone();
-    let mut trial_dirty = Dirty::default();
-    let mut applied = apply_ops_to(&mut trial, &mut trial_dirty, ops, parsed, game);
+    let mut written = Dirty::default();
+    let mut applied = apply_ops_to(&mut trial, &mut written, ops, parsed, game);
     if let Err(error) = trial.check_writable() {
         let reason = error.to_string();
         for outcome in &mut applied.outcomes {
             outcome.result = Err(reason.clone());
         }
         applied.status = Some(format!("Edit refused: {reason}"));
-        applied.model_variants_changed = false;
-    } else if trial_dirty.is_set() {
-        doc.journal_begin_edit(label);
-        if change_layout {
-            doc.note_layout_change();
-        }
-        doc.replace(trial);
-        doc.dirty.touch();
+    } else if written.is_set() {
+        let before = doc.now();
+        doc.layout_revision += u64::from(change_layout);
+        doc.tag = Arc::new(trial);
+        applied.committed = doc.keep_edit(before, label, moves);
     }
     applied.outcomes.extend(unchanged);
     applied
@@ -325,7 +342,7 @@ fn refused_batch(
         failure: Some(status.clone()),
         status: Some(status),
         outcomes,
-        model_variants_changed: false,
+        committed: None,
     }
 }
 
@@ -411,9 +428,7 @@ fn apply_ops_to(
     keep(apply_shader_ops(tag, shader_ops, dirty));
     keep(apply_shader_param_ops(tag, shader_param_ops, dirty));
     keep(apply_h2_shader_param_ops(tag, h2_shader_param_ops, dirty, game));
-    let variant_status = apply_model_variant_ops(tag, model_variant_ops, dirty);
-    let model_variants_changed = variant_status.status.is_some();
-    keep(variant_status);
+    keep(apply_model_variant_ops(tag, model_variant_ops, dirty));
     keep(apply_function_data_ops(tag, function_data_ops, dirty));
     keep(apply_objective_ops(tag, &objective_ops, dirty, targets.as_deref()));
     if let Some(targets) = targets {
@@ -422,8 +437,8 @@ fn apply_ops_to(
     AppliedDeferredOps {
         status,
         outcomes: applied.outcomes,
-        model_variants_changed,
         failure,
+        committed: None,
     }
 }
 
@@ -732,7 +747,7 @@ fn apply_parsed_pending_edits(
     AppliedFieldEdits { status, outcomes }
 }
 
-pub(crate) fn apply_block_ops_with_targets(
+fn apply_block_ops_with_targets(
     tag: &mut TagFile,
     ops: Vec<BlockOp>,
     dirty: &mut Dirty,
@@ -765,7 +780,7 @@ pub(crate) fn apply_block_ops_with_targets(
     report
 }
 
-pub(crate) fn apply_function_data_ops(
+fn apply_function_data_ops(
     tag: &mut TagFile,
     ops: Vec<FunctionDataOp>,
     dirty: &mut Dirty,
@@ -798,7 +813,7 @@ pub(crate) fn apply_function_data_ops(
 
 /// The GUI's text parse ([`parse_gui_field_value_in_game`]) as the engine's
 /// editing API takes it: what the user typed, read for the field and `game`.
-pub(crate) fn gui_field_parser(
+fn gui_field_parser(
     game: Option<crate::core::game::GameId>,
 ) -> impl Fn(&TagField<'_>, &str) -> Result<TagFieldData, String> {
     move |field, input| parse_gui_field_value_in_game(field, input, game)
@@ -896,7 +911,7 @@ pub(crate) fn apply_one_shader_param_op(tag: &mut TagFile, op: &ShaderParamOp) -
     apply_shader_param_op(tag, op, &gui_field_parser(None)).map_err(|error| error.to_string())
 }
 
-pub(crate) fn apply_h2_shader_param_ops(
+fn apply_h2_shader_param_ops(
     tag: &mut TagFile,
     ops: Vec<H2ShaderParamOp>,
     dirty: &mut Dirty,
@@ -925,8 +940,7 @@ pub(crate) fn apply_h2_shader_param_ops(
     report
 }
 
-
-pub(crate) fn apply_shader_ops(
+fn apply_shader_ops(
     tag: &mut TagFile,
     ops: Vec<ShaderOp>,
     dirty: &mut Dirty,
@@ -951,7 +965,7 @@ pub(crate) fn apply_shader_ops(
     report
 }
 
-pub(crate) fn apply_shader_param_ops(
+fn apply_shader_param_ops(
     tag: &mut TagFile,
     ops: Vec<ShaderParamOp>,
     dirty: &mut Dirty,
@@ -1037,6 +1051,13 @@ mod tests {
     use crate::core::format::TagNameIndex;
     use crate::core::game::GameId;
     use crate::core::test_kits::test_definition_path;
+
+    /// Undo the last step and give its label. A step of this session holds
+    /// its tag, so nothing is parsed.
+    fn undo(doc: &mut TagDocument) -> String {
+        let step = doc.step(false, |_| Err("a step of this session holds its tag".to_owned()));
+        step.expect("an undo step").expect("the step restores").1
+    }
 
     fn add_elements_at(tag: &mut TagFile, path: &str, count: usize) {
         for _ in 0..count {
@@ -1260,10 +1281,8 @@ mod tests {
         assert!(doc.dirty.is_set());
         assert!(doc.journal.can_undo(), "the edit has an undo step");
         doc.journal.end_edit_window();
-        let (state, label) = doc.journal_undo().expect("one undo step");
-        assert_eq!(label, "Add node");
-        let crate::core::document::journal::StepState::Tag(before) = state else { panic!("held as a tag") };
-        assert_eq!(before.root().field("nodes").and_then(|field| field.as_block()).map(|block| block.len()), Some(0));
+        assert_eq!(undo(&mut doc), "Add node");
+        assert_eq!(doc.tag().root().field("nodes").and_then(|field| field.as_block()).map(|block| block.len()), Some(0));
         assert!(!doc.journal.last_step_lost_its_opposite(), "the redo step is there too");
         assert!(doc.journal.can_redo());
     }
@@ -1316,20 +1335,16 @@ mod tests {
     }
 
     /// A batch takes an undo step when it changes the tag, whatever kinds of
-    /// op it holds: the step is kept because the batch marked the tag dirty,
-    /// not because someone listed the op's kind (the H2 shader grid's and the
-    /// function editor's kinds were once left off such a list). A batch whose
-    /// every op fails before touching the tag takes none and leaves the redo
-    /// history alone; it used to push a step that undid nothing.
+    /// op it holds: the step is kept because the content differs, not because
+    /// someone listed the op's kind. A batch whose every op fails before
+    /// touching the tag takes none and leaves the redo history alone.
     #[test]
     fn a_batch_takes_an_undo_step_only_when_it_changes_the_tag() {
         // A document with a redo step to lose.
         let with_redo = || {
             let mut doc = document();
-            doc.journal_begin_edit("earlier");
-            doc.journal.end_edit_window();
-            let (state, _) = doc.journal_undo().unwrap();
-            doc.replace(state.test_tag());
+            let _ = doc.test_edit(|_| {});
+            undo(&mut doc);
             assert!(doc.journal.can_redo());
             doc
         };
@@ -1361,6 +1376,7 @@ mod tests {
             let mut doc = with_redo();
             let applied = apply_deferred_ops(&mut doc, ops, "Edit", None);
             assert!(applied.status.is_some(), "{kind}: the op ran and failed");
+            assert!(applied.committed.is_none(), "{kind}: nobody is told of a change");
             assert!(!doc.journal.can_undo(), "{kind}: no step for a batch that changed nothing");
             assert!(doc.journal.can_redo(), "{kind}: the redo history survives");
             assert!(!doc.journal.is_coalescing(), "{kind}: the next edit starts a step of its own");
@@ -1373,7 +1389,7 @@ mod tests {
             let field = root.fields().find(|f| f.type_name() == "long integer").expect("a long integer at the root");
             blam_tags::TagFieldPath::default().with_field(&field).to_string()
         };
-        apply_deferred_ops(
+        let applied = apply_deferred_ops(
             &mut changed,
             DeferredOps {
                 pending: vec![
@@ -1383,6 +1399,9 @@ mod tests {
                 ..DeferredOps::default()
             },
             "Edit", None);
+        let committed = applied.committed.expect("the landed edit is a change");
+        assert!(!committed.layout_changed, "a typed value keeps the drafts beside it");
+        assert!(matches!(&committed.parts, blam_tags::ChangedParts::Fields(paths) if paths.len() == 1), "{:?}", committed.parts);
         assert!(changed.journal.can_undo(), "a batch with one landed edit takes its step");
         assert!(!changed.journal.can_redo(), "and drops the redo branch");
 
@@ -1423,9 +1442,8 @@ mod tests {
             expected[0].texts[0] = Some("Edited before dropping".to_owned());
             assert_eq!(list.entries, expected, "{game:?}");
             assert_eq!(list.damaged_offsets, 0, "{game:?}");
-            doc.journal.end_edit_window();
-            let (snapshot, _) = doc.journal_undo().unwrap();
-            assert_eq!(snapshot.test_bytes(), before, "{game:?}");
+            undo(&mut doc);
+            assert_eq!(doc.tag().write_to_bytes().unwrap(), before, "{game:?}");
         }
     }
 
@@ -1438,11 +1456,15 @@ mod tests {
         let mut doc=TagDocument::clean(tag); let before=doc.tag().write_to_bytes().unwrap();
         apply_deferred_ops(&mut doc,DeferredOps {index_targets: Some(Ok(std::sync::Arc::new(Default::default()))), block_ops:vec![BlockOp {path:"messages".into(),kind:BlockEdit::Reorder {order:vec![1,0]}}],..Default::default()},"Reorder HUD messages", None);
         assert_eq!(strings::read_string_list(doc.tag()).unwrap().entries,vec![entries[1].clone(),entries[0].clone()]);
-        strings::apply_string_list_edits(doc.tag_mut(),Some(GameId::HaloCe),&[StringListEdit::SetText {index:0,language:0,text:"Changed %{26}".into()}]).unwrap();
+        let _ = doc.test_edit(|tag| {
+            strings::apply_string_list_edits(tag, Some(GameId::HaloCe), &[StringListEdit::SetText { index: 0, language: 0, text: "Changed %{26}".into() }]).unwrap();
+        });
         let bytes=doc.tag().write_to_bytes().unwrap();
         let reopened=blam_tags::tag_files::tag_files_dx9::read_classic_tag_file(&bytes,blam_tags::tag_files::tag_group_layout::TagLayout::from_json(locate_definitions_root().join("haloce_mcc/hud_message_text.json")).unwrap()).unwrap();
         assert_eq!(strings::read_string_list(&reopened).unwrap().entries[1],entries[0]);
-        doc.journal.end_edit_window(); let (snapshot,_)=doc.journal_undo().unwrap(); assert_eq!(snapshot.test_bytes(), before);
+        undo(&mut doc);
+        undo(&mut doc);
+        assert_eq!(doc.tag().write_to_bytes().unwrap(), before);
     }
 
     #[test]
@@ -1471,9 +1493,8 @@ mod tests {
         assert!(doc.dirty.revision() > 0, "marked modified");
         let list = blam_tags::string_list::read_string_list(doc.tag()).unwrap();
         assert_eq!(list.entries[0].texts[1].as_deref(), Some("押す"));
-        doc.journal.end_edit_window();
-        let (snapshot, _) = doc.journal_undo().expect("one undo step");
-        assert_eq!(snapshot.test_bytes(), before);
+        undo(&mut doc);
+        assert_eq!(doc.tag().write_to_bytes().unwrap(), before);
     }
 
     // Editor unit and fixture tests.
@@ -2266,7 +2287,8 @@ mod objective_op_tests {
     /// zone (obj_3kiva01c_cov's is 6), not in none.
     #[test]
     fn a_new_task_area_takes_its_objectives_zone() {
-        let Some(mut doc) = m10() else { return };
+        let Some(doc) = m10() else { return };
+        let mut tag = doc.tag().clone();
         // As the page and Tag Fields write it: each segment with its ordinal.
         let path = &{
             let objectives = doc.tag().root().field("ai objectives").unwrap();
@@ -2285,14 +2307,14 @@ mod objective_op_tests {
             BlockOp { path: path.into(), kind: BlockEdit::Add },
             BlockOp { path: path.into(), kind: BlockEdit::Insert(0) },
         ];
-        apply_block_ops(doc.tag_mut(), ops, &mut Dirty::default());
-        assert_eq!(zone_of(doc.tag(), 0).map(i64::from), Some(6), "inserted");
-        assert_eq!(zone_of(doc.tag(), len + 1).map(i64::from), Some(6), "added");
+        apply_block_ops(&mut tag, ops, &mut Dirty::default());
+        assert_eq!(zone_of(&tag, 0).map(i64::from), Some(6), "inserted");
+        assert_eq!(zone_of(&tag, len + 1).map(i64::from), Some(6), "added");
         // Anywhere else, a new element is left as it was.
         let squads = "squads[0]/spawn points";
         let before = doc.tag().root().field_path(squads).unwrap().as_block().unwrap().len();
-        apply_block_ops(doc.tag_mut(), vec![BlockOp { path: squads.into(), kind: BlockEdit::Add }], &mut Dirty::default());
-        assert_eq!(doc.tag().root().field_path(squads).unwrap().as_block().unwrap().len(), before + 1);
+        apply_block_ops(&mut tag, vec![BlockOp { path: squads.into(), kind: BlockEdit::Add }], &mut Dirty::default());
+        assert_eq!(tag.root().field_path(squads).unwrap().as_block().unwrap().len(), before + 1);
     }
 
     /// A script set from the page, or typed into its field, is saved as

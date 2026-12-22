@@ -2,8 +2,14 @@
 //! Chimp package when Chimp's surface is the one in front.
 
 use super::*;
+use std::collections::BTreeMap;
+
 use anyhow::Context as _;
-use crate::core::document::journal::Snapshot;
+
+use crate::app::editor::LabelledStep;
+use crate::core::document::apply::{DeferredOps, UndoStep, apply_ops_to_tag};
+use crate::core::document::journal::{EditJournal, Snapshot, StepState};
+use crate::core::document::{Committed, LayoutStamp};
 
 /// Why an edit is refused on a tag whose read from disk has not landed.
 pub(in crate::app) const RELOADING_REFUSAL: &str = "This tag is reloading; try again in a moment";
@@ -38,99 +44,187 @@ impl Baboon {
             return;
         };
         if self.refuse_while_reloading(&key) { return; }
-        if self.step_linked_replace(&key, redo) || self.step_linked_string_rows(&key, redo) { return; }
+        if self.step_linked_replace(&key, redo) || self.step_linked_action(&key, redo) { return; }
         self.step_tag_history(&key, redo);
     }
 
     /// Undo or Redo one step of `key`'s journal: the version the step holds
-    /// is swapped in. A step that is bytes (read back from a recovery file,
-    /// or compacted) is parsed before the journal moves: taking the step
-    /// first lost it for good when they failed to parse, and the next Undo
-    /// skipped past it.
+    /// is swapped in. A step whose bytes do not parse stays where it is.
     fn step_tag_history(&mut self, key: &str, redo: bool) {
         let verb = if redo { "Redo" } else { "Undo" };
-        let peeked = self.model.kits[self.model.active].parsed_tags.get(key).and_then(|doc| {
-            (if redo { doc.journal.peek_redo() } else { doc.journal.peek_undo() }).cloned()
+        let index = self.model.active;
+        let kit = &mut self.model.kits[index];
+        let source = kit.source.as_ref();
+        let stepped = kit.parsed_tags.get_mut(key).and_then(|doc| {
+            let group_tag = doc.tag().group().tag;
+            let stepped = doc.step(redo, |bytes| {
+                parse_step(source, group_tag, bytes).map_err(|error| error.to_string())
+            })?;
+            Some(stepped.map(|step| (step, doc.id, doc.journal.last_step_lost_its_opposite())))
         });
-        let Some(state) = peeked else {
-            self.model.warning(format!("Nothing to {}", verb.to_ascii_lowercase()));
-            return;
-        };
-        let tag = match self.restore_step(self.model.active, key, &state) {
-            Ok(tag) => tag,
-            Err(error) => {
-                self.model.error(format!("{verb} failed: {error}"));
-                return;
-            }
-        };
-        let stepped = self.model.kits[self.model.active].parsed_tags.get_mut(key).and_then(|doc| {
-            let before = doc.content_stamp();
-            let id = if redo { doc.journal.redo_order() } else { doc.journal.undo_order() }?;
-            let step = if redo { doc.journal_redo() } else { doc.journal_undo() };
-            step.map(|(_, label)| (label, doc.journal.last_step_lost_its_opposite(), id, before))
-        });
-        if let Some((label, lost, id, before)) = stepped {
-            self.install_restored_tag(key, tag, &label, verb);
-            self.record_scenario_commit(self.model.active, |changed| changed == key);
-            let kit = &self.model.kits[self.model.active];
-            if let Some(doc) = kit.parsed_tags.get(key) {
-                crate::app::model_preview::next::host::panel::restore_placement_deletion(
-                    &self.egui_ctx, key, id, before, doc.content_stamp(), redo,
-                );
-            }
-            if self.model.prefs.model_preview_unsaved_edits
-                && kit.source.as_ref().and_then(|source| source.game) == Some(blam_tags::game::GameId::Halo2)
-            {
-                crate::app::audio::scene::pose_document_edited(&self.egui_ctx, kit.id, key);
-            }
-            // The tag it left could not be recorded, so there is no step
-            // back to it; said rather than discovered on the next keypress.
-            // A tag's state is its shared version, so this is a guard only.
-            if lost {
-                let back = if redo { "undone" } else { "redone" };
-                self.model.error(format!("{verb}: {label} (this step cannot be {back})"));
+        match stepped {
+            None => self.model.warning(format!("Nothing to {}", verb.to_ascii_lowercase())),
+            Some(Err(error)) => self.model.error(format!("{verb} failed: {error}")),
+            Some(Ok(((committed, label), document, lost))) => {
+                crate::app::editor::string_list::bump_history_epoch(&self.egui_ctx, document);
+                self.commit_documents(index, vec![(key.to_owned(), committed)]);
+                // The tag it left could not be recorded, so there is no step
+                // back to it; said rather than discovered on the next
+                // keypress. A tag's state is its shared version, so this is a
+                // guard only.
+                if lost {
+                    let back = if redo { "undone" } else { "redone" };
+                    self.model.error(format!("{verb}: {label} (this step cannot be {back})"));
+                } else {
+                    self.model.info(format!("{verb}: {label}"));
+                }
             }
         }
     }
 
     /// The tag a journal step of `key` in kit `index` restores: the version
     /// it holds, shared, or its bytes parsed by [`Self::reparse_snapshot`].
-    pub(in crate::app) fn restore_step(
-        &self,
-        index: usize,
-        key: &str,
-        state: &crate::core::document::journal::StepState,
-    ) -> anyhow::Result<Arc<TagFile>> {
+    fn restore_step(&self, index: usize, key: &str, state: &StepState) -> anyhow::Result<Arc<TagFile>> {
         state.to_tag(|bytes| self.reparse_snapshot(index, key, bytes))
     }
 
     /// Parse a journal step's bytes of `key` in kit `index` the way its
-    /// document was read: with the kit's game and definitions, as the open
-    /// document's group. Classic (Halo CE / Halo 2) bytes are in classic
-    /// format, which `read_from_bytes` can't parse, so they go through the
-    /// layout. Every bytes step restores through it (see
-    /// [`Self::restore_step`]).
+    /// document was read (see [`parse_step`]).
     pub(in crate::app) fn reparse_snapshot(&self, index: usize, key: &str, bytes: &[u8]) -> anyhow::Result<TagFile> {
         let kit = &self.model.kits[index];
         let group_tag = kit.parsed_tags.get(key).map(|doc| doc.tag().group().tag).context("no open tag to restore")?;
-        let source = kit.source.as_ref();
-        let definitions_root = source.and_then(|source| source.source.definitions_root());
-        crate::core::source::read_tag_from_bytes(bytes, source.and_then(|source| source.game), definitions_root, group_tag)
+        parse_step(kit.source.as_ref(), group_tag, bytes)
     }
 
-    /// Put a restored `tag` in `key`'s document and drop what was derived
-    /// from the old one.
-    fn install_restored_tag(&mut self, key: &str, tag: Arc<TagFile>, label: &str, verb: &str) {
-        if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get_mut(key) {
-            doc.replace_shared(tag);
-            doc.dirty.touch();
-            doc.note_layout_change();
-            doc.settle_after_step();
-            crate::app::editor::string_list::bump_history_epoch(&self.egui_ctx,doc.id);
+    /// Carry out one action of the user over one or several documents of a
+    /// kit as one undo step with one label. Each must be open, writable, not
+    /// reloading and have the layout its ops were made for; of several,
+    /// either all are changed or none. An op that one document alone refuses
+    /// is said, and what the others of its ops did stands, as after any edit.
+    pub(in crate::app) fn apply_labelled_step(&mut self, kit_index: usize, step: LabelledStep) -> Result<(), String> {
+        let LabelledStep { label, documents } = step;
+        if self.model.editing_kit_is_read_only(kit_index) {
+            return Err(crate::app::kits::tools::READ_ONLY_KIT_MESSAGE.to_owned());
         }
-        let active = self.model.active;
-        self.invalidate_tag_caches_in(active, key);
-        self.model.info(format!("{verb}: {label}"));
+        let mut staged: Vec<(String, DeferredOps)> = Vec::with_capacity(documents.len());
+        for (tag, opened_at, mut ops) in documents {
+            let kit = &self.model.kits[kit_index];
+            let Some(key) = self.documents.changes.open_key(kit, &tag) else {
+                return Err(format!("{label}: {} is not open, so nothing was written.", tag.name));
+            };
+            if kit.loading_tags.contains(&key) {
+                return Err(format!("{label}: {} is reloading; try again in a moment.", tag.name));
+            }
+            // A shifted block could make an op address a different row.
+            if kit.parsed_tags[&key].layout_stamp() != opened_at {
+                return Err(format!("{label}: the tag's blocks changed in the meantime, so nothing was written."));
+            }
+            self.prepare_doc_ops(kit_index, &key, &mut ops)?;
+            if !ops.is_empty() {
+                staged.push((key, ops));
+            }
+        }
+        if staged.len() > 1 {
+            let kit = &self.model.kits[kit_index];
+            let game = kit.source.as_ref().and_then(|source| source.game);
+            for (key, ops) in &staged {
+                let mut copy = TagFile::clone(kit.parsed_tags[key].tag());
+                apply_ops_to_tag(&mut copy, ops.clone(), game).map_err(|error| format!("{label}: {error}"))?;
+            }
+        }
+
+        let kit = self.model.kits[kit_index].id;
+        let mut commits = Vec::with_capacity(staged.len());
+        let mut link = LinkedStep { label: label.to_owned(), ..LinkedStep::default() };
+        let mut refused = None;
+        for (key, ops) in staged {
+            if let Some(doc) = self.model.kits[kit_index].parsed_tags.get_mut(&key) {
+                doc.journal.end_edit_window();
+            }
+            let Some(applied) = self.apply_to_document(kit_index, &key, label, ops, UndoStep::Own) else {
+                continue;
+            };
+            let of_a_field = applied.outcomes.into_iter().find_map(|outcome| outcome.result.err());
+            refused = refused.or(applied.failure).or(of_a_field);
+            let Some(committed) = applied.committed else {
+                continue;
+            };
+            let doc = &self.model.kits[kit_index].parsed_tags[&key];
+            if let Some(step) = doc.journal.undo_order() {
+                link.documents.push((kit, key.clone(), doc.id));
+                link.steps.push(step);
+            }
+            commits.push((key, committed));
+        }
+        self.commit_documents(kit_index, commits);
+        if link.documents.len() > 1 {
+            // Links otherwise leave only when a step finds a document closed.
+            self.forget_dead_linked_steps();
+            self.editor.linked_steps.push(link);
+        }
+        match refused {
+            Some(error) => Err(format!("{label}: {error}")),
+            None => Ok(()),
+        }
+    }
+
+    /// Undo (`redo` false) or Redo what one action did to several documents
+    /// (string rows moved between tags, an edit of a level and its resource
+    /// tags), through [`Self::step_linked`]. True: the step was taken, or
+    /// refused with the reason said. False: `key` steps alone, also once one
+    /// of the documents was closed or reloaded.
+    pub(in crate::app) fn step_linked_action(&mut self, key: &str, redo: bool) -> bool {
+        let stepped = self.step_linked(
+            linked_steps,
+            key,
+            redo,
+            |app, link: &LinkedStep, place, index, stack| {
+                let (kit, key, _) = &link.documents[place];
+                let step = link.steps[place];
+                if !stack.iter().any(|snapshot| snapshot.id == step) {
+                    return Err(Status::error("The other tag's history changed. This linked step cannot be taken while both tags are open."));
+                }
+                if stack.last().is_none_or(|snapshot| snapshot.id != step) {
+                    return Err(Status::warning(if redo {
+                        "Redo the earlier steps in the other tag before redoing this linked step."
+                    } else {
+                        "Undo the newer edits in the other tag before undoing this linked step."
+                    }));
+                }
+                if app.model.editing_kit_is_read_only(index) {
+                    return Err(Status::warning("Every tag of this linked step must be writable to take it."));
+                }
+                // The step replaces the documents and forgets their drafts:
+                // refuse while one holds an unfinished edit, which would be
+                // lost, or is being read again, whose fresh read would be
+                // dropped.
+                if app.views[*kit].edit_buffers.has_changed_prefix(&format!("{key}|")) {
+                    return Err(Status::warning("Finish or cancel the current edits in the linked tags before taking this step."));
+                }
+                if app.model.kits[index].loading_tags.contains(key) {
+                    return Err(Status::warning("One of the linked tags is reloading; try again in a moment."));
+                }
+                Ok(())
+            },
+            "Could not restore the linked step",
+            |_, _| (),
+            |_, _, _, _, _| {},
+        );
+        match stepped {
+            LinkedStepped::Alone => false,
+            LinkedStepped::Stopped => true,
+            LinkedStepped::Stepped { link, .. } => {
+                self.model.info(format!("{}: {}", if redo { "Redo" } else { "Undo" }, link.label));
+                true
+            }
+        }
+    }
+
+    /// Drop the linked steps that can never be taken again, as when one of
+    /// their tags has just closed: nothing else would remove them.
+    pub(in crate::app) fn forget_dead_linked_steps(&mut self) {
+        let model = &self.model;
+        self.editor.linked_steps.retain(|link| link.is_live(model));
     }
 
     /// Where a linked history (a cross-tag string-row move, a Replace All
@@ -148,8 +242,9 @@ impl Baboon {
     /// kit: find the link in `links` whose part in that document is on top
     /// of its stack, check every document with `guard` and stage its
     /// restored tag before any journal moves (so a refusal or a failed parse
-    /// leaves every document as it was), then take each document's part,
-    /// calling `after_document` with the document's layout stamp from
+    /// leaves every document as it was), then take each document's part.
+    /// Once all of them hold their content they are committed, and
+    /// `after_document` is called for each with its layout stamp from
     /// before. The stored link then steps the other way.
     ///
     /// A link with a document closed or reloaded meanwhile is dissolved:
@@ -166,7 +261,7 @@ impl Baboon {
         guard: impl Fn(&Self, &L, usize, usize, &[Snapshot]) -> Result<(), Status>,
         restore_failed: &str,
         prepare: impl FnOnce(&Self, &L) -> P,
-        mut after_document: impl FnMut(&mut Self, &L, KitId, &str, crate::core::document::LayoutStamp),
+        mut after_document: impl FnMut(&mut Self, &L, KitId, &str, LayoutStamp),
     ) -> LinkedStepped<L, P> {
         let Some((kit, id, step)) = self.linked_step_top(key, redo) else {
             return LinkedStepped::Alone;
@@ -203,16 +298,19 @@ impl Baboon {
         }
         let prepared = prepare(self, &link);
         let mut steps = Vec::with_capacity(staged.len());
-        for ((&index, (kit, key, _)), tag) in indices.iter().zip(&link.linked().documents).zip(staged) {
-            let (opposite, previous_layout) = self.install_linked_step(index, key, tag, redo);
-            steps.push(opposite);
-            after_document(self, &link, *kit, key, previous_layout);
+        let mut layouts = Vec::with_capacity(staged.len());
+        let mut commits: BTreeMap<usize, Vec<(String, Committed)>> = BTreeMap::new();
+        for ((&index, (_, key, _)), tag) in indices.iter().zip(&link.linked().documents).zip(staged) {
+            let taken = self.take_linked_step(index, key, tag, redo);
+            steps.push(taken.opposite);
+            layouts.push(taken.previous_layout);
+            commits.entry(index).or_default().push((key.clone(), taken.committed));
         }
-        for (place, &index) in indices.iter().enumerate() {
-            if !indices[..place].contains(&index) {
-                let kit_id = self.model.kits[index].id;
-                self.record_scenario_commit(index, |key| link.linked().documents.iter().any(|(kit, changed, _)| *kit == kit_id && changed == key));
-            }
+        for (index, commits) in commits {
+            self.commit_documents(index, commits);
+        }
+        for ((kit, key, _), previous_layout) in link.linked().documents.iter().zip(layouts) {
+            after_document(self, &link, *kit, key, previous_layout);
         }
         let stored = links(self)[link_index].linked_mut();
         stored.steps = steps;
@@ -221,31 +319,23 @@ impl Baboon {
     }
 
     /// Take one document's part of a linked step: step `key`'s journal in kit
-    /// `index`, install `tag` (taken from the step before any document of
-    /// the link moved, so a failed parse cannot leave it half-stepped),
-    /// settle the document, end the Strings Editor's selection, forget its
-    /// drafts and drop what was derived from it. Returns the id of the step
-    /// now on the opposite stack, and the document's layout stamp from before.
-    fn install_linked_step(
-        &mut self,
-        index: usize,
-        key: &str,
-        tag: Arc<TagFile>,
-        redo: bool,
-    ) -> (u64, crate::core::document::LayoutStamp) {
+    /// `index` to `tag` (taken from the step before any document of the link
+    /// moved, so a failed parse cannot leave it half-stepped), end the
+    /// Strings Editor's selection and forget the document's drafts.
+    fn take_linked_step(&mut self, index: usize, key: &str, tag: Arc<TagFile>, redo: bool) -> TakenStep {
         let kit = self.model.kits[index].id;
         let doc = self.model.kits[index].parsed_tags.get_mut(key).expect("a linked step stages only open documents");
         let previous_layout = doc.layout_stamp();
-        if redo { doc.journal_redo(); } else { doc.journal_undo(); }
-        doc.replace_shared(tag);
-        doc.dirty.touch();
-        doc.note_layout_change();
-        doc.settle_after_step();
+        let (committed, _) = doc
+            .step(redo, |_| Ok(Arc::unwrap_or_clone(tag)))
+            .expect("a linked step's guard refuses unless its step is on top")
+            .expect("the step was parsed when it was staged");
         crate::app::editor::string_list::bump_history_epoch(&self.egui_ctx, doc.id);
-        let opposite = linked_stack(&doc.journal, !redo).last().expect("the step just taken").id;
+        // No step has the number 0: were there no step back, the link would
+        // never step again.
+        let opposite = linked_stack(&doc.journal, !redo).last().map_or(0, |step| step.id);
         self.views[kit].edit_buffers.forget_tag(key);
-        self.invalidate_tag_caches_in(index, key);
-        (opposite, previous_layout)
+        TakenStep { committed, opposite, previous_layout }
     }
 
     /// The document Undo and Redo act on: one a window over the tabs claimed
@@ -280,26 +370,6 @@ impl Baboon {
         reloading
     }
 
-    /// Apply a step returned by the journal: swap its tag (or its bytes
-    /// parsed) into the document and invalidate derived caches.
-    #[cfg(test)]
-    pub(in crate::app) fn restore_snapshot(
-        &mut self,
-        key: &str,
-        restored: Option<(crate::core::document::journal::StepState, String)>,
-        verb: &str,
-    ) {
-        match restored {
-            Some((state, label)) => match self.restore_step(self.model.active, key, &state) {
-                Ok(tag) => self.install_restored_tag(key, tag, &label, verb),
-                Err(error) => self.model.error(format!("{verb} failed: {error}")),
-            },
-            None => {
-                self.model.warning(format!("Nothing to {}", verb.to_ascii_lowercase()));
-            }
-        }
-    }
-
     pub(in crate::app) fn can_undo_current(&self) -> bool {
         self.can_step_current(false)
     }
@@ -330,6 +400,23 @@ impl Baboon {
     }
 }
 
+/// Parse the bytes of a journal step the way its document was read: with the
+/// game and definitions of the kit's `source`, as the open document's group.
+/// Classic (Halo CE / Halo 2) bytes are in classic format, which
+/// `read_from_bytes` can't parse, so they go through the layout.
+fn parse_step(source: Option<&LoadedSourceData>, group_tag: u32, bytes: &[u8]) -> anyhow::Result<TagFile> {
+    let definitions_root = source.and_then(|source| source.source.definitions_root());
+    crate::core::source::read_tag_from_bytes(bytes, source.and_then(|source| source.game), definitions_root, group_tag)
+}
+
+/// One document's part of a linked step, taken.
+struct TakenStep {
+    committed: Committed,
+    /// The step now on the opposite stack.
+    opposite: u64,
+    previous_layout: LayoutStamp,
+}
+
 /// Where a window claims Undo and Redo for a document of its own.
 fn history_target_id() -> egui::Id {
     egui::Id::unique("baboon_history_target")
@@ -352,15 +439,17 @@ fn claimed_history_target(ctx: &egui::Context) -> Option<(KitId, String)> {
 }
 
 /// A history step taken across several documents at once: a cross-tag
-/// string-row move, or a Replace over several tags. Each document is named
-/// by its kit, its key there and its id, beside the id of its part on the
-/// stack the link steps from next: Undo's while `redo` is false, Redo's
-/// once it has been undone.
+/// string-row move, an edit of a level and its resource tags, or a Replace
+/// over several tags. Each document is named by its kit, its key there and
+/// its id, beside the id of its part on the stack the link steps from next:
+/// Undo's while `redo` is false, Redo's once it has been undone.
 #[derive(Clone, Debug, Default)]
 pub(in crate::app) struct LinkedStep {
     pub documents: Vec<(KitId, String, u64)>,
     pub steps: Vec<u64>,
     pub redo: bool,
+    /// What the action did, for the status line.
+    pub label: String,
 }
 
 impl LinkedStep {
@@ -371,6 +460,20 @@ impl LinkedStep {
             && self.documents.iter().zip(&self.steps).any(|((document_kit, path, document), expected)| {
                 *document_kit == kit && path == key && *document == id && *expected == step
             })
+    }
+
+    /// Whether the step could still be taken: every document is open and at
+    /// least one still holds its part. A link that no side can step again is
+    /// dead weight; one side still holding its part keeps the link, since
+    /// that is what stops it undoing or redoing only a part of the action.
+    fn is_live(&self, model: &Model) -> bool {
+        let mut holds = false;
+        for ((kit, key, id), &step) in self.documents.iter().zip(&self.steps) {
+            let Some(index) = resolve_linked(model, *kit, key, *id) else { return false };
+            let doc = &model.kits[index].parsed_tags[key];
+            holds |= linked_stack(&doc.journal, self.redo).iter().any(|snapshot| snapshot.id == step);
+        }
+        holds
     }
 }
 
@@ -389,6 +492,12 @@ impl HasLinkedStep for LinkedStep {
     fn linked_mut(&mut self) -> &mut LinkedStep {
         self
     }
+}
+
+/// Where the links of one action over several documents live, for
+/// [`Baboon::step_linked`].
+fn linked_steps(app: &mut Baboon) -> &mut Vec<LinkedStep> {
+    &mut app.editor.linked_steps
 }
 
 /// What [`Baboon::step_linked`] did.
@@ -413,22 +522,23 @@ pub(in crate::app) fn resolve_linked(model: &Model, kit: KitId, key: &str, id: u
 }
 
 /// The stack Undo (`redo` false) or Redo takes its step from.
-pub(in crate::app) fn linked_stack(journal: &crate::core::document::journal::EditJournal, redo: bool) -> &[Snapshot] {
+pub(in crate::app) fn linked_stack(journal: &EditJournal, redo: bool) -> &[Snapshot] {
     let (undo, redo_stack) = journal.stacks();
     if redo { redo_stack } else { undo }
 }
 
 #[cfg(test)]
 mod tests {
-    //! Undo and redo on the Chimp surface.
+    //! Undo and redo on the Chimp surface, and over linked tags.
     //!
     //! Ctrl+Z, Ctrl+Y and the Edit menu act on the selected tag. On the Chimp
-    //! surface that tag is hidden, so they used to change it without the user
-    //! seeing anything happen. There they act on the selected package instead
-    //! (see `chimp::edit`), and with none selected they do nothing.
+    //! surface that tag is hidden, and changing it there would go unseen: they
+    //! act on the selected package instead (see `chimp::edit`), and with none
+    //! selected they do nothing.
 
     use super::*;
     use crate::app::chimp::KitSurface;
+    use crate::app::loose_fixture::{LooseKit, app, edit_field};
 
     const KEY: &str = "ublock:pakchunk0:objects/vehicles/warthog";
 
@@ -439,8 +549,8 @@ mod tests {
             .join("cinematic_scene.json");
         let tag = TagFile::new(definition).expect("build a tag from the CE schema");
         let mut document = TagDocument::modified(tag);
-        document.journal_begin_edit("Edit");
-        document.journal.end_edit_window();
+        // One undo step, whose content does not matter here.
+        let _ = document.test_edit(|_| {});
         let mut app = Baboon::for_test();
         app.model.prefs.enable_chimp = true;
         app.model.kits[0].parsed_tags.insert(KEY.to_owned(), document);
@@ -504,5 +614,71 @@ mod tests {
         assert!(journal.can_undo(), "the broken step is still there");
         assert!(!journal.can_redo(), "nothing was stepped past");
         assert_eq!(journal.peek_undo().map(|state| state.test_bytes()), Some(b"not a tag".to_vec()));
+    }
+
+    /// What one action did to two tags is undone and redone in both or in
+    /// neither, and an action that one of them refuses changes none.
+    #[test]
+    fn an_action_over_two_tags_steps_as_one() {
+        const FIELD: &str = "node list checksum";
+        let kit = LooseKit::new("linked-action", "halo3_mcc");
+        for name in ["one", "two"] {
+            kit.write_mcc(name, "render_model", |_| {});
+        }
+        let mut app = app();
+        kit.install(&mut app);
+        let active = app.model.active;
+        let keys = ["one.render_model", "two.render_model"].map(|name| kit.open(&mut app, name));
+        let step = |app: &Baboon, inputs: [&str; 2]| {
+            let kit = &app.model.kits[active];
+            let source = kit.source.as_ref().expect("a source");
+            let documents = keys.iter().zip(inputs).map(|(key, input)| {
+                let entry = kit.entry_for_key(key).expect("a listed tag");
+                let pending = vec![PendingFieldEdit { path: FIELD.to_owned(), input: input.to_owned() }];
+                (
+                    crate::core::source::store::tag_key(&source.tags, entry),
+                    kit.parsed_tags[key].layout_stamp(),
+                    DeferredOps { pending, ..DeferredOps::default() },
+                )
+            });
+            LabelledStep { label: "Move objects", documents: documents.collect() }
+        };
+        let values = |app: &Baboon| {
+            keys.each_ref().map(|key| {
+                let value = app.model.kits[active].parsed_tags[key].tag().root().field_path(FIELD).and_then(|field| field.value());
+                match value {
+                    Some(TagFieldData::LongInteger(value)) => value,
+                    other => panic!("{FIELD} is a long integer, got {other:?}"),
+                }
+            })
+        };
+        let before = values(&app);
+
+        let refused = step(&app, ["7", "not a number"]);
+        assert!(app.apply_labelled_step(active, refused).is_err());
+        assert_eq!(values(&app), before, "neither was changed");
+        assert!(app.editor.linked_steps.is_empty());
+
+        let moved = step(&app, ["7", "8"]);
+        app.apply_labelled_step(active, moved).expect("both take it");
+        assert_eq!(values(&app), [7, 8]);
+        app.undo_current_tag();
+        assert_eq!(values(&app), before, "{}", app.model.status);
+        assert_eq!(app.model.status.text(), "Undo: Move objects");
+        app.redo_current_tag();
+        assert_eq!(values(&app), [7, 8]);
+
+        // The second tag is the selected one; a newer edit lies on the first.
+        edit_field(&mut app, &keys[0], FIELD, "9");
+        app.undo_current_tag();
+        assert_eq!(values(&app), [9, 8], "{}", app.model.status);
+        assert!(app.model.status.text().contains("newer edits"), "{}", app.model.status);
+
+        // With the first tag closed the second steps alone.
+        app.model.kits[active].parsed_tags.remove(&keys[0]);
+        app.forget_dead_linked_steps();
+        assert!(app.editor.linked_steps.is_empty());
+        app.undo_current_tag();
+        assert!(!app.model.kits[active].parsed_tags[&keys[1]].journal.can_undo());
     }
 }

@@ -3,6 +3,8 @@
 
 use super::*;
 
+use crate::app::ui_kit::{Pace, pace};
+
 impl Baboon {
     /// Once-per-frame driver for reference-jumps. Expires a finished glow, and —
     /// when a pending jump's referrer tag has become the focused, parsed tab —
@@ -14,7 +16,7 @@ impl Baboon {
                 self.references.field_nav = None;
             } else {
                 // Keep frames coming so the glow expires on time even when idle.
-                ctx.request_repaint();
+                pace(ctx, Pace::Moving);
             }
         }
         // A glow belongs to the kit whose tag it is; drop it once that kit is
@@ -221,7 +223,7 @@ impl Baboon {
                 ctx,
                 move || {
                     let target = query_target;
-                    let result = crate::core::source::read_entry_shared(&source_kind, &entry)
+                    let result = crate::core::source::read_entry_scan(&source_kind, &entry)
                         .map(|tag| ref_occurrences_in(&tag, target.0, &normalized))
                         .map_err(|error| format!("{error:#}"));
                     WorkerMessage::RefJumpOccurrences {
@@ -240,6 +242,24 @@ impl Baboon {
                     result: Err(error),
                 },
             );
+        }
+    }
+
+    /// Expanded rows cache field paths, which can shift even when the saved
+    /// dependency graph still has exactly the same link.
+    pub(in crate::app) fn reference_occurrences_changed(&mut self, batch: &crate::app::documents::changes::ChangeBatch) {
+        let Some(window) = self.dialogs.get_mut::<QueryResultsWindow>() else { return };
+        if window.results.kit != batch.kit || window.results.ref_target.is_none() {
+            return;
+        }
+        for &index in window.expanded.iter().chain(&window.loading) {
+            if window.results.entries.get(index).is_some_and(|entry| batch.entry(&entry.key).is_some()) {
+                window.occurrences.remove(&index);
+                window.unreadable.remove(&index);
+                if window.loading.contains(&index) {
+                    window.superseded_walks.insert(index);
+                }
+            }
         }
     }
 
@@ -271,6 +291,9 @@ impl Baboon {
             return;
         }
         window.loading.remove(&index);
+        if window.superseded_walks.remove(&index) {
+            return;
+        }
         if !window.expanded.contains(&index) {
             return;
         }
@@ -383,7 +406,7 @@ impl Baboon {
             if let Some(source) = kit.source.as_mut() {
                 source.upsert_entry(entry, &folder_seeds);
             }
-            kit.generation = kit.generation.wrapping_add(1);
+            kit.entries_changed();
         }
         Ok(key)
     }
@@ -589,8 +612,9 @@ mod tests {
         (app, root)
     }
 
-    /// Three frames of the popup, each delivering whatever the last one started
-    /// through the app's own message pump. Installing the source starts
+    /// Three frames of the popup, each applying whatever the last one started
+    /// before the next is drawn: the app's pump may leave some for a later
+    /// frame, which would count here as another read. Installing the source starts
     /// unrelated background work too, so only reads of the referrer — through
     /// either path — are counted.
     fn reads_over_three_frames(app: &mut Baboon) -> usize {
@@ -615,9 +639,8 @@ mod tests {
                 wait = Duration::from_millis(300);
             }
             for message in received {
-                app.tx.send(message).unwrap();
+                app.apply_worker_message(message, &ctx);
             }
-            app.process_worker_messages(&ctx);
         }
         loads
     }
@@ -731,6 +754,38 @@ mod tests {
         let window = app.dialogs.get::<QueryResultsWindow>().unwrap();
         assert!(window.loading.contains(&0), "the current row's read is still in flight");
         assert!(!window.occurrences.contains_key(&0));
+    }
+
+    #[test]
+    fn a_walk_of_a_changed_referrer_is_retried() {
+        let (mut app, root) = referrer_in_open_results("ref-jump-changed");
+        let (kit, entry, target) = {
+            let window = app.dialogs.get_mut::<QueryResultsWindow>().unwrap();
+            window.loading.insert(0);
+            (window.results.kit, window.results.entries[0].clone(), window.results.ref_target.clone().unwrap())
+        };
+        let tags = &app.model.kits[0].source.as_ref().unwrap().tags;
+        let tag = crate::core::source::store::tag_key(tags, &entry);
+        app.reference_occurrences_changed(&crate::app::documents::changes::ChangeBatch {
+            kit,
+            changes: vec![blam_tags::TagChange {
+                tag,
+                from: blam_tags::TagVersion::Document { id: 1, revision: 1 },
+                to: blam_tags::TagVersion::Document { id: 1, revision: 2 },
+                cause: blam_tags::ChangeCause::Edit,
+                parts: blam_tags::ChangedParts::Whole,
+                settled: true,
+            }],
+            entries: vec![Some(Arc::from(entry.key.as_str()))],
+        });
+
+        app.handle_ref_jump_occurrences(kit, 0, &entry.key, &target, Err("stale".into()));
+        let window = app.dialogs.get::<QueryResultsWindow>().unwrap();
+        assert!(!window.loading.contains(&0));
+        assert!(!window.occurrences.contains_key(&0));
+        assert!(!window.unreadable.contains_key(&0));
+        assert_eq!(reads_over_three_frames(&mut app), 1, "a new walk was started");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A referrer that could not be read is marked so, rather than reading

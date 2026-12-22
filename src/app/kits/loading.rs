@@ -3,8 +3,32 @@
 //! recents), the full scan, the timed and folder-watch index refreshes and
 //! rebuilding the browser from them, dropping tag files on Baboon to open
 //! them, and saving the index.
+//!
+//! A scan and a refresh read the folder on a worker, and the worker also
+//! makes everything their install puts in place ([`PreparedCatalog`]): the
+//! frame that takes it in moves lists and trees, and reads no directory.
+
+use std::ops::ControlFlow;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Weak;
+
+use blam_sim::tag_files::TagKit;
+use blam_tags::ChangeCause;
 
 use super::*;
+use crate::app::browser::FolderBrowserState;
+use crate::app::documents::changes::ChangedTag;
+use crate::app::documents::commit::written_changes;
+use crate::app::documents::disk_changes::is_read_again;
+use crate::app::shell::worker::{panic_text, spawn_pass};
+use crate::app::ui_kit::pace;
+use crate::core::source::rows::{lower_thread_priority, scan_stamped_rows};
+use crate::core::source::{
+    EntryIndexScanProgress, EntryIndexWriter, KitValues, ReadStamp, RowParts, SharedEntries, TagValues,
+    folder_nodes, list_direct_child_nodes, load_saved_tag_values, refresh_entry_index_with_progress,
+};
+#[cfg(test)]
+use crate::core::source::DeflatedText;
 
 /// How often a loaded loose folder's entry index is checked against disk
 /// when nothing tells Baboon the folder changed.
@@ -17,13 +41,21 @@ const WATCHED_ENTRY_INDEX_REFRESH_INTERVAL_SECS: f64 = 300.0;
 /// the UI thread), and Tool writing steadily for minutes would otherwise
 /// keep one running back to back.
 const WATCHED_REFRESH_GAP: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long the refreshes that fell due while Baboon was in the background
+/// wait once its window has the focus again. Coming back is when the pages on
+/// screen check their tags and load again; every kit reading its folder in
+/// the same moment took the disk from them.
+const REFRESH_WAIT_AFTER_FOCUS: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Large snapshots own several strings per tag and per folder. Reclaim them
-/// outside the frame that publishes the replacement, including no-change scans.
-fn retire_catalog(count: usize, snapshot: impl Send + 'static) {
-    if count >= 4096 {
-        crate::app::shell::worker::spawn_background("retiring tag catalog", move || drop(snapshot));
-    }
+/// About what a kit's lists keep for one tag: its key, path and location, and
+/// its share of the folder and group trees.
+const BYTES_PER_ENTRY: usize = 512;
+
+/// Free lists that held `count` tags on a worker: they own several strings
+/// per tag and per folder, too many to give back in the frame that puts
+/// others in their place.
+pub(in crate::app::kits) fn retire_catalog(count: usize, snapshot: impl Send + 'static) {
+    drop_off_thread(snapshot, count.saturating_mul(BYTES_PER_ENTRY));
 }
 
 impl IndexJobs {
@@ -155,13 +187,13 @@ impl Baboon {
         self.apply_loaded_source_identity(index, game);
         if let Some((key, tag)) = initial_tag {
             let mut kit = self.kit_and_view(index);
-            kit.kit.parsed_tags.insert(key.clone(), TagDocument::clean(tag));
+            kit.kit.parsed_tags.insert(key.clone(), TagDocument::opened(tag));
             kit.open_tag_pane(&key);
         }
         let installed = index;
         self.apply_pending_campaign_project(installed, ctx.input(|input| input.time), ctx);
         self.refresh_favorite_entries_for(installed);
-        self.model.kits[installed].generation = self.model.kits[installed].generation.wrapping_add(1);
+        self.model.kits[installed].entries_changed();
         let campaign_evolved = self.model.kits[installed]
             .source
             .as_ref()
@@ -199,8 +231,10 @@ impl Baboon {
         } else {
             self.schedule_next_entry_index_refresh(installed, ctx);
         }
-        self.finish_pending_session_restore(installed, &ctx.clone());
-        self.finish_pending_command_line_launch(installed, &ctx.clone());
+        self.open_restored_tabs(installed, ctx, |app| {
+            app.finish_pending_session_restore(installed, &ctx.clone());
+            app.finish_pending_command_line_launch(installed, &ctx.clone());
+        });
     }
 
     /// Put what any kit's source went past ([`SourceNotices`]) on the status
@@ -266,7 +300,7 @@ impl Baboon {
     pub(in crate::app) fn handle_all_entries_scanned(
         &mut self,
         stamp: KitStamp,
-        result: Result<Vec<TagEntry>, String>,
+        result: Result<PreparedCatalog, String>,
         ctx: &egui::Context,
     ) {
         // A scan refuses to start while another runs, so this is the only one:
@@ -295,14 +329,31 @@ impl Baboon {
             return;
         };
         match result {
-            Ok(scanned) => {
+            Ok(catalog) => {
                 let mut build_reference_index = false;
-                let n = scanned.len();
-                // Moves the generation too: a folder pane only rebuilds its
-                // tree (positions in the lazy list, just cleared) on a new one.
-                // Done before the jobs below take their stamps.
-                let browser_refresh_error = self.install_complete_entry_set(kit_index, scanned);
+                let n = catalog.entries.len();
+                let browser_refresh_error = catalog.listing_error().map(str::to_owned);
+                // Before the jobs below take their stamps: it moves the
+                // generation if entries came or went.
+                self.install_catalog(kit_index, catalog);
                 let kit = &mut self.model.kits[kit_index];
+                // The index saved below takes the files as they are now, so
+                // nothing will say which of them changed since their values
+                // were read. The next refresh brings back those that are
+                // still the file's.
+                drop_off_thread(std::mem::take(&mut kit.values), 0);
+                let jobs = &mut kit.index_jobs;
+                jobs.saved_values_taken = false;
+                // A refresh still running read the folder before this scan
+                // did: what follows takes in everything it could say.
+                jobs.refresh_overtaken = jobs.refreshing;
+                jobs.refresh_cancel = None;
+                // A complete catalog can include tags outside the active
+                // build's input. Restart it against the installed list.
+                jobs.reference_cancel = None;
+                jobs.references_build_request = None;
+                jobs.reference_progress = None;
+                jobs.building_references = false;
                 if let Some(source) = kit.source.as_mut() {
                     source.reverse_dependencies = None;
                     // A field, not `Model::info`: `kit` still borrows the kits.
@@ -383,7 +434,7 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         source_session: u64,
-        result: Result<PreparedEntryIndexRefresh, String>,
+        mut result: Result<PreparedEntryIndexRefresh, String>,
         ctx: &egui::Context,
     ) {
         let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
@@ -394,111 +445,157 @@ impl Baboon {
         if self.model.kits[kit_index].source_session != source_session {
             return;
         }
-        self.model.kits[kit_index].index_jobs.refreshing = false;
-        self.model.kits[kit_index].index_jobs.last_refresh_ended = Some(std::time::Instant::now());
-        if self.model.resolve_stamp(stamp).is_none() {
-            // Stale for its entry list, but the worker already wrote its rows
-            // and fresh fingerprints, so the next refresh would find nothing
-            // to do and these changes would never land. What is keyed by tag
-            // key still holds across the generation change; the entry set is
-            // reinstalled by a refresh forced to run now.
-            if let Ok(PreparedEntryIndexRefresh { refresh, .. }) = &result {
-                self.apply_refresh_keyed_by_tag(kit_index, refresh);
+        let jobs = &mut self.model.kits[kit_index].index_jobs;
+        jobs.refreshing = false;
+        jobs.refresh_cancel = None;
+        jobs.last_refresh_ended = Some(std::time::Instant::now());
+        let changed_meanwhile = std::mem::take(&mut jobs.rows_changed_during_refresh);
+        let overtaken = std::mem::take(&mut jobs.refresh_overtaken);
+        // Whatever becomes of the rest: the index has the files as they are
+        // now, so no later refresh finds these changes again.
+        if let Ok(prepared) = &mut result {
+            prepared.rows.changes.retain(|changed| {
+                changed.entry.as_deref().is_none_or(|key| !changed_meanwhile.contains(key))
+            });
+            if overtaken {
+                prepared.rows.values.clear();
+                prepared.rows.unread.clear();
+            }
+            self.tell_what_the_watch_missed(kit_index, &mut prepared.rows);
+        }
+        if overtaken {
+            let jobs = &mut self.model.kits[kit_index].index_jobs;
+            if jobs.refresh_browser {
+                jobs.next_refresh_at = 0.0;
+            }
+            retire_catalog(result.as_ref().map_or(0, |unused| unused.catalog.entries.len()), result);
+            return;
+        }
+        let listed_since = self.model.resolve_stamp(stamp).is_none() || self.model.kits[kit_index].scanning_entries;
+        if listed_since || self.tag_ops.folder_refactor.is_some() {
+            // Stale for its entry list, or a scan is about to replace that, or
+            // a refactor owns both the catalog and the old-to-new tab map:
+            // installed under one, a catalog moves the generation and makes
+            // its pending completion look stale, leaving open panes at deleted
+            // paths. But the worker already wrote its rows and fresh
+            // fingerprints, so the next refresh would find nothing to do and
+            // these changes would never land. What is keyed by tag key still
+            // holds; the entry set is installed by a refresh forced to run
+            // now, whether it finds a change on disk or not.
+            if let Ok(mut prepared) = result {
+                if !listed_since {
+                    // The refactor brings a reference index of its own.
+                    prepared.rows.removed.clear();
+                    prepared.rows.references.clear();
+                }
+                let rows = std::mem::take(&mut prepared.rows);
+                self.take_refreshed_rows(kit_index, rows, &changed_meanwhile);
+                retire_catalog(prepared.catalog.entries.len(), prepared);
             }
             let jobs = &mut self.model.kits[kit_index].index_jobs;
             jobs.refresh_browser = true;
             jobs.next_refresh_at = 0.0;
-            return;
-        }
-        if self.tag_ops.folder_refactor.is_some() {
-            // A refactor owns both the catalog and the old-to-new tab map.
-            // Installing a scan here advances generation and makes its pending
-            // completion look stale, leaving open panes at deleted paths.
-            let jobs = &mut self.model.kits[kit_index].index_jobs;
-            jobs.refresh_browser = true;
-            jobs.next_refresh_at = 0.0;
-            // The scan may already have persisted its rows. Force a browser
-            // refresh on retry even if the next scan reports no disk changes.
             return;
         }
         self.schedule_next_entry_index_refresh(kit_index, ctx);
         let refresh_browser = std::mem::take(&mut self.model.kits[kit_index].index_jobs.refresh_browser);
-        // The scan found a change the folder watch never reported, though
-        // anything it reports refreshes the browser within a moment: the
-        // watch has stopped.
-        if let Ok(PreparedEntryIndexRefresh { refresh, .. }) = &result
-            && refresh.changed
-            && let Some(folder) = &self.model.kits[kit_index].disk.folder
-            && folder.silent_for(std::time::Duration::from_secs_f64(ENTRY_INDEX_REFRESH_INTERVAL_SECS))
+        let refreshed = result.is_ok();
+        if let Ok(prepared) = &result
+            && prepared.refresh.changed
+            && watch_has_stopped(&self.model.kits[kit_index].disk)
         {
             self.restart_silent_folder_watch(kit_index, ctx);
         }
         match result {
-            Ok(PreparedEntryIndexRefresh { mut refresh, catalog })
-                if refresh.changed || refresh_browser =>
-            {
-                // A definition or option written by anything but a Baboon
-                // save (a recompile, an import, a new file) reaches the
-                // shader grid here.
-                let game = self.model.kits[kit_index].source.as_ref().and_then(|source| source.game);
-                if refresh_touches_render_methods(&refresh) {
-                    self.views[self.model.kits[kit_index].id].caches.forget_render_methods();
-                } else if refresh_touches_shader_templates(&refresh, game) {
-                    self.views[self.model.kits[kit_index].id].caches.forget_shader_templates();
-                }
-                refresh.changed |= refresh_browser;
-                self.apply_prepared_entry_index_refresh(kit_index, refresh, catalog, ctx);
+            Ok(mut prepared) if prepared.refresh.changed || refresh_browser => {
+                prepared.refresh.changed |= refresh_browser;
+                self.apply_prepared_entry_index_refresh(kit_index, prepared, &changed_meanwhile, ctx);
             }
-            Ok(unused) => retire_catalog(unused.refresh.entries.len(), unused),
+            Ok(mut unused) => {
+                // Nothing changed on disk, but a source's first refresh also
+                // brings what earlier sessions kept of its tags.
+                let rows = std::mem::take(&mut unused.rows);
+                self.take_refreshed_rows(kit_index, rows, &changed_meanwhile);
+                retire_catalog(unused.catalog.entries.len(), unused);
+            }
             Err(error) => self.model.error(format!("Index refresh failed: {error}")),
         }
+        if refreshed && self.model.kits[kit_index].source.as_ref().is_some_and(|source| {
+            source.complete_scan && source.game.is_some() && source.reverse_dependencies.is_none()
+        }) {
+            self.begin_build_reverse_dependencies_in(kit_index, ctx, false, false);
+        }
+    }
+
+    /// Tell of the changed tags `rows` is of, unless the folder watch has: a
+    /// kit with none to trust, or with one that has stopped, hears of a change
+    /// in a closed tag here and nowhere else. A tag that is open and will be
+    /// read again is told of with its document.
+    fn tell_what_the_watch_missed(&mut self, kit_index: usize, rows: &mut RefreshedRows) {
+        let mut changes = std::mem::take(&mut rows.changes);
+        let kit = &mut self.model.kits[kit_index];
+        if changes.is_empty() || (kit.disk.trusted() && !watch_has_stopped(&kit.disk)) {
+            return;
+        }
+        kit.index_jobs.rows_read_with_change.extend(rows.values.iter().map(|(key, _)| key).chain(&rows.unread).cloned());
+        let mut due = Vec::new();
+        for mut changed in changes.drain(..) {
+            if let Some((key, document)) = changed.entry.as_deref().and_then(|key| kit.parsed_tags.get_key_value(key))
+                && is_read_again(document, &changed.change.to)
+            {
+                changed.change.from = document.stored().clone();
+                kit.disk.await_reload(key.clone(), changed);
+                kit.disk.check_due = true;
+            } else {
+                due.push(changed);
+            }
+        }
+        let id = kit.id;
+        self.queue_changes(id, due);
+    }
+
+    /// Take in what a refresh read of single tags, wherever they are listed
+    /// now. A tag in `changed_meanwhile` was saved, moved or deleted here
+    /// while the refresh ran: its row is newer than this one.
+    fn take_refreshed_rows(&mut self, kit_index: usize, rows: RefreshedRows, changed_meanwhile: &HashSet<String>) {
+        let RefreshedRows { saved, removed, mut references, values, unread, files_unchecked, changes: _ } = rows;
+        let kit = &mut self.model.kits[kit_index];
+        if let Some(saved) = saved {
+            kit.values.inherit_saved(saved, changed_meanwhile);
+            kit.index_jobs.saved_values_taken = true;
+        }
+        if files_unchecked && !kit.disk.trusted() {
+            drop_off_thread(std::mem::take(&mut kit.values), 0);
+        }
+        // Patched, not dropped: the worker read the changed tags and already
+        // wrote their rows to disk. Every other tag's row stays as it is.
+        for key in removed.iter().filter(|key| !changed_meanwhile.contains(*key)) {
+            kit.forget_tag_row(key);
+        }
+        references.retain(|(key, _)| !changed_meanwhile.contains(key));
+        if !references.is_empty() {
+            kit.set_references_of_many(references);
+        }
+        for (key, values) in values {
+            if !changed_meanwhile.contains(&key) {
+                kit.values.set(&key, values);
+            }
+        }
+        for key in unread {
+            if !changed_meanwhile.contains(&key) {
+                kit.values.forget(&key);
+                kit.values.note_unreadable(&key);
+            }
+        }
     }
 }
 
-impl Baboon {
-    /// The parts of a refresh that are keyed by tag key, not by the entry
-    /// list: the reference patches and the shader caches' invalidation. Valid
-    /// for a result whose entry list went stale.
-    fn apply_refresh_keyed_by_tag(&mut self, kit_index: usize, refresh: &EntryIndexRefresh) {
-        let game = self.model.kits[kit_index].source.as_ref().and_then(|source| source.game);
-        if refresh_touches_render_methods(refresh) {
-            self.views[self.model.kits[kit_index].id].caches.forget_render_methods();
-        } else if refresh_touches_shader_templates(refresh, game) {
-            self.views[self.model.kits[kit_index].id].caches.forget_shader_templates();
-        }
-        for key in &refresh.removed_keys {
-            self.model.kits[kit_index].set_tag_references(key, None);
-        }
-        for (key, deps) in &refresh.touched_dependencies {
-            self.model.kits[kit_index].set_tag_references(key, Some(deps.clone()));
-        }
-    }
-}
-
-/// Whether a refresh added, changed or removed a render-method definition or
-/// option. Removed tags are known only by key, which for a loose file ends in
-/// its extension.
-fn refresh_touches_render_methods(refresh: &EntryIndexRefresh) -> bool {
-    refresh
-        .touched_entries()
-        .any(|entry| is_render_method_layout_group(entry.group_tag))
-        || refresh.removed_keys.iter().any(|key| {
-            let key = key.to_ascii_lowercase();
-            key.ends_with(".render_method_definition") || key.ends_with(".render_method_option")
-        })
-}
-
-/// Whether a refresh wrote or removed a render method, which may be a
-/// template other shaders' grids read.
-fn refresh_touches_shader_templates(refresh: &EntryIndexRefresh, game: Option<GameId>) -> bool {
-    refresh.touched_entries().any(|entry| is_shader_grid_template_group(entry.group_tag, game))
-        || refresh.removed_keys.iter().any(|key| {
-            crate::core::tag_path::split_extension(key)
-                .and_then(|(_, extension)| {
-                    crate::core::document::value::extension_to_group_tag_in_game(extension, game)
-                })
-                .is_some_and(|group_tag| is_shader_grid_template_group(group_tag, game))
-        })
+/// Whether the folder watch has stopped, once a refresh has found a change:
+/// whatever a running one reports refreshes the browser within a moment, so
+/// it reported nothing of this one.
+fn watch_has_stopped(disk: &DiskWatch) -> bool {
+    let interval = std::time::Duration::from_secs_f64(ENTRY_INDEX_REFRESH_INTERVAL_SECS);
+    disk.folder.as_ref().is_some_and(|folder| folder.silent_for(interval))
 }
 
 fn campaign_evolved_surface_on_load() -> KitSurface {
@@ -855,7 +952,8 @@ impl Baboon {
         if let Some(source) = self.source_mut() {
             source.upsert_entry(entry, &folder_seeds);
         }
-        self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
+        let active = self.model.active;
+        self.model.kits[active].entries_changed();
         self.select_entry(key, ctx);
         Ok(true)
     }
@@ -894,17 +992,22 @@ impl Baboon {
             return; // monolithic/single-file already have all entries
         };
         if self.tag_ops.folder_refactor.is_some() {
-            // Starting moves the generation, which makes the refactor's
-            // completion look stale; it starts once the refactor ends.
+            // It would list the folder halfway through the move, and what it
+            // installs makes the refactor's completion look stale; it starts
+            // once the refactor ends.
             self.model.kits[kit_index].index_jobs.scan_after_refactor = true;
             return;
         }
         let names = source.names.clone();
+        let shape = BrowserShape::of(source, kit, &self.views[kit.id].browser);
+        // Rebuild Tag Index empties the list for the scan: what is kept by
+        // generation must not look into the list that was there.
+        let emptied = source.complete_scan && source.all_entries.is_empty();
         let tx = self.tx.clone();
         let kit = &mut self.model.kits[kit_index];
-        kit.index_jobs.refreshing = false;
-        kit.generation = kit.generation.wrapping_add(1);
-        kit.field_index.invalidate();
+        if emptied {
+            kit.entries_changed();
+        }
         let stamp = KitStamp {
             kit: kit.id,
             generation: kit.generation,
@@ -938,10 +1041,15 @@ impl Baboon {
                             total: progress.total,
                             matched: progress.matched,
                         });
-                        progress_ctx.request_repaint();
+                        pace::answer(&progress_ctx);
                         Ok(())
                     },
                 )
+                .map(|entries| {
+                    let mut catalog = PreparedCatalog::new(entries, &[]);
+                    catalog.list_browser(&root, shape);
+                    Box::new(catalog)
+                })
                 .map_err(|e| e.to_string());
                 WorkerMessage::AllEntriesScanned { stamp, result }
             },
@@ -1003,22 +1111,25 @@ impl Baboon {
         );
         replace_loaded_tree_scope(&mut source.tree, Path::new(""), rel_path, &source.entries);
         source.group_tree = crate::core::source::build_group_tree(&source.entries);
-        let new_generation = kit.generation.wrapping_add(1);
         for pane in view.browser.folder_browsers.values_mut() {
             replace_loaded_tree_scope(&mut pane.tree, &pane.rel_path, rel_path, &source.entries);
-            // Keep the materialized tree installed above. Marking it stale
-            // caused the next frame to replace it with a direct-only lazy tree.
-            pane.cached_generation = new_generation;
             pane.group_tree_for = None;
             pane.filter_cache = FilterCache::default();
         }
-        kit.generation = new_generation;
+        kit.entries_changed();
+        // Keep the materialized trees installed above. Marking them stale
+        // caused the next frame to replace them with direct-only lazy trees.
+        for pane in view.browser.folder_browsers.values_mut() {
+            pane.cached_generation = kit.generation;
+        }
     }
 
-    /// The per-frame refresh check, for every kit whose refresh is due. Only
-    /// the active kit used to be checked, so a kit beside it in a split view
-    /// never refreshed, though its folder watch asked for it.
+    /// The per-frame check of the kits' own reads: stashed tags that workers
+    /// have parsed, and every kit whose refresh is due, not only the active
+    /// one: a kit beside it in a split view has a folder watch that asks too.
     pub(in crate::app) fn maybe_refresh_entry_index(&mut self, ctx: &egui::Context) {
+        self.poll_stash_reads(ctx);
+        self.note_window_focus(ctx);
         if self.tag_ops.folder_refactor.is_some() {
             return;
         }
@@ -1027,18 +1138,52 @@ impl Baboon {
                 self.begin_scan_all_entries_in(kit_index, ctx, "Indexing tags...");
             }
         }
-        for kit_index in 0..self.model.kits.len() {
+        // One at a time, the kit in front first.
+        let active = self.model.active;
+        self.maybe_refresh_entry_index_in(active, ctx);
+        for kit_index in (0..self.model.kits.len()).filter(|&index| index != active) {
             self.maybe_refresh_entry_index_in(kit_index, ctx);
         }
     }
 
+    /// Hold the due refreshes back for a moment when the window gets the
+    /// focus back ([`REFRESH_WAIT_AFTER_FOCUS`]). A window whose focus is not
+    /// reported (headless tests) never loses it.
+    fn note_window_focus(&mut self, ctx: &egui::Context) {
+        let (focused, now) = ctx.input(|input| (input.viewport().focused.unwrap_or(true), input.time));
+        let mut came_back = false;
+        for kit in &mut self.model.kits {
+            let jobs = &mut kit.index_jobs;
+            if focused && jobs.window_was_away {
+                jobs.refresh_not_before = now + REFRESH_WAIT_AFTER_FOCUS.as_secs_f64();
+                came_back = true;
+            }
+            jobs.window_was_away = !focused;
+        }
+        if came_back {
+            ctx.request_repaint_after(REFRESH_WAIT_AFTER_FOCUS);
+        }
+    }
+
+    /// Whether a kit other than `kit_index` is refreshing.
+    fn another_kit_is_refreshing(&self, kit_index: usize) -> bool {
+        self.model.kits.iter().enumerate().any(|(index, kit)| index != kit_index && kit.index_jobs.refreshing)
+    }
+
     fn maybe_refresh_entry_index_in(&mut self, kit_index: usize, ctx: &egui::Context) {
         let kit = &self.model.kits[kit_index];
-        if kit.scanning_entries || kit.index_jobs.refreshing || kit.index_jobs.building_references {
+        if kit.scanning_entries || kit.index_jobs.refreshing || self.another_kit_is_refreshing(kit_index) {
+            return;
+        }
+        if kit.index_jobs.refresh_waiting {
+            self.begin_refresh_entry_index_in(kit_index, ctx);
+            return;
+        }
+        if kit.index_jobs.building_references {
             return;
         }
         let now = ctx.input(|input| input.time);
-        if now < kit.index_jobs.next_refresh_at {
+        if now < kit.index_jobs.next_refresh_at.max(kit.index_jobs.refresh_not_before) {
             return;
         }
         // Gated on the completed scan rather than on its finding something:
@@ -1061,49 +1206,52 @@ impl Baboon {
         self.begin_refresh_entry_index_in(self.model.active, ctx);
     }
 
-    /// Refresh `kit_index`'s entry index off the UI thread.
+    /// Refresh `kit_index`'s entry index off the UI thread, behind everything
+    /// the user waits for. While another kit refreshes it waits for that one:
+    /// two folders read at once are both read slower.
     pub(in crate::app) fn begin_refresh_entry_index_in(&mut self, kit_index: usize, ctx: &egui::Context) {
         if self.tag_ops.folder_refactor.is_some()
             || self.model.kits[kit_index].scanning_entries || self.model.kits[kit_index].index_jobs.refreshing {
             return;
         }
-        let kit = &self.model.kits[kit_index];
-        let stamp = KitStamp { kit: kit.id, generation: kit.generation };
-        let source_session = kit.source_session;
+        let must_wait = self.another_kit_is_refreshing(kit_index);
+        let kit = &mut self.model.kits[kit_index];
         let Some(source) = kit.source.as_ref() else {
             return;
         };
         let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
             return;
         };
-        let game = source.game;
-        let names = source.names.clone();
-        let tag_source = source.source.clone();
-        self.model.kits[kit_index].index_jobs.refreshing = true;
-        spawn_worker(
-            &self.tx,
-            ctx,
-            move || WorkerMessage::EntryIndexRefreshed {
-                stamp,
-                source_session,
-                result: (if let Some(game) = game {
-                    crate::core::source::refresh_entry_index(game.as_str(), &root, &names)
-                        .map(|refresh| persist_entry_index_changes(game.as_str(), &root, &tag_source, refresh))
-                        .map_err(|e| e.to_string())
-                } else {
-                    crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &names)
-                        .map(|entries| EntryIndexRefresh {
-                            entries, changed: true, added: 0, updated: 0, removed: 0,
-                            touched: Vec::new(), removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new(),
-                        }).map_err(|error| error.to_string())
-                }).map(PreparedEntryIndexRefresh::new),
-            },
-            move |error| WorkerMessage::EntryIndexRefreshed {
-                stamp,
-                source_session,
-                result: Err(error),
-            },
-        );
+        if must_wait {
+            kit.index_jobs.refresh_waiting = true;
+            return;
+        }
+        let job = RefreshJob {
+            root,
+            game: source.game,
+            names: source.names.clone(),
+            tags: source.tags.clone(),
+            source: source.source.clone(),
+            shape: BrowserShape::of(source, kit, &self.views[kit.id].browser),
+            takes_saved_values: !kit.index_jobs.saved_values_taken,
+        };
+        let stamp = KitStamp { kit: kit.id, generation: kit.generation };
+        let source_session = kit.source_session;
+        let (cancel, stop) = ScanCancel::new();
+        let jobs = &mut kit.index_jobs;
+        jobs.refreshing = true;
+        jobs.refresh_waiting = false;
+        jobs.refresh_cancel = Some(cancel);
+        jobs.rows_changed_during_refresh.clear();
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        spawn_pass("refreshing a tag index", stop, move |stop| {
+            // It answers even if it crashes: the kit would count as refreshing
+            // for good, and no kit would refresh again.
+            let result = catch_unwind(AssertUnwindSafe(|| job.run(stop)))
+                .unwrap_or_else(|panic| Err(panic_text(panic.as_ref())));
+            let _ = tx.send(WorkerMessage::EntryIndexRefreshed { stamp, source_session, result });
+            pace::answer(&ctx);
+        });
     }
 
     pub(in crate::app) fn schedule_next_entry_index_refresh(&mut self, kit: usize, ctx: &egui::Context) {
@@ -1149,30 +1297,19 @@ impl Baboon {
         refresh: EntryIndexRefresh,
         ctx: &egui::Context,
     ) {
-        let PreparedEntryIndexRefresh { refresh, catalog } = PreparedEntryIndexRefresh::new(refresh);
-        self.apply_prepared_entry_index_refresh(kit_index, refresh, catalog, ctx);
+        self.apply_prepared_entry_index_refresh(kit_index, PreparedEntryIndexRefresh::new(refresh), &HashSet::new(), ctx);
     }
 
     fn apply_prepared_entry_index_refresh(
         &mut self,
         kit_index: usize,
-        refresh: EntryIndexRefresh,
-        catalog: PreparedEntryCatalog,
+        prepared: PreparedEntryIndexRefresh,
+        changed_meanwhile: &HashSet<String>,
         ctx: &egui::Context,
     ) {
-        let EntryIndexRefresh {
-            entries,
-            changed,
-            added,
-            updated,
-            removed,
-            removed_keys,
-            touched_dependencies,
-            errors,
-            ..
-        } = refresh;
-        let PreparedEntryCatalog { group_tree, folders, keys } = catalog;
-        self.follow_letter_case_renames(kit_index, &entries, &keys, ctx);
+        let PreparedEntryIndexRefresh { refresh, catalog, rows } = prepared;
+        let EntryIndexRefresh { changed, added, updated, removed, errors, .. } = refresh;
+        self.follow_letter_case_renames(kit_index, &catalog.entries, &catalog.keys, ctx);
         // A sound player's clip that had nothing to preview may read a
         // `.sound` that this change wrote.
         if changed {
@@ -1189,8 +1326,8 @@ impl Baboon {
                 .iter()
                 .chain(kit.held_documents.keys())
                 .filter(|key| kit.disk.missing_entry(key).is_none())
-                .filter(|key| kit.parsed_tags.get(*key).is_some_and(|doc| doc.disk.is_some()))
-                .filter(|key| !keys.contains(&entries, key))
+                .filter(|key| kit.parsed_tags.get(*key).is_some_and(|doc| doc.disk().is_some()))
+                .filter(|key| !catalog.lists(key))
                 .filter_map(|key| kit.entry_for_key(key).cloned())
                 .filter(|entry| matches!(entry.location, TagEntryLocation::LooseFile(_)))
                 .collect();
@@ -1198,47 +1335,33 @@ impl Baboon {
                 kit.disk.notices.insert(entry.key.clone(), DiskNotice::Missing(entry));
             }
         }
-        let n = entries.len();
+        let n = catalog.entries.len();
         let initialized = self.model.kits[kit_index].source.as_ref()
             .is_some_and(|source| source.complete_scan && source.all_entries.len() == n);
         let browser_refresh_error = if changed || !initialized {
-            let error = self.install_prepared_entry_set(kit_index, entries, group_tree, folders);
-            crate::app::browser::invalidate_browser_navigation(ctx);
+            let error = catalog.listing_error().map(str::to_owned);
             let kit = &self.model.kits[kit_index];
-            let browser = &self.views[kit.id].browser;
-            let valid_selection = |key: &String| {
-                if let Some(folder) = key.strip_prefix(crate::app::browser::FOLDER_PANE_PREFIX) {
-                    self.model.loaded_tags_root_for(kit_index)
-                        .is_some_and(|root| root.join(tag_path::to_relative(folder)).is_dir())
-                } else {
-                    kit.source.as_ref().is_some_and(|source| keys.contains(&source.all_entries, key))
-                }
+            let (kit_id, generation) = (kit.id, kit.generation);
+            let lost = |key: &String| match key.strip_prefix(crate::app::browser::FOLDER_PANE_PREFIX) {
+                Some(folder) => catalog.folder_is_gone(&tag_path::to_relative(folder)),
+                None => !catalog.lists(key),
             };
-            if browser.views().any(|view| view.selected_tag.as_ref().is_some_and(|key| !valid_selection(key)))
-                || browser.folder_browsers.values().any(|pane| pane.selected_tag.as_ref().is_some_and(|key| !valid_selection(key))) {
-                let kit_id = kit.id;
+            let browser = &self.views[kit_id].browser;
+            let selection_lost = browser.views().any(|view| view.selected_tag.as_ref().is_some_and(lost))
+                || browser.folder_browsers.values().any(|pane| pane.selected_tag.as_ref().is_some_and(lost));
+            self.install_catalog(kit_index, catalog);
+            if self.model.kits[kit_index].generation != generation {
+                crate::app::browser::invalidate_browser_navigation(ctx);
+            }
+            if selection_lost {
                 self.clear_browser_selection_for(kit_id, ctx);
             }
             error
         } else {
+            retire_catalog(n, catalog);
             None
         };
-        // Patched, not dropped: the worker read the changed tags' references
-        // and already wrote them (and the index rows) to disk. Dropping it, as
-        // this used to, left "References to" unavailable until a manual
-        // rebuild after any change the refresh noticed, including the user's
-        // own saves.
-        for key in &removed_keys {
-            self.model.kits[kit_index].set_tag_references(key, None);
-        }
-        // A favourite whose file went outside Baboon would otherwise stay
-        // listed until the next kit load, offering a tag that is not there.
-        if removed > 0 {
-            self.refresh_favorite_entries_for(kit_index);
-        }
-        for (key, deps) in touched_dependencies {
-            self.model.kits[kit_index].set_tag_references(&key, Some(deps));
-        }
+        self.take_refreshed_rows(kit_index, rows, changed_meanwhile);
         self.model.set_status(browser_refresh_error.map_or_else(
             || {
                 Status::info(format!(
@@ -1319,74 +1442,134 @@ impl Baboon {
         self.remap_favorites_for_folders(kit_index, &moves.into_iter().collect(), &[]);
     }
 
-    /// Adopt a complete entry set for a kit: the full list and its group tree,
-    /// preserving the lazy folders already loaded, and advancing its generation.
-    /// Shared by the full scan and the periodic refresh, which used to do this
-    /// separately and had drifted (only one of them moved the generation).
-    /// Returns the browser reset's error, if it failed.
-    pub(in crate::app) fn install_complete_entry_set(
-        &mut self,
-        kit_index: usize,
-        entries: Vec<TagEntry>,
-    ) -> Option<String> {
-        let group_tree = crate::core::source::build_group_tree(&entries);
-        let folders = IndexedFolders::new(&entries);
-        self.install_prepared_entry_set(kit_index, entries, group_tree, folders)
+    /// Take in a complete entry set for a kit: the full list, its group tree
+    /// and, for a loose folder, the browser's trees with the folders loaded
+    /// that are loaded now. It moves what the worker made and reads no
+    /// directory. The kit's generation moves on only if entries came or went,
+    /// or the browser's folders did; a catalog that says what is shown already
+    /// changes nothing.
+    pub(in crate::app) fn install_catalog(&mut self, kit_index: usize, catalog: PreparedCatalog) {
+        if let Some(listed) = &catalog.browser {
+            self.drop_gone_favorite_folders(kit_index, &listed.gone);
+        }
+        let PreparedCatalog { entries, group_tree, folders, keys, same_as, browser: mut listed } = catalog;
+        let kit = &mut self.model.kits[kit_index];
+        let Some(source) = kit.source.as_mut() else {
+            retire_catalog(entries.len(), (entries, group_tree, folders, keys, listed));
+            return;
+        };
+        // A list that was not complete until now is not the same one, though
+        // it may say the same: an empty folder's.
+        let was_complete = std::mem::replace(&mut source.complete_scan, true);
+        let count = entries.len().max(source.all_entries.len());
+        let same_entries =
+            was_complete && same_as.is_some_and(|list| is_list(&list, &source.all_entries.shared()));
+        let browser = &mut self.views[kit.id].browser;
+        let trees = trees_to_install(source, browser, &entries, &folders, &mut listed, same_entries);
+        if same_entries && trees.is_none() {
+            retire_catalog(count, (entries, group_tree, folders, keys, listed));
+            return;
+        }
+        // Trees over the same entries leave the lists as they are.
+        let (old_groups, old_entries) = if same_entries {
+            (group_tree, SharedEntries::from(entries))
+        } else {
+            let groups = std::mem::replace(&mut source.group_tree, group_tree);
+            (groups, std::mem::replace(&mut source.all_entries, entries.into()))
+        };
+        let mut old_trees = Vec::new();
+        let old_rows = trees.map(|BuiltBrowser { sidebar, panes, entries }| {
+            old_trees.push(std::mem::replace(&mut source.tree, sidebar));
+            for (key, tree) in panes {
+                if let Some(pane) = browser.folder_browsers.get_mut(&key) {
+                    old_trees.push(std::mem::replace(&mut pane.tree, tree));
+                }
+            }
+            for pane in browser.folder_browsers.values_mut().filter(|pane| !is_filled(pane)) {
+                // It fills itself when it is drawn. Until then it must not
+                // point into the rows that were there.
+                old_trees.push(std::mem::take(&mut pane.tree));
+            }
+            std::mem::replace(&mut source.entries, entries.into())
+        });
+        let before = kit.generation;
+        kit.entries_changed();
+        for pane in browser.folder_browsers.values_mut() {
+            // Without trees to install (a folder could not be read), a pane
+            // that was up to date still shows what it showed.
+            if pane.cached_generation == before || (old_rows.is_some() && is_filled(pane)) {
+                pane.cached_generation = kit.generation;
+                pane.group_tree_for = None;
+            }
+        }
+        if !same_entries {
+            self.relist_recents_and_favorites(kit_index, &old_entries, &keys);
+        }
+        retire_catalog(count, (old_entries, old_groups, old_rows, old_trees, folders, keys, listed));
     }
 
-    fn install_prepared_entry_set(
-        &mut self,
-        kit_index: usize,
-        entries: Vec<TagEntry>,
-        group_tree: TagTree,
-        folders: IndexedFolders,
-    ) -> Option<String> {
+    /// Bring the recents and the favorites the browser lists in line with the
+    /// entries just installed: a tag that was in `before` and is gone leaves
+    /// them and the settings, one whose path changed only in letter case is
+    /// the new entry. Asked of the lists: looking a path up on disk lists
+    /// every folder on it. A tag no index ever had (in a hidden folder) stays.
+    fn relist_recents_and_favorites(&mut self, kit_index: usize, before: &[TagEntry], keys: &EntryKeys) {
         let kit = &mut self.model.kits[kit_index];
-        let source = kit.source.as_mut()?;
-        let old_groups = std::mem::replace(&mut source.group_tree, group_tree);
-        let old_entries = std::mem::replace(&mut source.all_entries, entries.into());
-        source.complete_scan = true;
-        let new_generation = kit.generation.wrapping_add(1);
-        let browser = &mut self.views[kit.id].browser;
-        let error = if let Some(root) = source.source.loose_root() {
-            // Stage the complete browser before replacing it: even one frame
-            // with unloaded descendants clamps the scroll area back to the top.
-            let rebuilt = (|| -> Result<_, String> {
-                let mut rebuild = MaterializedFolderRefresh::new(root, &source.all_entries, &folders);
-                let tree = rebuild.tree(Path::new(""), &source.tree)?;
-                let mut panes = Vec::new();
-                for (key, pane) in &browser.folder_browsers {
-                    let tree = if root.join(&pane.rel_path).exists() {
-                        rebuild.tree(&pane.rel_path, &pane.tree)?
-                    } else {
-                        TagTree::default()
-                    };
-                    panes.push((key.clone(), tree));
+        let Some(source) = kit.source.as_ref() else { return };
+        let Some(root) = source.source.loose_root().map(Path::to_path_buf) else { return };
+        let entries: &[TagEntry] = &source.all_entries;
+        let mut gone: HashSet<String> = HashSet::new();
+        let mut relist = |listed: &mut Vec<TagEntry>| {
+            listed.retain_mut(|entry| {
+                let now = keys.find(entries, &entry.key).or_else(|| {
+                    let other_case = entries.iter().find(|now| now.key.eq_ignore_ascii_case(&entry.key))?;
+                    file_key_path(&entry.key).is_some_and(Path::is_file).then_some(other_case)
+                });
+                if let Some(now) = now {
+                    *entry = now.clone();
+                    return true;
                 }
-                Ok((tree, rebuild.entries, panes))
-            })();
-            match rebuilt {
-                Ok((tree, entries, panes)) => {
-                    source.tree = tree;
-                    *source.entries = entries;
-                    for (key, tree) in panes {
-                        let pane = browser.folder_browsers.get_mut(&key).unwrap();
-                        pane.tree = tree;
-                        pane.cached_generation = new_generation;
-                        pane.group_tree_for = None;
-                    }
-                    None
+                let was_listed = before.iter().any(|old| old.key == entry.key);
+                if was_listed {
+                    gone.insert(crate::core::tag_key::key_identity(&entry.key));
                 }
-                Err(error) => Some(error),
-            }
-        } else {
-            None
+                !was_listed
+            });
         };
-        retire_catalog(old_entries.len().max(source.all_entries.len()), (old_entries, old_groups, folders));
-        kit.field_index.invalidate();
-        kit.generation = new_generation;
-        self.refresh_recent_entries_for(kit_index);
-        error
+        relist(&mut kit.active_favorite_entries);
+        relist(&mut self.views[kit.id].browser.recent_entries);
+        kit.note_favorite_entries_changed();
+        if gone.is_empty() {
+            return;
+        }
+        let is_kept = |path: &PathBuf| {
+            !gone.contains(&crate::core::tag_key::key_identity(&file_entry_key(&root.join(path))))
+        };
+        let favorites = self.model.favorite_kit_index(&root);
+        let prefs = &mut self.model.prefs;
+        for recents in prefs.editing_kit_recents.iter_mut().filter(|kit| same_recent_path(&kit.tags_root, &root)) {
+            recents.tags.retain(is_kept);
+        }
+        if let Some(index) = favorites {
+            prefs.editing_kit_favorites[index].tags.retain(is_kept);
+            self.model.drop_empty_favorites(index);
+        }
+    }
+
+    /// Take the favorite folders that a worker found gone out of the browser
+    /// and the settings.
+    fn drop_gone_favorite_folders(&mut self, kit_index: usize, gone: &HashSet<String>) {
+        let kit = &mut self.model.kits[kit_index];
+        let is_gone = |folder: &PathBuf| gone.contains(&exact_folder_key(folder));
+        if !kit.active_favorite_folders.iter().any(is_gone) {
+            return;
+        }
+        Arc::make_mut(&mut kit.active_favorite_folders).retain(|folder| !is_gone(folder));
+        let Some(root) = self.model.loaded_tags_root_for(kit_index) else { return };
+        if let Some(index) = self.model.favorite_kit_index(&root) {
+            self.model.prefs.editing_kit_favorites[index].folders.retain(|folder| !is_gone(folder));
+            self.model.drop_empty_favorites(index);
+        }
     }
 }
 
@@ -1406,26 +1589,511 @@ pub(in crate::app) fn paks_dir_for_folder(path: &Path, aliases: &[EkFolderAlias]
 /// its entry list already done. A manual refresh can join an in-flight scan
 /// even if nothing on disk changed, so every successful reply carries this.
 pub(in crate::app) struct PreparedEntryIndexRefresh {
+    /// Its counts and errors: the entries are in the catalog, the keys and
+    /// references in the rows.
     refresh: EntryIndexRefresh,
-    catalog: PreparedEntryCatalog,
+    catalog: PreparedCatalog,
+    rows: RefreshedRows,
 }
 
 impl PreparedEntryIndexRefresh {
-    pub(in crate::app) fn new(refresh: EntryIndexRefresh) -> Self {
-        let entries = &refresh.entries;
-        let catalog = PreparedEntryCatalog {
-            group_tree: crate::core::source::build_group_tree(entries),
-            folders: IndexedFolders::new(entries),
-            keys: EntryKeys::new(entries),
+    pub(in crate::app) fn new(mut refresh: EntryIndexRefresh) -> Self {
+        let catalog = PreparedCatalog::new(std::mem::take(&mut refresh.entries), &[]);
+        let rows = RefreshedRows {
+            removed: std::mem::take(&mut refresh.removed_keys),
+            references: std::mem::take(&mut refresh.touched_dependencies),
+            ..RefreshedRows::default()
         };
-        Self { refresh, catalog }
+        Self { refresh, catalog, rows }
     }
 }
 
-struct PreparedEntryCatalog {
+/// What a refresh read of single tags. It holds wherever they are listed.
+#[derive(Default)]
+struct RefreshedRows {
+    /// From a source's first refresh: which tags have values an earlier
+    /// session saved, for files that are still the same.
+    saved: Option<KitValues>,
+    /// Keys the index had that are gone.
+    removed: Vec<String>,
+    references: Vec<(String, Vec<TagDependency>)>,
+    values: Vec<(String, TagValues)>,
+    /// Tags that changed and did not read: what was known of them is not
+    /// theirs any more.
+    unread: Vec<String>,
+    /// The folder's game is not known, so it has no index that could say
+    /// which files changed.
+    files_unchecked: bool,
+    /// The tags that changed or went, for whoever shows them.
+    changes: Vec<ChangedTag>,
+}
+
+/// One refresh of a kit's index, on its worker.
+struct RefreshJob {
+    root: PathBuf,
+    game: Option<GameId>,
+    names: TagNameIndex,
+    tags: TagKit,
+    source: TagSource,
+    /// What the browser shows, to be made again from the new list.
+    shape: BrowserShape,
+    /// Bring along what earlier sessions kept of the tags' values.
+    takes_saved_values: bool,
+}
+
+impl RefreshJob {
+    fn run(self, stop: &AtomicBool) -> Result<PreparedEntryIndexRefresh, String> {
+        let Self { root, game, names, tags, source, shape, takes_saved_values } = self;
+        let wanted = |_: EntryIndexScanProgress| {
+            stand_behind_the_app();
+            scan_still_wanted(stop)
+        };
+        let (refresh, read, changes) = match game {
+            Some(game) => {
+                let mut refresh = refresh_entry_index_with_progress(game.as_str(), &root, &names, &wanted)
+                    .map_err(|error| error.to_string())?;
+                let changes = changes_found(&tags, &refresh);
+                let read = persist_changed_rows(game.as_str(), &root, &tags, &source, &mut refresh, stop);
+                (refresh, read, changes)
+            }
+            None => {
+                let entries = scan_folder_subtree_entries_with_progress(&root, Path::new(""), &names, &wanted)
+                    .map_err(|error| error.to_string())?;
+                let refresh = EntryIndexRefresh {
+                    entries,
+                    changed: true,
+                    added: 0,
+                    updated: 0,
+                    removed: 0,
+                    touched: Vec::new(),
+                    removed_keys: Vec::new(),
+                    touched_dependencies: Vec::new(),
+                    errors: Vec::new(),
+                };
+                (refresh, ReadValues::default(), Vec::new())
+            }
+        };
+        let mut prepared = PreparedEntryIndexRefresh::new(refresh);
+        prepared.rows.changes = changes;
+        prepared.rows.values = read.values;
+        prepared.rows.unread = read.unread;
+        prepared.rows.files_unchecked = game.is_none();
+        if takes_saved_values {
+            // After the rows of changed tags are written: what is saved then
+            // is of the files as they are.
+            prepared.rows.saved = game.and_then(|game| saved_values(game, &root));
+        }
+        prepared.catalog.list_browser(&root, shape);
+        Ok(prepared)
+    }
+}
+
+/// The tags `refresh` found changed or gone, each at the version its file has
+/// now.
+fn changes_found(tags: &TagKit, refresh: &EntryIndexRefresh) -> Vec<ChangedTag> {
+    let mut files: Vec<PathBuf> =
+        refresh.removed_keys.iter().filter_map(|key| file_key_path(key)).map(Path::to_path_buf).collect();
+    files.extend(refresh.touched_entries().filter_map(|entry| file_key_path(&entry.key)).map(Path::to_path_buf));
+    written_changes(tags, &files, ChangeCause::Disk)
+}
+
+/// Which tags of the folder have values in its index, with their facts. Their
+/// text stays there, where a search looks it up. `None` for a folder with no
+/// index.
+fn saved_values(game: GameId, root: &Path) -> Option<KitValues> {
+    let mut values = KitValues::default();
+    for (key, row) in load_saved_tag_values(game.as_str(), root)? {
+        values.set(&key, row);
+    }
+    Some(values)
+}
+
+/// Put the calling thread behind everything the user waits for, once. A
+/// refresh checks its files on threads of its own, and each of them asks
+/// whether the refresh is still wanted before it reads one.
+fn stand_behind_the_app() {
+    thread_local! {
+        static BEHIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if !BEHIND.replace(true) {
+        lower_thread_priority();
+    }
+}
+
+/// A complete entry list of a kit with everything made from it that an
+/// install puts in place. Made on the worker that read the list, so
+/// [`Baboon::install_catalog`] only moves it.
+pub(in crate::app) struct PreparedCatalog {
+    entries: Vec<TagEntry>,
     group_tree: TagTree,
     folders: IndexedFolders,
     keys: EntryKeys,
+    /// The list the kit had, if it says the same as this one.
+    same_as: Option<Weak<Vec<TagEntry>>>,
+    /// The browser's trees over this list, for a loose folder.
+    browser: Option<ListedBrowser>,
+}
+
+impl PreparedCatalog {
+    /// `pending_folders`: folders made here that no tag is in yet, as tag
+    /// paths.
+    pub(in crate::app) fn new(entries: Vec<TagEntry>, pending_folders: &[String]) -> Self {
+        Self {
+            group_tree: crate::core::source::build_group_tree(&entries),
+            folders: IndexedFolders::new(&entries, pending_folders),
+            keys: EntryKeys::new(&entries),
+            entries,
+            same_as: None,
+            browser: None,
+        }
+    }
+
+    /// Compare with the list the kit had, and make its browser's trees again
+    /// with the folders `shape` has loaded, as the disk has them now. For a
+    /// worker: it lists those folders.
+    fn list_browser(&mut self, root: &Path, shape: BrowserShape) {
+        if shape.all_entries.upgrade().is_some_and(|before| same_list(&before, &self.entries)) {
+            self.same_as = Some(shape.all_entries.clone());
+        }
+        let is_there = |folder: &Path| root.join(folder).is_dir();
+        let panes = shape.panes.iter().map(|pane| pane.rel_path.as_path());
+        let gone: HashSet<String> = shape
+            .asked_folders
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(panes)
+            .filter(|folder| !is_there(folder))
+            .map(exact_folder_key)
+            .collect();
+        let mut listings = FolderListings::new();
+        let list = |folder: &Path| -> Result<Vec<TagTreeNode>, String> {
+            let key = exact_folder_key(folder);
+            // The sidebar and a pane often show the same folder.
+            if let Some(listed) = listings.get(&key) {
+                return Ok(folder_nodes(listed.iter().cloned()));
+            }
+            let nodes = list_direct_child_nodes(root, folder).map_err(|error| error.to_string())?;
+            listings.insert(key, nodes.iter().map(|node| node.rel_path.clone()).collect());
+            Ok(nodes)
+        };
+        let (built, error) = match BuiltBrowser::of(&shape, &self.entries, &self.folders, &gone, list) {
+            Ok(built) => (built, None),
+            Err(error) => (BuiltBrowser::default(), Some(error)),
+        };
+        let unchanged =
+            error.is_none() && shape.entries.upgrade().is_some_and(|shown| shape.shows_the_same(&shown, &built));
+        self.browser = Some(ListedBrowser { shape, listings, gone, built, error, unchanged });
+    }
+
+    /// Why the browser's folders could not be listed, if one could not.
+    fn listing_error(&self) -> Option<&str> {
+        self.browser.as_ref()?.error.as_deref()
+    }
+
+    /// Whether the tag at `key` is in the list.
+    fn lists(&self, key: &str) -> bool {
+        self.keys.contains(&self.entries, key)
+    }
+
+    /// Whether `folder`, open or selected when the worker started, was not
+    /// there any more.
+    fn folder_is_gone(&self, folder: &Path) -> bool {
+        self.browser.as_ref().is_some_and(|listed| listed.gone.contains(&exact_folder_key(folder)))
+    }
+}
+
+/// Whether two lists have the same tags in the same places, as a browser
+/// shows them.
+fn same_list(a: &[TagEntry], b: &[TagEntry]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_row(a, b))
+}
+
+fn same_row(a: &TagEntry, b: &TagEntry) -> bool {
+    a.key == b.key && a.display_path == b.display_path && a.group_tag == b.group_tag && a.group_name == b.group_name
+}
+
+/// Whether `noted` is the list itself, not changed since it was noted. While
+/// it is noted nothing else can take its address.
+fn is_list(noted: &Weak<Vec<TagEntry>>, list: &Arc<Vec<TagEntry>>) -> bool {
+    std::ptr::eq(noted.as_ptr(), Arc::as_ptr(list))
+}
+
+/// Whether a folder pane shows a tree. One that was just opened, or sent to
+/// another folder, fills itself when it is drawn.
+fn is_filled(pane: &FolderBrowserState) -> bool {
+    pane.cached_generation != u64::MAX
+}
+
+/// The folders directly in a folder, by its [`exact_folder_key`].
+type FolderListings = HashMap<String, Vec<PathBuf>>;
+
+/// A loose folder's browser as a worker made it for the kit to take in.
+struct ListedBrowser {
+    /// What the browser showed when the worker started.
+    shape: BrowserShape,
+    /// Every folder the worker listed.
+    listings: FolderListings,
+    /// Of the folders the shape names, those that are not there any more.
+    gone: HashSet<String>,
+    built: BuiltBrowser,
+    /// Why `built` is empty: a folder could not be read. The browser stays as
+    /// it is.
+    error: Option<String>,
+    /// `built` shows what the browser showed.
+    unchanged: bool,
+}
+
+/// A browser's trees and the rows they point into.
+#[derive(Default)]
+struct BuiltBrowser {
+    sidebar: TagTree,
+    /// By the pane's key.
+    panes: Vec<(String, TagTree)>,
+    entries: Vec<TagEntry>,
+}
+
+impl BuiltBrowser {
+    /// The trees over `entries` with the folders loaded that `shape` has
+    /// loaded. `list` gives the folders directly in a folder.
+    fn of(
+        shape: &BrowserShape,
+        entries: &[TagEntry],
+        folders: &IndexedFolders,
+        gone: &HashSet<String>,
+        list: impl FnMut(&Path) -> Result<Vec<TagTreeNode>, String>,
+    ) -> Result<Self, String> {
+        let mut rebuild = MaterializedFolderRefresh::new(entries, folders, list);
+        let sidebar = rebuild.tree(Path::new(""), &shape.sidebar)?;
+        let mut panes = Vec::with_capacity(shape.panes.len());
+        for pane in &shape.panes {
+            let tree = if gone.contains(&exact_folder_key(&pane.rel_path)) {
+                TagTree::default()
+            } else {
+                rebuild.tree(&pane.rel_path, &pane.tree)?
+            };
+            panes.push((pane.key.clone(), tree));
+        }
+        Ok(Self { sidebar, panes, entries: rebuild.entries })
+    }
+}
+
+/// The trees an install of `entries` gives the browser, staged as a whole:
+/// even one frame with unloaded descendants clamps the scroll area back to
+/// the top. `None` when it shows them already, or its folders could not be
+/// read and it stays as it is.
+///
+/// The worker's trees are taken if the browser is as it was when the worker
+/// looked. If the user opened or closed a folder since, they are made here,
+/// from what is known without asking the disk: the folders the worker listed,
+/// those the browser loaded meanwhile, and those the tags are in.
+fn trees_to_install(
+    source: &LoadedSourceData,
+    browser: &KitBrowser,
+    entries: &[TagEntry],
+    folders: &IndexedFolders,
+    listed: &mut Option<ListedBrowser>,
+    same_entries: bool,
+) -> Option<BuiltBrowser> {
+    source.source.loose_root()?;
+    if let Some(listed) = listed {
+        if listed.error.is_some() {
+            return None;
+        }
+        if listed.shape.is_of(source, browser) {
+            let shown_already =
+                same_entries && listed.unchanged && is_list(&listed.shape.entries, &source.entries.shared());
+            return (!shown_already).then(|| std::mem::take(&mut listed.built));
+        }
+    }
+    let shape = BrowserShape::of_trees(source, browser);
+    let shown = shape.folders_by_parent();
+    let (nothing_listed, nothing_gone) = (FolderListings::new(), HashSet::new());
+    let (listings, gone) = match listed {
+        Some(listed) => (&listed.listings, &listed.gone),
+        None => (&nothing_listed, &nothing_gone),
+    };
+    let list = |folder: &Path| -> Result<Vec<TagTreeNode>, String> {
+        let key = exact_folder_key(folder);
+        if let Some(listed) = listings.get(&key) {
+            return Ok(folder_nodes(listed.iter().cloned()));
+        }
+        let mut known = folders.directly_in(&key);
+        // A folder the tags spell in another letter case was renamed.
+        let spelled: HashSet<String> = known.iter().map(|path| extraction_scope_key(path)).collect();
+        let others = shown.get(&key).into_iter().flatten();
+        known.extend(others.filter(|path| !spelled.contains(&extraction_scope_key(path))).cloned());
+        known.sort();
+        known.dedup();
+        Ok(folder_nodes(known))
+    };
+    let built = BuiltBrowser::of(&shape, entries, folders, gone, list).ok()?;
+    let shown_already = same_entries && shape.shows_the_same(&source.entries, &built);
+    (!shown_already).then_some(built)
+}
+
+/// Which folders a kit's browser has loaded and which rows it shows in them:
+/// what a worker needs to make its trees again, and what tells afterwards
+/// whether it is still the browser they were made for.
+struct BrowserShape {
+    /// The kit's complete list.
+    all_entries: Weak<Vec<TagEntry>>,
+    /// The rows the trees point into. Neither list is held, only noted: a
+    /// change of one that was held would have to copy it.
+    entries: Weak<Vec<TagEntry>>,
+    sidebar: TreeShape,
+    /// The folder panes that show a tree, by key.
+    panes: Vec<PaneShape>,
+    /// Selected and favorite folders, which the worker looks for.
+    asked_folders: Vec<PathBuf>,
+}
+
+struct PaneShape {
+    key: String,
+    rel_path: PathBuf,
+    tree: TreeShape,
+}
+
+impl BrowserShape {
+    fn of(source: &LoadedSourceData, kit: &Kit, browser: &KitBrowser) -> Self {
+        let mut shape = Self::of_trees(source, browser);
+        let selected = browser
+            .views()
+            .filter_map(|view| view.selected_tag.as_deref())
+            .chain(browser.folder_browsers.values().filter_map(|pane| pane.selected_tag.as_deref()));
+        shape.asked_folders = selected
+            .filter_map(|key| key.strip_prefix(crate::app::browser::FOLDER_PANE_PREFIX))
+            .map(tag_path::to_relative)
+            .chain(kit.active_favorite_folders.iter().cloned())
+            .collect();
+        shape
+    }
+
+    /// The trees alone, with no folder to look for.
+    fn of_trees(source: &LoadedSourceData, browser: &KitBrowser) -> Self {
+        let mut panes: Vec<PaneShape> = browser
+            .folder_browsers
+            .iter()
+            .filter(|(_, pane)| is_filled(pane))
+            .map(|(key, pane)| PaneShape {
+                key: key.clone(),
+                rel_path: pane.rel_path.clone(),
+                tree: TreeShape::of(&pane.tree),
+            })
+            .collect();
+        panes.sort_by(|a, b| a.key.cmp(&b.key));
+        Self {
+            all_entries: Arc::downgrade(&source.all_entries.shared()),
+            entries: Arc::downgrade(&source.entries.shared()),
+            sidebar: TreeShape::of(&source.tree),
+            panes,
+            asked_folders: Vec::new(),
+        }
+    }
+
+    /// Whether the browser has the same folders loaded in the same panes.
+    fn is_of(&self, source: &LoadedSourceData, browser: &KitBrowser) -> bool {
+        self.sidebar.is_of(&source.tree)
+            && browser.folder_browsers.values().filter(|pane| is_filled(pane)).count() == self.panes.len()
+            && self.panes.iter().all(|pane| {
+                browser.folder_browsers.get(&pane.key).is_some_and(|live| {
+                    is_filled(live) && live.rel_path == pane.rel_path && pane.tree.is_of(&live.tree)
+                })
+            })
+    }
+
+    /// Whether `built` shows the folders and rows of this shape, whose trees
+    /// point into `shown`.
+    fn shows_the_same(&self, shown: &[TagEntry], built: &BuiltBrowser) -> bool {
+        self.sidebar.shows_the_same(shown, &built.sidebar, &built.entries)
+            && self.panes.len() == built.panes.len()
+            && self.panes.iter().zip(&built.panes).all(|(pane, (key, tree))| {
+                pane.key == *key && pane.tree.shows_the_same(shown, tree, &built.entries)
+            })
+    }
+
+    /// Every folder of the trees, under the folder it is in.
+    fn folders_by_parent(&self) -> FolderListings {
+        let mut parents = FolderListings::new();
+        for folder in std::iter::once(&self.sidebar).chain(self.panes.iter().map(|pane| &pane.tree)).flat_map(|tree| &tree.folders) {
+            let parent = folder.rel_path.parent().unwrap_or_else(|| Path::new(""));
+            parents.entry(exact_folder_key(parent)).or_default().push(folder.rel_path.clone());
+        }
+        parents
+    }
+}
+
+/// One tree's folders in the order they are listed, a folder before those in
+/// it.
+struct TreeShape {
+    /// The rows of the folder the tree is of.
+    rows: Vec<usize>,
+    folders: Vec<FolderShape>,
+}
+
+struct FolderShape {
+    rel_path: PathBuf,
+    children_loaded: bool,
+    entries_loaded: bool,
+    rows: Vec<usize>,
+}
+
+impl TreeShape {
+    fn of(tree: &TagTree) -> Self {
+        fn add(nodes: &[TagTreeNode], folders: &mut Vec<FolderShape>) {
+            for node in nodes {
+                folders.push(FolderShape {
+                    rel_path: node.rel_path.clone(),
+                    children_loaded: node.children_loaded,
+                    entries_loaded: node.entries_loaded,
+                    rows: node.entries.clone(),
+                });
+                add(&node.children, folders);
+            }
+        }
+        let mut folders = Vec::new();
+        add(&tree.children, &mut folders);
+        Self { rows: tree.entries.clone(), folders }
+    }
+
+    /// Whether `tree` has these folders, each loaded as far as here.
+    fn is_of(&self, tree: &TagTree) -> bool {
+        self.all_folders(tree, &mut |_, _| true)
+    }
+
+    /// Whether `tree`, over `entries`, has these folders and rows, which
+    /// point into `shown`.
+    fn shows_the_same(&self, shown: &[TagEntry], tree: &TagTree, entries: &[TagEntry]) -> bool {
+        let same_rows = |before: &[usize], now: &[usize]| {
+            before.len() == now.len()
+                && before.iter().zip(now).all(|(&before, &now)| match (shown.get(before), entries.get(now)) {
+                    (Some(before), Some(now)) => same_row(before, now),
+                    _ => false,
+                })
+        };
+        same_rows(&self.rows, &tree.entries)
+            && self.all_folders(tree, &mut |folder, node| same_rows(&folder.rows, &node.entries))
+    }
+
+    /// Whether `tree` has these folders, no other, each loaded as far as here
+    /// and `same` as here.
+    fn all_folders(&self, tree: &TagTree, same: &mut dyn FnMut(&FolderShape, &TagTreeNode) -> bool) -> bool {
+        fn check(
+            nodes: &[TagTreeNode],
+            folders: &mut std::slice::Iter<'_, FolderShape>,
+            same: &mut dyn FnMut(&FolderShape, &TagTreeNode) -> bool,
+        ) -> bool {
+            nodes.iter().all(|node| {
+                folders.next().is_some_and(|folder| {
+                    folder.rel_path == node.rel_path
+                        && folder.children_loaded == node.children_loaded
+                        && folder.entries_loaded == node.entries_loaded
+                        && same(folder, node)
+                }) && check(&node.children, folders, same)
+            })
+        }
+        let mut folders = self.folders.iter();
+        check(&tree.children, &mut folders, same) && folders.next().is_none()
+    }
 }
 
 /// Positions sorted by exact entry key, with the scan's own entry order intact
@@ -1439,8 +2107,13 @@ impl EntryKeys {
         Self(keys)
     }
 
+    fn find<'a>(&self, entries: &'a [TagEntry], key: &str) -> Option<&'a TagEntry> {
+        let place = self.0.binary_search_by(|&index| entries[index].key.as_str().cmp(key)).ok()?;
+        Some(&entries[self.0[place]])
+    }
+
     fn contains_exact(&self, entries: &[TagEntry], key: &str) -> bool {
-        self.0.binary_search_by(|&index| entries[index].key.as_str().cmp(key)).is_ok()
+        self.find(entries, key).is_some()
     }
 
     fn contains(&self, entries: &[TagEntry], key: &str) -> bool {
@@ -1458,7 +2131,7 @@ struct IndexedFolders {
 }
 
 impl IndexedFolders {
-    fn new(indexed: &[TagEntry]) -> Self {
+    fn new(indexed: &[TagEntry], pending_folders: &[String]) -> Self {
         let mut exact: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, entry) in indexed.iter().enumerate() {
             let key = folder_key_of(&entry.display_path);
@@ -1468,20 +2141,48 @@ impl IndexedFolders {
                 exact.insert(key.into_owned(), vec![index]);
             }
         }
+        for folder in pending_folders {
+            exact.entry(exact_folder_key(&tag_path::to_relative(folder))).or_default();
+        }
         let mut folded: HashMap<String, Vec<String>> = HashMap::new();
         for key in exact.keys() {
             folded.entry(key.to_ascii_lowercase()).or_default().push(key.clone());
         }
+        // The map's order is no order: folders that differ only in letter
+        // case list their tags one after the other, the same every time.
+        for keys in folded.values_mut() {
+            keys.sort_unstable();
+        }
         Self { exact, folded }
+    }
+
+    /// The folders directly in `folder` that a tag is in or below.
+    fn directly_in(&self, folder: &str) -> Vec<PathBuf> {
+        let mut found: Vec<&str> = self
+            .exact
+            .keys()
+            .filter_map(|key| {
+                let beneath = if folder.is_empty() {
+                    key.as_str()
+                } else {
+                    key.strip_prefix(folder)?.strip_prefix(tag_path::SEPARATOR)?
+                };
+                let name = beneath.split(tag_path::SEPARATOR).next().filter(|name| !name.is_empty())?;
+                Some(&key[..key.len() - beneath.len() + name.len()])
+            })
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found.into_iter().map(tag_path::to_relative).collect()
     }
 }
 
-/// Rebuild just the folders the live browser has loaded. Directory listings
-/// include empty folders, while tag rows come from the prepared snapshot.
-struct MaterializedFolderRefresh<'a> {
-    root: &'a Path,
+/// Rebuild just the folders a browser has loaded. The folders in a folder come
+/// from `list`, empty ones too, while tag rows come from the prepared list.
+struct MaterializedFolderRefresh<'a, L> {
     indexed: &'a [TagEntry],
     folders: &'a IndexedFolders,
+    list: L,
     entry_indices: HashMap<&'a str, usize>,
     entries: Vec<TagEntry>,
 }
@@ -1519,14 +2220,15 @@ struct LoadedFolderFlags {
 }
 
 impl LoadedFolderFlags {
-    fn remember(&mut self, nodes: &[TagTreeNode]) {
-        for node in nodes {
-            let flags = (node.children_loaded, node.entries_loaded);
-            let exact = exact_folder_key(&node.rel_path);
-            self.folded.entry(exact.to_ascii_lowercase()).or_insert(flags);
-            self.exact.insert(exact, flags);
-            self.remember(&node.children);
+    fn of(tree: &TreeShape) -> Self {
+        let mut loaded = Self::default();
+        for folder in &tree.folders {
+            let flags = (folder.children_loaded, folder.entries_loaded);
+            let exact = exact_folder_key(&folder.rel_path);
+            loaded.folded.entry(exact.to_ascii_lowercase()).or_insert(flags);
+            loaded.exact.insert(exact, flags);
         }
+        loaded
     }
 
     fn get(&self, folder: &Path) -> Option<(bool, bool)> {
@@ -1538,9 +2240,9 @@ impl LoadedFolderFlags {
     }
 }
 
-impl<'a> MaterializedFolderRefresh<'a> {
-    fn new(root: &'a Path, indexed: &'a [TagEntry], folders: &'a IndexedFolders) -> Self {
-        Self { root, indexed, folders, entry_indices: HashMap::new(), entries: Vec::new() }
+impl<'a, L: FnMut(&Path) -> Result<Vec<TagTreeNode>, String>> MaterializedFolderRefresh<'a, L> {
+    fn new(indexed: &'a [TagEntry], folders: &'a IndexedFolders, list: L) -> Self {
+        Self { indexed, folders, list, entry_indices: HashMap::new(), entries: Vec::new() }
     }
 
     fn direct_entries(&mut self, folder: &Path) -> Vec<usize> {
@@ -1568,24 +2270,14 @@ impl<'a> MaterializedFolderRefresh<'a> {
         indices
     }
 
-    fn directories(&self, folder: &Path) -> Result<TagTree, String> {
-        let mut tree = crate::core::source::build_folder_directory_tree(&self.root.join(folder))
-            .map_err(|error| error.to_string())?;
-        for node in &mut tree.children {
-            node.rel_path = folder.join(&node.rel_path);
-        }
-        Ok(tree)
-    }
-
     /// `folder`'s tree with its own tags, re-expanding the folders `previous`
     /// had loaded.
-    fn tree(&mut self, folder: &Path, previous: &TagTree) -> Result<TagTree, String> {
-        let mut loaded = LoadedFolderFlags::default();
-        loaded.remember(&previous.children);
-        let mut tree = self.directories(folder)?;
-        tree.entries = self.direct_entries(folder);
-        self.restore(&mut tree.children, &loaded)?;
-        Ok(tree)
+    fn tree(&mut self, folder: &Path, previous: &TreeShape) -> Result<TagTree, String> {
+        let loaded = LoadedFolderFlags::of(previous);
+        let mut children = (self.list)(folder)?;
+        let entries = self.direct_entries(folder);
+        self.restore(&mut children, &loaded)?;
+        Ok(TagTree { children, entries })
     }
 
     fn restore(&mut self, nodes: &mut [TagTreeNode], loaded: &LoadedFolderFlags) -> Result<(), String> {
@@ -1596,7 +2288,7 @@ impl<'a> MaterializedFolderRefresh<'a> {
                 node.entries_loaded = true;
             }
             if children_loaded {
-                node.children = self.directories(&node.rel_path)?.children;
+                node.children = (self.list)(&node.rel_path)?;
                 node.children_loaded = true;
                 self.restore(&mut node.children, loaded)?;
             }
@@ -1684,74 +2376,98 @@ pub(in crate::app) fn loose_entry_key_for_canonical_path<'a>(
     })
 }
 
-/// Write what a refresh found into the on-disk indexes, row by row, and read
-/// the references of the tags that changed. Runs on the refresh worker.
-///
-/// A refresh used to hand the whole entry list back to the UI, which dropped
-/// the reference index and spawned a rewrite of every index row, a stat per
-/// tag although the refresh had just taken them all. Only the tags that
-/// changed are touched now.
+/// What a refresh read of the tags that changed, besides their references.
+#[derive(Default)]
+struct ReadValues {
+    values: Vec<(String, TagValues)>,
+    /// Keys of the tags that did not read.
+    unread: Vec<String>,
+}
+
+/// [`persist_changed_rows`] of the folder `tag_source` is.
+#[cfg(test)]
 pub(in crate::app) fn persist_entry_index_changes(
     game: &str,
     root: &Path,
     tag_source: &TagSource,
     mut refresh: EntryIndexRefresh,
 ) -> EntryIndexRefresh {
+    let definitions_root = tag_source.definitions_root().unwrap_or(crate::core::bundled::definitions_root());
+    let tags = crate::core::source::store::tag_kit(tag_source, definitions_root);
+    persist_changed_rows(game, root, &tags, tag_source, &mut refresh, &AtomicBool::new(false));
+    refresh
+}
+
+/// Write what a refresh found into the on-disk index, row by row, and read
+/// the rows of the tags that changed, no others: their references into
+/// `refresh`, their values into the answer. Runs on the refresh worker.
+/// Stopped by `stop`, it leaves the rest as the index has it, for the next
+/// refresh to find.
+fn persist_changed_rows(
+    game: &str,
+    root: &Path,
+    tags: &TagKit,
+    tag_source: &TagSource,
+    refresh: &mut EntryIndexRefresh,
+    stop: &AtomicBool,
+) -> ReadValues {
+    let mut read = ReadValues::default();
+    if refresh.removed_keys.is_empty() && refresh.touched.is_empty() {
+        return read;
+    }
     // One connection for the whole refresh. `None` when the folder has no
-    // index yet, which writes nothing, as the per-tag calls did.
-    let mut writer = if refresh.removed_keys.is_empty() && refresh.touched.is_empty() {
-        None
-    } else {
-        match crate::core::source::EntryIndexWriter::open(game, root) {
-            Ok(writer) => writer,
-            Err(error) => {
-                refresh.errors.push(format!("could not open the index: {error:#}"));
-                None
-            }
+    // index yet, which writes nothing.
+    let mut writer = match EntryIndexWriter::open(game, root) {
+        Ok(writer) => writer,
+        Err(error) => {
+            refresh.errors.push(format!("could not open the index: {error:#}"));
+            None
         }
     };
     for key in &refresh.removed_keys {
         if let Some(writer) = writer.as_mut()
-            && let Err(error) = writer.delete_with_dependencies(key)
+            && let Err(error) = writer.delete_obsolete(key)
         {
             refresh.errors.push(format!("{key}: {error:#}"));
         }
     }
-    // Each tag's row (its fingerprint) and its references go in one
-    // transaction. Written apart with the errors dropped, a failure between
-    // them left a current fingerprint over stale references, and no later
-    // refresh would look at that tag again.
-    // Gathered apart and appended after: the loop borrows `refresh` for its
-    // entries.
-    let mut touched_dependencies = Vec::with_capacity(refresh.touched.len());
-    let mut errors = Vec::new();
-    for entry in refresh.touched_entries() {
-        // Stat before reading: the row's fingerprint must not be newer than
-        // the references it is written with.
-        let stamp = crate::core::source::ReadStamp::take(entry);
-        let references = read_entry_dependencies(tag_source, entry);
-        // References that could not be read leave the old ones in place, so
-        // the row goes in without a fingerprint: a current one would tell the
-        // next refresh the tag is up to date and keep the stale references.
-        let stamp = if references.is_ok() { stamp } else { crate::core::source::ReadStamp::unknown() };
+    let touched: Vec<TagEntry> = refresh.touched_entries().cloned().collect();
+    let parts = RowParts { references: true, values: true };
+    scan_stamped_rows(tags, tag_source, &touched, parts, stop, &|_, _| {}, &mut |at, stamp, row| {
+        let entry = &touched[at];
+        if row.is_ok() && !stamp.still_current(entry) {
+            // Leave both the entry and its link/value rows for the next
+            // refresh. This read cannot describe a stable file.
+            read.unread.push(entry.key.clone());
+            return ControlFlow::Continue(());
+        }
+        // A tag that could not be read leaves its old references in place, so
+        // its row goes in without a fingerprint: a current one would tell the
+        // next refresh that the tag is up to date, and keep the stale ones.
+        let stamp = if row.is_ok() { stamp } else { ReadStamp::unknown() };
+        // A tag's fingerprint goes in with its references and values, in one
+        // transaction: with a failure between them, a current fingerprint
+        // would lie over stale ones and no later refresh look at them again.
         let written = match writer.as_mut() {
-            Some(writer) => writer.upsert_with_dependencies(root, entry, references.as_deref().ok(), stamp),
+            Some(writer) => writer.upsert_with_row(root, entry, row.as_ref().ok(), stamp),
             None => Ok(()),
         };
         if let Err(error) = written {
-            errors.push(format!("{}: {error:#}", entry.display_path));
+            refresh.errors.push(format!("{}: {error:#}", entry.display_path));
         }
-        match references {
-            Ok(references) => touched_dependencies.push((entry.key.clone(), references)),
-            Err(error) => errors.push(format!(
-                "{}: could not read its references: {error}",
-                entry.display_path
-            )),
+        match row {
+            Ok(row) => {
+                refresh.touched_dependencies.push((entry.key.clone(), row.references));
+                read.values.push((entry.key.clone(), row.values));
+            }
+            Err(error) => {
+                refresh.errors.push(format!("{}: could not be read: {error:#}", entry.display_path));
+                read.unread.push(entry.key.clone());
+            }
         }
-    }
-    refresh.errors.append(&mut errors);
-    refresh.touched_dependencies.append(&mut touched_dependencies);
-    refresh
+        ControlFlow::Continue(())
+    });
+    read
 }
 
 impl Model {
@@ -1881,9 +2597,10 @@ mod tests {
             return;
         }
         let entries = kit.entries();
-        let folders = IndexedFolders::new(&entries);
-        let mut rebuild = MaterializedFolderRefresh::new(&root, &entries, &folders);
-        let tree = rebuild.tree(Path::new(""), &TagTree::default()).expect("list the folders");
+        let folders = IndexedFolders::new(&entries, &[]);
+        let list = |folder: &Path| list_direct_child_nodes(&root, folder).map_err(|error| error.to_string());
+        let mut rebuild = MaterializedFolderRefresh::new(&entries, &folders, list);
+        let tree = rebuild.tree(Path::new(""), &TreeShape::of(&TagTree::default())).expect("list the folders");
         assert_eq!(tree.children.len(), 2);
         for node in &tree.children {
             let listed = rebuild.direct_entries(&node.rel_path);
@@ -2020,7 +2737,7 @@ mod tests {
         app.model.kits[0].index_jobs.scan_after_refactor = false;
         app.model.kits[0].scanning_entries = true;
         let stamp = KitStamp { kit: app.model.kits[0].id, generation };
-        app.handle_all_entries_scanned(stamp, Ok(Vec::new()), &ctx);
+        app.handle_all_entries_scanned(stamp, Ok(found(Vec::new())), &ctx);
         assert!(!app.model.kits[0].scanning_entries);
         assert_eq!(app.model.kits[0].generation, generation, "nothing was installed");
         assert!(!app.model.kits[0].source.as_ref().unwrap().complete_scan);
@@ -2060,34 +2777,6 @@ mod tests {
         assert!(app.model.kits[0].parsed_tags.is_empty());
     }
 
-    /// A refresh that saw a definition or option change, appear or go asks
-    /// the shader grid to re-read them; one that saw only other tags does not.
-    #[test]
-    fn a_refresh_notices_render_method_changes() {
-        let entry = |group: &[u8; 4], key: &str| TagEntry {
-            key: key.to_owned(),
-            display_path: key.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
-            group_name: None,
-            location: TagEntryLocation::LooseFile(PathBuf::from(key)),
-        };
-        let refresh = |touched: Vec<TagEntry>, removed: Vec<&str>| EntryIndexRefresh {
-            removed_keys: removed.into_iter().map(str::to_owned).collect(),
-            ..EntryIndexRefresh::all_touched(touched)
-        };
-        assert!(!refresh_touches_render_methods(&refresh(
-            vec![entry(b"hlmt", "file:a.model")],
-            vec!["file:b.weapon"],
-        )));
-        assert!(refresh_touches_render_methods(&refresh(
-            vec![entry(b"rmdf", "file:shaders/shader.render_method_definition")],
-            Vec::new(),
-        )));
-        assert!(refresh_touches_render_methods(&refresh(
-            Vec::new(),
-            vec!["file:shaders/bump.render_method_option"],
-        )));
-    }
 
     #[test]
     fn campaign_evolved_projects_open_on_tags() {
@@ -2309,9 +2998,6 @@ mod tests {
         });
         let before = app.model.kits[0].generation;
         let stamp = app.model.kit_stamp();
-        // Not empty: an empty scan leaves the reference build thinking the
-        // scan is unfinished, and it starts another scan, which bumps the
-        // generation on its own and would hide a missing bump here.
         let scanned = vec![TagEntry {
             key: "file:objects/a.model".to_owned(),
             display_path: "objects/a.model".to_owned(),
@@ -2320,7 +3006,7 @@ mod tests {
             location: TagEntryLocation::LooseFile(root.join("objects/a.model")),
         }];
 
-        app.handle_all_entries_scanned(stamp, Ok(scanned), &egui::Context::default());
+        app.handle_all_entries_scanned(stamp, Ok(found(scanned)), &egui::Context::default());
         assert!(!app.model.kits[0].scanning_entries, "no second scan was started");
 
         std::fs::remove_dir_all(&root).unwrap();
@@ -2410,7 +3096,7 @@ mod tests {
         });
         let stamp = app.model.kit_stamp();
 
-        app.handle_all_entries_scanned(stamp, Ok(Vec::new()), &egui::Context::default());
+        app.handle_all_entries_scanned(stamp, Ok(found(Vec::new())), &egui::Context::default());
 
         std::fs::remove_dir_all(&root).unwrap();
         assert!(!app.model.kits[0].scanning_entries, "no second scan was started");
@@ -2450,7 +3136,7 @@ mod tests {
         app.install_loaded_source(loose(&root));
         assert_eq!(app.model.active, 1, "the other game has focus when the scan lands");
 
-        app.handle_all_entries_scanned(scanned, Ok(Vec::new()), &egui::Context::default());
+        app.handle_all_entries_scanned(scanned, Ok(found(Vec::new())), &egui::Context::default());
 
         std::fs::remove_dir_all(&root).unwrap();
         let index = |app: &Baboon, kit: usize| {
@@ -2459,6 +3145,22 @@ mod tests {
         assert!(index(&app, 0), "the scanned game has its reference index");
         assert!(!index(&app, 1), "the focused game's is untouched");
         assert!(!app.model.kits[1].scanning_entries, "and it was not sent scanning");
+    }
+
+    /// What a scan's worker sends that found `entries`.
+    fn found(entries: Vec<TagEntry>) -> PreparedCatalog {
+        PreparedCatalog::new(entries, &[])
+    }
+
+    /// `refresh` as its worker sends it for the first kit's browser as it is
+    /// now, with the folder on disk listed.
+    fn refreshed(app: &Baboon, refresh: EntryIndexRefresh) -> PreparedEntryIndexRefresh {
+        let kit = &app.model.kits[0];
+        let source = kit.source.as_ref().unwrap();
+        let mut prepared = PreparedEntryIndexRefresh::new(refresh);
+        let shape = BrowserShape::of(source, kit, &app.views[kit.id].browser);
+        prepared.catalog.list_browser(source.source.loose_root().unwrap(), shape);
+        prepared
     }
 
     fn sound(path: &str) -> TagEntry {
@@ -2563,7 +3265,7 @@ mod tests {
         let scan = || crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
         let refresh = EntryIndexRefresh::of;
         let source_session = app.model.kits[0].source_session;
-        let result = Ok(PreparedEntryIndexRefresh::new(refresh(scan(), false)));
+        let result = Ok(refreshed(&app, refresh(scan(), false)));
         app.handle_entry_index_refreshed(stamp, source_session, result, &ctx);
         let source = app.model.kits[0].source.as_mut().unwrap();
         assert!(source.tree.children.iter().any(|node| node.label == "empty_new_folder"));
@@ -2583,24 +3285,214 @@ mod tests {
         assert!(app.views[kit_id].browser.home_view().selected_tag.is_none());
     }
 
-    /// A refresh that finds files gone rebuilds the favourites it lists, so
-    /// one deleted outside Baboon does not stay in Favorites.
+    /// A refresh that finds files gone takes them out of the favorites and
+    /// recents, listed and saved, so one deleted outside Baboon does not stay
+    /// there. The others stay, and so does one no index ever listed.
     #[test]
-    fn an_index_refresh_that_removes_tags_refreshes_the_favourites() {
-        let (mut app, cleanup, _tag) = lazy_shader_kit(false);
+    fn an_index_refresh_that_removes_tags_takes_them_out_of_favorites_and_recents() {
+        let (mut app, cleanup, tag) = lazy_shader_kit(false);
         let root = cleanup.to_path_buf();
         let ctx = egui::Context::default();
-        let gone = TagEntry {
-            key: crate::core::tag_key::file_entry_key(&root.join("gone.shader")),
-            display_path: "gone.shader".to_owned(),
-            group_tag: u32::from_be_bytes(*b"rmsh"),
-            group_name: Some("shader".into()),
-            location: TagEntryLocation::LooseFile(root.join("gone.shader")),
-        };
-        app.model.kits[0].active_favorite_entries = vec![gone];
+        std::fs::write(root.join("gone.shader"), tag.write_to_bytes().unwrap()).unwrap();
+        let scan = || crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
+        app.apply_entry_index_refresh(0, EntryIndexRefresh::changed(scan()), &ctx);
+        let listed = scan();
+        let entry = |name: &str| listed.iter().find(|entry| entry.display_path == name).unwrap().clone();
+        let kept = entry(r"objects\characters\brute\brute.shader");
+        let gone = entry("gone.shader");
+        let mut hidden = gone.clone();
+        hidden.key = file_entry_key(&root.join(".hidden").join("gone.shader"));
+        app.model.kits[0].active_favorite_entries = vec![kept.clone(), gone.clone(), hidden.clone()];
+        let kit_id = app.model.kits[0].id;
+        app.views[kit_id].browser.recent_entries = vec![gone.clone(), kept.clone()];
+        let kept_path = Path::new("objects").join("characters").join("brute").join("brute.shader");
+        app.model.prefs.editing_kit_favorites = vec![crate::app::prefs::EditingKitFavorites {
+            tags_root: root.clone(),
+            tags: vec![PathBuf::from("gone.shader"), kept_path.clone()],
+            folders: Vec::new(),
+        }];
+        app.model.prefs.editing_kit_recents = vec![crate::app::prefs::EditingKitRecents {
+            tags_root: root.clone(),
+            tags: vec![PathBuf::from("gone.shader"), kept_path.clone()],
+        }];
+
+        std::fs::remove_file(root.join("gone.shader")).unwrap();
+        app.apply_entry_index_refresh(0, EntryIndexRefresh { removed: 1, ..EntryIndexRefresh::changed(scan()) }, &ctx);
+
+        let keys = |entries: &[TagEntry]| entries.iter().map(|entry| entry.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keys(&app.model.kits[0].active_favorite_entries), [kept.key.clone(), hidden.key]);
+        assert!(!app.model.kits[0].favorite_keys.contains(&gone.key));
+        assert_eq!(keys(&app.views[kit_id].browser.recent_entries), [kept.key]);
+        assert_eq!(app.model.prefs.editing_kit_favorites[0].tags, [kept_path.clone()]);
+        assert_eq!(app.model.prefs.editing_kit_recents[0].tags, [kept_path]);
+    }
+
+    /// The trees a worker made go in without the folder being read again: it
+    /// is gone from the disk by then, and the browser shows what the worker
+    /// saw. The kit's number moves once, and a refresh that finds the same
+    /// again moves nothing.
+    #[test]
+    fn an_install_moves_the_workers_trees_and_reads_no_folder() {
+        let (mut app, cleanup, _tag) = lazy_shader_kit(false);
+        let root = cleanup.to_path_buf();
+        {
+            let source = app.model.kits[0].source.as_mut().unwrap();
+            let node = find_tree_node_mut(&mut source.tree.children, "objects").unwrap();
+            crate::core::source::load_folder_node_entries(&root, node, &mut source.entries, &source.names).unwrap();
+        }
+        std::fs::create_dir_all(root.join("objects").join("empty")).unwrap();
         let scan = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        app.apply_entry_index_refresh(0, EntryIndexRefresh { removed: 1, ..EntryIndexRefresh::changed(scan) }, &ctx);
-        assert!(app.model.kits[0].active_favorite_entries.is_empty());
+        let first = refreshed(&app, EntryIndexRefresh::changed(scan.clone())).catalog;
+        std::fs::remove_dir_all(root.join("objects")).unwrap();
+        let before = app.model.kits[0].generation;
+        app.install_catalog(0, first);
+        assert_eq!(app.model.kits[0].generation, before + 1);
+        let source = app.model.kits[0].source.as_mut().unwrap();
+        let node = find_tree_node_mut(&mut source.tree.children, "objects").unwrap();
+        assert!(node.children.iter().any(|child| child.label == "empty"));
+
+        // The same entries and folders again, as the browser shows them now.
+        std::fs::create_dir_all(root.join("objects").join("empty")).unwrap();
+        std::fs::create_dir_all(root.join("objects").join("characters")).unwrap();
+        let again = refreshed(&app, EntryIndexRefresh::changed(scan)).catalog;
+        app.install_catalog(0, again);
+        assert_eq!(app.model.kits[0].generation, before + 1, "nothing came or went");
+    }
+
+    /// A tag read again by a refresh gets its new row. One saved here while
+    /// the refresh ran keeps the row the save gave it, and every other row
+    /// stays.
+    #[test]
+    fn a_refresh_changes_the_rows_of_the_tags_it_read_and_no_others() {
+        let (mut app, _cleanup, _tag) = lazy_shader_kit(false);
+        let values = |text: &str| TagValues { text: DeflatedText::of(text), ..TagValues::default() };
+        let row = |text: &str| crate::core::source::KitTagRow { references: Vec::new(), values: values(text) };
+        let entries = vec![sound("changed"), sound("gone"), sound("kept"), sound("saved"), sound("unread")];
+        // A group whose values are read, so that a missing row counts.
+        let entries: Vec<TagEntry> = entries
+            .into_iter()
+            .map(|entry| TagEntry { group_tag: u32::from_be_bytes(*b"rmsh"), ..entry })
+            .collect();
+        for entry in &entries {
+            app.model.kits[0].set_tag_row(&entry.key, row("before"));
+        }
+        app.model.kits[0].index_jobs.refreshing = true;
+        app.model.kits[0].set_tag_row("saved", row("by the save"));
+        let changed_meanwhile = std::mem::take(&mut app.model.kits[0].index_jobs.rows_changed_during_refresh);
+        app.model.kits[0].index_jobs.refreshing = false;
+        let rows = RefreshedRows {
+            removed: vec!["gone".to_owned()],
+            values: vec![("changed".to_owned(), values("after")), ("saved".to_owned(), values("too old"))],
+            unread: vec!["unread".to_owned()],
+            ..RefreshedRows::default()
+        };
+
+        app.take_refreshed_rows(0, rows, &changed_meanwhile);
+
+        let kit = &app.model.kits[0];
+        let unknown: Vec<&str> = kit.values.unknown(&entries).map(|entry| entry.key.as_str()).collect();
+        assert_eq!(unknown, ["gone", "unread"]);
+        assert_eq!(kit.values.unreadable(), 1);
+        let known = kit.values.snapshot();
+        assert_eq!(known.may_contain("changed", "after"), Some(true));
+        assert_eq!(known.may_contain("saved", "by the save"), Some(true));
+        assert_eq!(known.may_contain("kept", "before"), Some(true));
+    }
+
+    /// With no watch to report it, a change the refresh found is told to
+    /// everybody, and the row it read of the changed file stays known.
+    #[test]
+    fn a_change_only_the_refresh_found_is_told_and_keeps_its_row() {
+        use crate::app::loose_fixture::{LooseKit, app, ctx};
+        let kit = LooseKit::new("refresh-tells", "halo3_mcc");
+        let file = kit.write_mcc(r"objects\crate", "shader", |_| {});
+        let mut app = app();
+        kit.install(&mut app);
+        let key = kit.key(r"objects\crate.shader");
+        let tags = app.model.kits[0].source.as_ref().unwrap().tags.clone();
+        let text = DeflatedText::of("after");
+        let mut rows = RefreshedRows {
+            values: vec![(key.clone(), TagValues { text, ..TagValues::default() })],
+            changes: written_changes(&tags, &[file], ChangeCause::Disk),
+            ..RefreshedRows::default()
+        };
+        assert_eq!(rows.changes.len(), 1);
+
+        app.tell_what_the_watch_missed(0, &mut rows);
+        app.take_refreshed_rows(0, rows, &HashSet::new());
+        assert!(!app.model.kits[0].index_jobs.rows_read_with_change.is_empty());
+        app.publish_changes(&ctx());
+
+        assert!(app.model.kits[0].index_jobs.rows_read_with_change.is_empty(), "the kit was told");
+        assert_eq!(app.model.kits[0].values.snapshot().may_contain(&key, "after"), Some(true));
+    }
+
+    /// Two kits that are due refresh one after the other, the one in front
+    /// first, and one that was asked for directly waits as well.
+    #[test]
+    fn one_kit_refreshes_at_a_time() {
+        let kits = ["refresh-front", "refresh-behind"].map(|name| {
+            let kit = crate::app::loose_fixture::LooseKit::new(name, "halo3_mcc");
+            kit.write_mcc(r"objects\crate", "weapon", |_| {});
+            kit
+        });
+        let mut app = Baboon::for_test();
+        for (index, kit) in kits.iter().enumerate() {
+            if index > 0 {
+                app.add_kit();
+            }
+            let mut source = kit.source();
+            source.complete_scan = true;
+            app.install_loaded_source(source);
+        }
+        let ctx = egui::Context::default();
+        app.model.active = 1;
+        for kit in &mut app.model.kits {
+            kit.index_jobs = IndexJobs::default();
+        }
+        app.maybe_refresh_entry_index(&ctx);
+        assert!(app.model.kits[1].index_jobs.refreshing, "the kit in front goes first");
+        assert!(!app.model.kits[0].index_jobs.refreshing);
+        app.begin_refresh_entry_index_in(0, &ctx);
+        assert!(!app.model.kits[0].index_jobs.refreshing, "asked for, it waits too");
+
+        app.model.kits[0].index_jobs.next_refresh_at = f64::INFINITY;
+        app.model.kits[1].index_jobs.refreshing = false;
+        app.model.kits[1].index_jobs.next_refresh_at = f64::INFINITY;
+        app.maybe_refresh_entry_index(&ctx);
+        assert!(app.model.kits[0].index_jobs.refreshing, "and starts when the other has ended");
+    }
+
+    /// The window coming back does not start the refreshes that fell due
+    /// while it was away: they wait a moment, for the pages on screen.
+    #[test]
+    fn a_due_refresh_waits_a_moment_after_the_window_has_the_focus_back() {
+        let kit = crate::app::loose_fixture::LooseKit::new("refresh-after-focus", "halo3_mcc");
+        kit.write_mcc(r"objects\crate", "weapon", |_| {});
+        let mut source = kit.source();
+        source.complete_scan = true;
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(source);
+        app.model.kits[0].index_jobs = IndexJobs::default();
+        app.model.kits[0].index_jobs.next_refresh_at = f64::INFINITY;
+        let ctx = egui::Context::default();
+        let frame = |app: &mut Baboon, time: f64, focused: bool| {
+            let viewport = egui::ViewportInfo { focused: Some(focused), ..Default::default() };
+            let input = egui::RawInput {
+                time: Some(time),
+                viewports: std::iter::once((egui::ViewportId::ROOT, viewport)).collect(),
+                ..Default::default()
+            };
+            let _ = crate::app::run_ui_test(&ctx, input, |_| app.maybe_refresh_entry_index(&ctx));
+        };
+        frame(&mut app, 10.0, false);
+        app.model.kits[0].index_jobs.next_refresh_at = 20.0;
+        frame(&mut app, 60.0, true);
+        assert!(!app.model.kits[0].index_jobs.refreshing, "not in the frame the window comes back in");
+        frame(&mut app, 60.5, true);
+        assert!(!app.model.kits[0].index_jobs.refreshing);
+        frame(&mut app, 61.5, true);
+        assert!(app.model.kits[0].index_jobs.refreshing, "a moment later");
     }
 
     #[test]
@@ -2612,7 +3504,7 @@ mod tests {
         let refresh = EntryIndexRefresh::of;
         let stamp = app.model.kit_stamp();
         let source_session = app.model.kits[0].source_session;
-        let result = Ok(PreparedEntryIndexRefresh::new(refresh(scan(), true)));
+        let result = Ok(refreshed(&app, refresh(scan(), true)));
         // The user loads folders and opens a pane while the prepared result
         // is in flight. Publication must use those live trees.
         {

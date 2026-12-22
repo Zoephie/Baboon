@@ -542,7 +542,10 @@ pub(crate) fn retain_loaded_folder_entries(
     remap(&mut tree.entries, &mut tree.children, &indices);
 }
 
-fn list_direct_child_nodes(root: &Path, rel_path: &Path) -> Result<Vec<TagTreeNode>> {
+/// The folders directly in `rel_path` as nodes nothing is loaded in yet, with
+/// their paths from `root`. It lists the directory, so a caller whose folders
+/// may be on a slow disk asks from a worker.
+pub(crate) fn list_direct_child_nodes(root: &Path, rel_path: &Path) -> Result<Vec<TagTreeNode>> {
     let rel_path: PathBuf = rel_path.components().collect();
     let folder = root.join(&rel_path);
     let mut children = Vec::new();
@@ -555,10 +558,17 @@ fn list_direct_child_nodes(root: &Path, rel_path: &Path) -> Result<Vec<TagTreeNo
             continue;
         }
         let label = item.file_name().to_string_lossy().into_owned();
-        children.push(build_folder_node(rel_path.join(label)));
+        children.push(rel_path.join(label));
     }
-    children.sort_by_cached_key(|a| natural_key(&a.label));
-    Ok(children)
+    Ok(folder_nodes(children))
+}
+
+/// A node with nothing loaded in it for each of `folders`, in the order the
+/// browser lists them.
+pub(crate) fn folder_nodes(folders: impl IntoIterator<Item = PathBuf>) -> Vec<TagTreeNode> {
+    let mut nodes: Vec<TagTreeNode> = folders.into_iter().map(build_folder_node).collect();
+    nodes.sort_by_cached_key(|node| natural_key(&node.label));
+    nodes
 }
 
 fn build_folder_node(rel_path: PathBuf) -> TagTreeNode {

@@ -5,6 +5,10 @@ use super::*;
 use crate::app::tag_ops::new_tag::new_container_template_bytes;
 use crate::app::tag_ops::new_tag::container_rel_to_package_path;
 use crate::app::tag_ops::duplicate::resolve_source_uasset;
+use crate::core::document::ContentStamp;
+use crate::core::source::rows::{KitTagRow, RowParts, row_of};
+use crate::core::source::store;
+use blam_tags::{MountId, TagVersion};
 
 impl Baboon {
     /// Export a container tag, renamed, as a higher-priority override
@@ -142,7 +146,10 @@ impl Baboon {
         self.spawn_job(
             move || {
                 let built = build_new_container(&write, payload, &staging);
-                let NewContainerWrite { purpose, output, .. } = write;
+                let NewContainerWrite { mut purpose, output, .. } = write;
+                if built.is_ok() {
+                    purpose.make_row();
+                }
                 WorkerMessage::NewContainerWritten {
                     purpose,
                     output,
@@ -207,12 +214,10 @@ impl Baboon {
                 ));
             }
             (NewContainerPurpose::RenameExport, Err(e)) => self.model.error(format!("Export failed: {e}")),
-            (NewContainerPurpose::SaveNew { kit, key, stamp, in_place }, Ok(())) => {
-                if let Some(kit) = self.model.resolve_kit(*kit)
-                    && let Some(doc) = self.model.kits[kit].parsed_tags.get_mut(key)
-                    && doc.content_stamp() == *stamp
-                {
-                    doc.mark_saved();
+            (NewContainerPurpose::SaveNew { kit, key, stamp, tag, row, in_place, .. }, Ok(())) => {
+                if let Some(kit) = self.model.resolve_kit(*kit) {
+                    let stored = self.version_in_package(kit, key, output);
+                    self.document_saved(kit, key, *stamp, stored, Arc::clone(tag), row.clone());
                 }
                 let stem = output.file_stem().and_then(|s| s.to_str()).unwrap_or("mod");
                 self.model.info(if *in_place {
@@ -239,8 +244,8 @@ impl Baboon {
         let Some((job, lease, tag)) = self.prepare_in_place_overwrite(key) else {
             return;
         };
-        let written = run_in_place_overwrite(&job, &tag);
-        self.release_in_place_lease(lease, written.outcome());
+        let mut written = run_in_place_overwrite(&job, tag);
+        self.release_overwrite_lease(&job, lease, &mut written);
         self.finish_in_place_overwrite(&job, written);
     }
 
@@ -258,10 +263,7 @@ impl Baboon {
             &self.tx,
             ctx,
             move || {
-                let written = run_in_place_overwrite(&job, &tag);
-                // Dropped here, not with the message: the document's next
-                // edit then copies nothing.
-                drop(tag);
+                let written = run_in_place_overwrite(&job, tag);
                 WorkerMessage::InPlaceOverwriteFinished {
                     job: Box::new(job),
                     lease,
@@ -287,17 +289,50 @@ impl Baboon {
         &mut self,
         job: &InPlaceOverwriteJob,
         lease: ContainerLeaseId,
-        written: InPlaceOverwrite,
+        mut written: InPlaceOverwrite,
     ) {
         if let Some(running) =
             self.mods.in_place_saves_running.iter().position(|kit| *kit == job.stamp.kit)
         {
             self.mods.in_place_saves_running.swap_remove(running);
         }
-        if let Some(lease) = self.take_container_write_lease(lease) {
-            self.release_in_place_lease(lease, written.outcome());
-        }
+        let Some(lease) = self.take_container_write_lease(lease) else { return };
+        self.release_overwrite_lease(job, lease, &mut written);
         self.finish_in_place_overwrite(job, written);
+    }
+
+    /// Give back the lease of the overwrite `job`, which tells every
+    /// workspace on this container what it did to the tags in it. The one
+    /// whose document was written hears of that tag from
+    /// [`Self::document_saved`], which a failed write never reaches.
+    fn release_overwrite_lease(
+        &mut self, job: &InPlaceOverwriteJob, mut lease: ContainerWriteLease, written: &mut InPlaceOverwrite,
+    ) {
+        lease.note_rewritten_tag(&job.rel_path, written.write.is_ok().then_some(job.stamp.kit));
+        if let Some(Ok(archive)) = written.reopened.take() {
+            lease.use_reopened_archive(archive);
+        }
+        let report = self.release_in_place_lease(lease, written.outcome());
+        if !report.reopen_failures.is_empty() {
+            written.reopened = Some(Err(report.reopen_failures.join("; ")));
+        }
+    }
+
+    /// The version of the tag `key` in kit `kit`, now that its package
+    /// `utoc` was written: what the kit's reader says, so that the document
+    /// and whoever reads the saved tag agree, or, for a package the kit does
+    /// not mount, the package file's own.
+    fn version_in_package(&self, kit: usize, key: &str, utoc: &Path) -> TagVersion {
+        let kit = &self.model.kits[kit];
+        kit.source
+            .as_ref()
+            .zip(kit.entry_for_key(key))
+            .map(|(source, entry)| source.tags.store().backend().tag_version(&store::tag_file_name(&source.source, entry)))
+            .filter(|version| matches!(version, TagVersion::Packed(_)))
+            .unwrap_or_else(|| {
+                TagFileStamp::of_file(utoc)
+                    .map_or(TagVersion::Missing, |stamp| TagVersion::Packed(MountId::of(utoc, &stamp)))
+            })
     }
 
     /// Everything the in-place overwrite needs from the UI thread: the
@@ -335,8 +370,7 @@ impl Baboon {
             self.model.error(format!("Failed to serialize tag: {e}"));
             return None;
         }
-        let (tag, stamp) = doc.share();
-        let dirty_revision = stamp.revision;
+        let (tag, content) = doc.share();
         let (root, containers) = {
             let Some(source) = self.model.source() else {
                 self.model.warning("No source loaded");
@@ -371,7 +405,8 @@ impl Baboon {
             InPlaceOverwriteJob {
                 stamp: self.model.kit_stamp(),
                 key: key.to_owned(),
-                dirty_revision,
+                content,
+                group_tag: entry.group_tag,
                 root,
                 containers,
                 container_idx,
@@ -387,24 +422,27 @@ impl Baboon {
     /// if it was not edited while the write ran: the bytes on disk are the
     /// document as it was shared before it started.
     pub(in crate::app) fn finish_in_place_overwrite(&mut self, job: &InPlaceOverwriteJob, written: InPlaceOverwrite) {
-        if let Err(e) = written.write {
-            // A mod exported by an older build carries the tag alone, so there
-            // is no `.uasset` chunk to rewrite the declared length into and
-            // nothing can be added to a container in place.
-            let hint = if e.contains("no paired .uasset") {
-                " — export this mod again instead of saving into it"
-            } else {
-                ""
-            };
-            self.model.error(format!("Overwrite failed: {e}{hint}"));
-            return;
-        }
+        let saved = match written.write {
+            Ok(saved) => saved,
+            Err(e) => {
+                // A mod exported by an older build carries the tag alone, so there
+                // is no `.uasset` chunk to rewrite the declared length into and
+                // nothing can be added to a container in place.
+                let hint = if e.contains("no paired .uasset") {
+                    " — export this mod again instead of saving into it"
+                } else {
+                    ""
+                };
+                self.model.error(format!("Overwrite failed: {e}{hint}"));
+                return;
+            }
+        };
         // By kit, not by generation: the write has happened whatever bumped
         // the generation meanwhile (Export Mod mounting a new mod does), and
         // dropping the reopened archive then would leave the kit reading the
         // TOC from before the save. Neither step below needs the generation:
         // the archive goes only onto the container with this file, and the
-        // document is marked saved only if its revision has not moved.
+        // document is marked saved only if its content has not moved.
         let Some(kit) = self.model.resolve_kit(job.stamp.kit) else {
             self.model.warning(format!(
                 "Saved into {}, but the workspace closed meanwhile",
@@ -412,26 +450,24 @@ impl Baboon {
             ));
             return;
         };
-        let mut reload_error = None;
-        match written.reopened {
-            Some(Ok(archive)) => {
-                // Only onto the container the write was for.
-                if let Some(source) = self.model.kits[kit].source.as_mut()
-                    && let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source
-                    && let Some(m) = containers.get_mut(job.container_idx)
-                    && m.utoc_path == job.utoc_path
-                {
-                    m.archive = std::sync::Arc::new(archive);
-                }
-            }
-            Some(Err(error)) => reload_error = Some(error),
-            None => {}
-        }
-        if let Some(doc) = self.model.kits[kit].parsed_tags.get_mut(&job.key)
-            && doc.dirty.revision() == job.dirty_revision
+        let disk = TagFileStamp::of_file(&job.utoc_path)
+            .map_or(TagVersion::Missing, |stamp| TagVersion::Packed(MountId::of(&job.utoc_path, &stamp)));
+        let stored = self.version_in_package(kit, &job.key, &job.utoc_path);
+        let still_owns_entry = self.model.kits[kit].source.as_ref().is_some_and(|source| {
+            self.model.kits[kit].entry_for_key(&job.key).is_some_and(|entry| {
+                let TagEntryLocation::Container { container, rel_path } = &entry.location else { return false };
+                *rel_path == job.rel_path
+                    && crate::core::source::mounted_containers_at(&source.source, &job.utoc_path).contains(container)
+            })
+        });
+        if still_owns_entry && stored.same(&disk) {
+            self.document_saved(kit, &job.key, job.content, stored, saved.tag, Some(saved.row));
+        } else if self.model.kits[kit].source.is_none()
+            && let Some(doc) = self.model.kits[kit].parsed_tags.get_mut(&job.key)
         {
-            doc.mark_saved();
+            doc.mark_saved(job.content, disk);
         }
+        let reload_error = written.reopened.and_then(Result::err);
         self.model.set_status(match reload_error {
             Some(e) => Status::error(format!(
                 "Saved into {}, but reloading the pak failed: {e}",
@@ -456,12 +492,15 @@ impl Baboon {
     /// document's dirty flag. Ctrl+S uses
     /// [`Self::begin_save_new_container_tag`].
     pub(in crate::app) fn save_new_container_tag(&mut self, key: &str) {
-        let Some((write, payload)) = self.prepare_new_container_save(key) else {
+        let Some((mut write, payload)) = self.prepare_new_container_save(key) else {
             return;
         };
         let written = self.write_replacing_container(&write.output, |staging| {
             build_new_container(&write, payload, staging)
         });
+        if written.is_ok() {
+            write.purpose.make_row();
+        }
         self.report_new_container_write(&write.purpose, &write.output, written.map(drop));
     }
 
@@ -496,9 +535,9 @@ impl Baboon {
             self.model.warning("Load the tag before saving");
             return None;
         };
-        let stamp = doc.content_stamp();
+        let (tag, stamp) = doc.share();
         let payload = if matches!(template, NewContainerTemplate::Derived { .. }) {
-            match doc.tag().write_to_bytes() {
+            match tag.write_to_bytes() {
                 Ok(b) => ContainerTagPayload::Bytes(b),
                 Err(e) => {
                     self.model.error(format!("Failed to serialize tag: {e}"));
@@ -506,11 +545,11 @@ impl Baboon {
                 }
             }
         } else {
-            if let Err(e) = doc.tag().check_writable() {
+            if let Err(e) = tag.check_writable() {
                 self.model.error(format!("Failed to serialize tag: {e}"));
                 return None;
             }
-            ContainerTagPayload::Shared(doc.share().0)
+            ContainerTagPayload::Shared(Arc::clone(&tag))
         };
         let template = {
             let Some(source) = self.model.source() else {
@@ -570,6 +609,9 @@ impl Baboon {
                     kit: self.model.active_kit_id(),
                     key: key.to_owned(),
                     stamp,
+                    tag,
+                    group_tag: *group_tag,
+                    row: None,
                     in_place,
                 },
             },
@@ -614,16 +656,37 @@ pub(in crate::app) struct NewContainerWrite {
 #[derive(Clone, Debug)]
 pub(in crate::app) enum NewContainerPurpose {
     /// Save of the brand-new tag `key` in kit `kit`: clean once written if
-    /// its document still holds `stamp`. `in_place` says the output is
-    /// inside the game's own Paks tree.
+    /// its document still holds `stamp`, whose contents `tag` is.
     SaveNew {
         kit: KitId,
         key: String,
-        stamp: crate::core::document::ContentStamp,
+        stamp: ContentStamp,
+        tag: Arc<TagFile>,
+        group_tag: u32,
+        /// What the kit keeps of the tag, once [`Self::make_row`] made it.
+        row: Option<KitTagRow>,
+        /// The output is inside the game's own Paks tree.
         in_place: bool,
     },
     /// Rename of a shipped tag, exported as an override.
     RenameExport,
+}
+
+impl NewContainerPurpose {
+    /// Make the kit's row of a saved new tag while its container is written,
+    /// on the thread that writes it.
+    fn make_row(&mut self) {
+        match self {
+            Self::SaveNew { tag, group_tag, row, .. } => *row = Some(row_of_container_tag(tag, *group_tag)),
+            Self::RenameExport => {}
+        }
+    }
+}
+
+/// The kit's row of a tag written into a container, its references and its
+/// searchable text. Only Campaign Evolved keeps tags in containers.
+fn row_of_container_tag(tag: &TagFile, group_tag: u32) -> KitTagRow {
+    row_of(tag, group_tag, Some(GameId::CampaignEvolved), RowParts { references: true, values: true })
 }
 
 /// Serialize `payload` and build `write`'s container at `staging`. No UI
@@ -653,8 +716,9 @@ fn build_new_container(write: &NewContainerWrite, payload: ContainerTagPayload, 
 pub(in crate::app) struct InPlaceOverwriteJob {
     stamp: KitStamp,
     key: String,
-    /// The document's dirty revision when it was shared for the write.
-    dirty_revision: u64,
+    /// The document and its contents as they were shared for the write.
+    content: ContentStamp,
+    group_tag: u32,
     root: PathBuf,
     containers: Vec<crate::core::source::MountedContainer>,
     container_idx: usize,
@@ -662,9 +726,15 @@ pub(in crate::app) struct InPlaceOverwriteJob {
     rel_path: String,
 }
 
+/// The tag an in-place overwrite wrote, and what the kit keeps of it.
+struct OverwrittenTag {
+    tag: Arc<TagFile>,
+    row: KitTagRow,
+}
+
 /// What an in-place overwrite did.
 pub(in crate::app) struct InPlaceOverwrite {
-    write: Result<(), String>,
+    write: Result<OverwrittenTag, String>,
     /// The container reopened after a successful write, so later reads see it.
     reopened: Option<Result<blam_tags::iostore::IoStoreArchive, String>>,
     /// Whether the container's files may have changed.
@@ -681,9 +751,10 @@ impl InPlaceOverwrite {
     }
 }
 
-/// Serialize `tag`, write it into its container and reopen it. No UI state:
-/// runs on a worker, or inline for the close prompt.
-pub(in crate::app) fn run_in_place_overwrite(job: &InPlaceOverwriteJob, tag: &TagFile) -> InPlaceOverwrite {
+/// Serialize `tag`, write it into its container and reopen it, and make the
+/// kit's row of the tag. No UI state: runs on a worker, or inline for the
+/// close prompt.
+pub(in crate::app) fn run_in_place_overwrite(job: &InPlaceOverwriteJob, tag: Arc<TagFile>) -> InPlaceOverwrite {
     // `prepare_in_place_overwrite` checked it serializes, so a failure here
     // touched nothing and reads as a failed overwrite.
     let bytes = match tag.write_to_bytes() {
@@ -708,13 +779,14 @@ pub(in crate::app) fn run_in_place_overwrite(job: &InPlaceOverwriteJob, tag: &Ta
         &bytes,
     )
     .map_err(|error| error.to_string());
+    drop(bytes);
     let touched = write.is_ok();
     let reopened = touched.then(|| {
         crate::core::source::reopen_container_archive(&job.root, &job.containers, job.container_idx)
             .map_err(|error| error.to_string())
     });
     InPlaceOverwrite {
-        write,
+        write: write.map(|()| OverwrittenTag { row: row_of_container_tag(&tag, job.group_tag), tag }),
         reopened,
         touched,
     }
@@ -761,11 +833,16 @@ mod tests {
     use crate::app::mods::in_place::InPlaceOverwrite;
     use crate::app::mods::in_place::InPlaceOverwriteJob;
 
-    fn job(app: &Baboon, dirty_revision: u64) -> InPlaceOverwriteJob {
+    fn camera_track() -> TagFile {
+        TagFile::new(crate::app::test_definition_path("halo4_mcc/camera_track.json")).unwrap()
+    }
+
+    fn job(app: &Baboon, content: ContentStamp) -> InPlaceOverwriteJob {
         InPlaceOverwriteJob {
             stamp: app.model.kit_stamp(),
             key: "tag".to_owned(),
-            dirty_revision,
+            content,
+            group_tag: u32::from_be_bytes(*b"trak"),
             root: PathBuf::new(),
             containers: Vec::new(),
             container_idx: 0,
@@ -774,9 +851,10 @@ mod tests {
         }
     }
 
-    fn saved() -> InPlaceOverwrite {
+    fn saved(app: &Baboon) -> InPlaceOverwrite {
+        let tag = app.model.kits[0].parsed_tags["tag"].share().0;
         InPlaceOverwrite {
-            write: Ok(()),
+            write: Ok(OverwrittenTag { tag, row: KitTagRow::default() }),
             reopened: None,
             touched: true,
         }
@@ -785,8 +863,7 @@ mod tests {
     /// A new tag in kit 0 under "tag", and a container write for it whose
     /// wrapper is no package, so the build fails.
     fn failing_new_container_write(app: &mut Baboon, name: &str, purpose: impl FnOnce(&Baboon) -> NewContainerPurpose) -> (NewContainerWrite, ContainerTagPayload, PathBuf) {
-        let tag = TagFile::new(crate::app::test_definition_path("halo4_mcc/camera_track.json")).unwrap();
-        app.model.kits[0].parsed_tags.insert("tag".to_owned(), TagDocument::modified(tag));
+        app.model.kits[0].parsed_tags.insert("tag".to_owned(), TagDocument::modified(camera_track()));
         let folder = crate::core::test_kits::unique_temp_dir(name);
         let write = NewContainerWrite {
             template: vec![0xEE; 16],
@@ -808,10 +885,14 @@ mod tests {
         use crate::app::loose_fixture::pump_until;
         let mut app = Baboon::for_test();
         let (write, payload, folder) = failing_new_container_write(&mut app, "new-container-worker", |app| {
+            let (tag, stamp) = app.model.kits[0].parsed_tags["tag"].share();
             NewContainerPurpose::SaveNew {
                 kit: app.model.active_kit_id(),
                 key: "tag".to_owned(),
-                stamp: app.model.kits[0].parsed_tags["tag"].content_stamp(),
+                stamp,
+                tag,
+                group_tag: u32::from_be_bytes(*b"trak"),
+                row: None,
                 in_place: false,
             }
         });
@@ -854,29 +935,20 @@ mod tests {
     #[test]
     fn a_tag_edited_during_its_save_stays_dirty() {
         let mut app = Baboon::for_test();
-        let tag = TagFile::new(crate::app::test_definition_path(
-            "halo4_mcc/camera_track.json",
-        ))
-        .unwrap();
         app.model.kits[0]
             .parsed_tags
-            .insert("tag".to_owned(), TagDocument::modified(tag));
-        let at_save = app.model.kits[0].parsed_tags["tag"].dirty.revision();
+            .insert("tag".to_owned(), TagDocument::modified(camera_track()));
+        let at_save = app.model.kits[0].parsed_tags["tag"].content_stamp();
 
-        app.model.kits[0]
-            .parsed_tags
-            .get_mut("tag")
-            .unwrap()
-            .dirty
-            .touch();
-        app.finish_in_place_overwrite(&job(&app, at_save), saved());
+        app.model.kits[0].parsed_tags.get_mut("tag").unwrap().test_touch();
+        app.finish_in_place_overwrite(&job(&app, at_save), saved(&app));
         assert!(
             app.model.kits[0].parsed_tags["tag"].dirty.is_set(),
             "edited mid-save"
         );
 
-        let now = app.model.kits[0].parsed_tags["tag"].dirty.revision();
-        app.finish_in_place_overwrite(&job(&app, now), saved());
+        let now = app.model.kits[0].parsed_tags["tag"].content_stamp();
+        app.finish_in_place_overwrite(&job(&app, now), saved(&app));
         assert!(
             !app.model.kits[0].parsed_tags["tag"].dirty.is_set(),
             "saved as it stands"
@@ -888,17 +960,13 @@ mod tests {
     #[test]
     fn a_save_lands_after_the_generation_moves() {
         let mut app = Baboon::for_test();
-        let tag = TagFile::new(crate::app::test_definition_path(
-            "halo4_mcc/camera_track.json",
-        ))
-        .unwrap();
         app.model.kits[0]
             .parsed_tags
-            .insert("tag".to_owned(), TagDocument::modified(tag));
-        let at_save = app.model.kits[0].parsed_tags["tag"].dirty.revision();
+            .insert("tag".to_owned(), TagDocument::modified(camera_track()));
+        let at_save = app.model.kits[0].parsed_tags["tag"].content_stamp();
         let job = job(&app, at_save);
-        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
-        app.finish_in_place_overwrite(&job, saved());
+        app.model.kits[0].entries_changed();
+        app.finish_in_place_overwrite(&job, saved(&app));
         assert!(
             !app.model.kits[0].parsed_tags["tag"].dirty.is_set(),
             "{}",
@@ -911,7 +979,7 @@ mod tests {
     #[test]
     fn a_failed_in_place_overwrite_releases_its_lease() {
         let mut app = Baboon::for_test();
-        let job = job(&app, 0);
+        let job = job(&app, TagDocument::modified(camera_track()).content_stamp());
         let lease = app
             .acquire_container_write_lease(&job.utoc_path, ContainerWriteMode::AppendInPlace)
             .unwrap();

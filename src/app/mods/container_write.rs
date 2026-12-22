@@ -12,10 +12,19 @@
 //! `.ucas` and swaps the `.utoc` by rename, and it *reads through the very
 //! mapping* an unmap would take away. So a lease says which kind of write it
 //! is, and only the truncating kind unmaps.
+//!
+//! A workspace holds each mounted archive twice: in its source, and in the
+//! reader made from it (`LoadedSourceData::tags`), which keeps the containers
+//! as they were when it was made. So whoever takes an archive away or puts
+//! another in its place makes the reader again ([`remake_reader`]), and then
+//! says which tags have another version ([`Baboon::tags_remounted`]).
 
 use super::*;
 use std::path::{Path, PathBuf};
+use crate::app::documents::{DiskReload, changes::ChangedTag};
+use crate::core::source::store;
 use crate::core::tag_key::path_within;
+use blam_tags::{ChangeCause, ChangedParts, MountId, TagChange, TagVersion};
 
 /// What the pending write does to the container's files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,12 +215,37 @@ pub(in crate::app) struct ContainerWriteLease {
     unmapped: Vec<(KitId, usize)>,
     /// Workspaces whose Chimp `World` this lease dropped and must remount.
     chimp_idled: Vec<KitId>,
+    /// The tag an appending write gave other contents.
+    rewritten: Option<RewrittenTag>,
+    reopened: Option<blam_tags::iostore::IoStoreArchive>,
     /// Cleared by [`Baboon::release_container_write_lease`]. The `Drop` check
     /// below reads it.
     settled: bool,
 }
 
+/// The one tag whose contents an [`ContainerWriteMode::AppendInPlace`] write
+/// replaced.
+struct RewrittenTag {
+    /// Its payload's path in the container.
+    rel_path: String,
+    /// The workspace whose document was written. It hears of the tag from
+    /// [`Baboon::document_saved`].
+    saved_from: Option<KitId>,
+}
+
 impl ContainerWriteLease {
+    /// This write replaced the tag at `rel_path`, whose new contents came
+    /// from the document of `saved_from` if that says so itself. Every other
+    /// tag of the container holds what it held: an append adds chunks and
+    /// takes entries out, and moves nothing.
+    pub(super) fn note_rewritten_tag(&mut self, rel_path: &str, saved_from: Option<KitId>) {
+        self.rewritten = Some(RewrittenTag { rel_path: rel_path.to_owned(), saved_from });
+    }
+
+    pub(super) fn use_reopened_archive(&mut self, archive: blam_tags::iostore::IoStoreArchive) {
+        self.reopened = Some(archive);
+    }
+
     /// The workspaces this lease took a mapping away from: those that had the
     /// file being written mounted. Each once, whatever slot held it.
     pub(in crate::app) fn unmapped_workspaces(&self) -> Vec<KitId> {
@@ -418,7 +452,9 @@ impl Baboon {
         if self
             .mods.container_write_leases
             .values()
-            .any(|lease| lease.target_utoc == target_utoc)
+            .any(|lease| {
+                blam_tags::tag_file_backends::tag_files_iostore::paths_are_same_file(&lease.target_utoc, &target_utoc)
+            })
         {
             return Err(ContainerWriteFailure {
                 phase: LeasePhase::Acquire,
@@ -437,6 +473,8 @@ impl Baboon {
             target_utoc: target_utoc.clone(),
             unmapped: Vec::new(),
             chimp_idled: Vec::new(),
+            rewritten: None,
+            reopened: None,
             settled: false,
         };
         if mode == ContainerWriteMode::AppendInPlace {
@@ -531,36 +569,39 @@ impl Baboon {
                 continue;
             }
             let kit_id = self.model.kits[kit_index].id;
-            for index in targets {
-                let (label, holders, unattributed) = {
-                    let Some(source) = self.model.kits[kit_index].source.as_mut() else {
-                        continue;
-                    };
-                    let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source
-                    else {
-                        continue;
-                    };
-                    let Some(mounted) = containers.get_mut(index) else {
-                        continue;
-                    };
-                    let label = mounted.chunk_label.clone();
-                    match std::sync::Arc::get_mut(&mut mounted.archive) {
-                        Some(archive) => {
-                            archive.release_partition();
-                            lease.unmapped.push((kit_id, index));
+            // The workspace's own reader holds a second reference to every
+            // archive, so it is off them while they are asked for. Its next
+            // one is made at once: a tag of any other container still reads
+            // while this one is out of service.
+            let mut refused = None;
+            if let Some(source) = self.model.kits[kit_index].source.as_mut() {
+                let_go_of_archives(source);
+                if let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source {
+                    for index in targets {
+                        let Some(mounted) = containers.get_mut(index) else {
                             continue;
-                        }
-                        None => {
-                            let extra = std::sync::Arc::strong_count(&mounted.archive) - 1;
-                            (label, Vec::new(), extra)
+                        };
+                        match std::sync::Arc::get_mut(&mut mounted.archive) {
+                            Some(archive) => {
+                                archive.release_partition();
+                                lease.unmapped.push((kit_id, index));
+                            }
+                            None => {
+                                let extra = std::sync::Arc::strong_count(&mounted.archive) - 1;
+                                refused = Some((mounted.chunk_label.clone(), extra));
+                                break;
+                            }
                         }
                     }
-                };
+                }
+                remake_reader(source);
+            }
+            if let Some((label, extra)) = refused {
                 // Other workspaces mounting the same file are not named: this
                 // lease releases their mappings itself, so one released before
                 // this failure, or due next, is not what holds it.
                 let (holders, unattributed) =
-                    self.probe_container_holders(kit_index, &target_utoc, holders, unattributed);
+                    self.probe_container_holders(kit_index, &target_utoc, Vec::new(), extra);
                 return Err(ContainerWriteFailure {
                     phase: LeasePhase::Unmap,
                     file: target_utoc.with_extension("ucas"),
@@ -594,14 +635,23 @@ impl Baboon {
     /// remount with. A queue nothing drained would leave that workspace idle
     /// for the rest of the session.
     pub(in crate::app) fn drain_pending_chimp_remounts(&mut self, ctx: &egui::Context) -> usize {
-        let remount: Vec<usize> = std::mem::take(&mut self.mods.pending_chimp_remounts)
-            .into_iter()
-            .filter_map(|kit| self.model.kit_index(kit))
-            .collect();
-        for &kit_index in &remount {
-            self.begin_chimp_mount(kit_index, &ctx.clone());
+        let mut restarted = 0;
+        let mut seen = std::collections::HashSet::new();
+        for kit in std::mem::take(&mut self.mods.pending_chimp_remounts) {
+            let Some(kit_index) = self.model.kit_index(kit) else { continue };
+            if !seen.insert(kit) || !matches!(self.model.kits[kit_index].chimp.mount, ChimpMount::Idle) {
+                continue;
+            }
+            if self.mods.container_write_leases.values().any(|lease| {
+                lease.mode == ContainerWriteMode::Replace && self.model.chimp_covers(kit_index, &lease.target_utoc)
+            }) {
+                self.mods.pending_chimp_remounts.push(kit);
+            } else {
+                self.begin_chimp_mount(kit_index, ctx);
+                restarted += 1;
+            }
         }
-        remount.len()
+        restarted
     }
 
     /// Release an [`ContainerWriteMode::AppendInPlace`] lease without a context
@@ -726,7 +776,7 @@ impl Baboon {
             let Some(kit_index) = self.model.kit_index(kit_id) else {
                 continue;
             };
-            if let Some(failure) = self.reopen_unmapped_container(kit_index, index) {
+            if let Some(failure) = self.reopen_unmapped_container(kit_index, index, &mut lease) {
                 report.reopen_failures.push(failure);
             }
         }
@@ -751,7 +801,7 @@ impl Baboon {
                     .map(|source| crate::core::source::mounted_containers_at(&source.source, &target))
                     .unwrap_or_default();
                 for index in mounted {
-                    if let Some(failure) = self.reopen_unmapped_container(kit_index, index) {
+                    if let Some(failure) = self.reopen_unmapped_container(kit_index, index, &mut lease) {
                         report.reopen_failures.push(failure);
                     }
                 }
@@ -826,51 +876,173 @@ impl Baboon {
         }
     }
 
-    /// Reopen one container that was unmapped, returning a description of the
-    /// failure when it could not be.
+    /// Reopen one container that `lease` was for, returning a description of
+    /// the failure when it could not be, and tell whoever reads a tag of it
+    /// when its file is another one now.
     ///
     /// The container on disk is a different file now, so its index is reopened
     /// rather than the old one remapped: an override container ships no
     /// directory index, and `reopen_container_archive` is what rebuilds its
     /// file list. Remapping is the fallback, which at least leaves the mount
     /// readable.
-    fn reopen_unmapped_container(&mut self, kit_index: usize, index: usize) -> Option<String> {
+    fn reopen_unmapped_container(
+        &mut self,
+        kit_index: usize,
+        index: usize,
+        lease: &mut ContainerWriteLease,
+    ) -> Option<String> {
         // Reopened through a borrow, not a clone of the list: a cloned list
         // holds a second `Arc` of every archive, the released one included,
         // and while it lives `Arc::get_mut` below can never take the archive
         // back to remap it.
+        let kit = self.model.kits.get(kit_index)?;
+        let source = kit.source.as_ref()?;
+        if !crate::core::source::mounted_containers_at(&source.source, &lease.target_utoc).contains(&index) {
+            return None;
+        }
         let reopened = {
-            let source = self.model.kits.get(kit_index)?.source.as_ref()?;
             let TagSource::IoStoreContainerSet {
                 root, containers, ..
             } = &source.source
             else {
                 return None;
             };
-            crate::core::source::reopen_container_archive(root, containers, index)
+            if lease.rewritten.as_ref().is_some_and(|tag| tag.saved_from == Some(kit.id))
+                && let Some(reopened) = lease.reopened.take()
+            {
+                Ok(reopened)
+            } else {
+                crate::core::source::reopen_container_archive(root, containers, index)
+            }
         };
         let source = self.model.kits.get_mut(kit_index)?.source.as_mut()?;
-        let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source else {
-            return None;
+        let_go_of_archives(source);
+        let mut versions = None;
+        let mut failure = None;
+        if let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source
+            && let Some(mounted) = containers.get_mut(index)
+        {
+            // A mounted container is the version of the file it was opened
+            // from, whatever has become of the file since.
+            let before = mounted.mount_id();
+            failure = put_back(mounted, reopened);
+            versions = Some((before, mounted.mount_id()));
+        }
+        remake_reader(source);
+        if let Some((before, after)) = versions
+            && before != after
+        {
+            self.tags_of_container_rewritten(kit_index, index, before, after, lease);
+        }
+        failure
+    }
+
+    /// The write of `lease` made the container that kit `kit_index` has
+    /// mounted at `index` the file `after`: say so of every tag the kit reads
+    /// from it. The entries stay as they are: a tag the write added or took
+    /// away is told of by whoever did it.
+    fn tags_of_container_rewritten(
+        &mut self,
+        kit_index: usize,
+        index: usize,
+        before: MountId,
+        after: MountId,
+        lease: &ContainerWriteLease,
+    ) {
+        let kit = self.model.kits[kit_index].id;
+        self.tags_remounted(kit_index, |_, entry| {
+            let TagEntryLocation::Container { container, rel_path } = &entry.location else {
+                return None;
+            };
+            if *container != index {
+                return None;
+            }
+            let rewritten = lease.rewritten.as_ref().filter(|tag| tag.rel_path == *rel_path);
+            if rewritten.is_some_and(|tag| tag.saved_from == Some(kit)) {
+                return None;
+            }
+            let same_contents = match lease.mode {
+                ContainerWriteMode::Replace => false,
+                // An append with no known write footprint (for example a
+                // Chimp write) cannot prove that a tag kept its old bytes.
+                ContainerWriteMode::AppendInPlace => lease.rewritten.is_some() && rewritten.is_none(),
+            };
+            Some(RemountedTag { from: TagVersion::Packed(before), to: TagVersion::Packed(after), same_contents })
+        });
+    }
+
+    /// Containers of kit `kit_index` were mounted or written: every tag
+    /// `remounted` answers for has the version it says. All of them go out as
+    /// one batch, in the order of the kit's entries.
+    ///
+    /// An open document that held its package's tag is read again when that
+    /// one's contents differ, and the read says what changed. One with edits
+    /// of its own, unsaved or set aside for the mod they go into, keeps them.
+    pub(super) fn tags_remounted(
+        &mut self,
+        kit_index: usize,
+        remounted: impl Fn(&LoadedSourceData, &TagEntry) -> Option<RemountedTag>,
+    ) {
+        let kit = &mut self.model.kits[kit_index];
+        let kit_id = kit.id;
+        let Some(source) = kit.source.as_ref() else {
+            return;
         };
-        let mounted = containers.get_mut(index)?;
-        match reopened {
-            Ok(archive) => {
-                mounted.archive = std::sync::Arc::new(archive);
-                None
+        let mut changes = Vec::new();
+        let mut read_again = Vec::new();
+        for entry in source.full_entry_set() {
+            let Some(RemountedTag { from, to, same_contents }) = remounted(source, entry) else {
+                continue;
+            };
+            if from.same(&to) {
+                continue;
             }
-            Err(error) => {
-                let label = mounted.chunk_label.clone();
-                if let Some(archive) = std::sync::Arc::get_mut(&mut mounted.archive)
-                    && archive.remap_partition().is_ok()
-                {
-                    return Some(format!("{label}: {error} (reading the file already there)"));
+            let mut changed = ChangedTag {
+                change: TagChange {
+                    tag: store::tag_key(&source.tags, entry),
+                    from: from.clone(),
+                    to: to.clone(),
+                    parts: if same_contents { ChangedParts::Nothing } else { ChangedParts::Whole },
+                    cause: ChangeCause::Mount,
+                    settled: true,
+                },
+                entry: Some(Arc::from(entry.key.as_str())),
+            };
+            if let Some(doc) = kit.parsed_tags.get_mut(&entry.key) {
+                let document_has_same_bytes = same_contents && doc.stored().same(&from);
+                if !document_has_same_bytes && doc.matches_file() && !doc.stored().same(&to) {
+                    changed.change.from = doc.stored().clone();
+                    changed.change.parts = ChangedParts::Whole;
+                    read_again.push((entry.key.clone(), changed));
+                    continue;
                 }
-                Some(format!(
-                    "{label}: {error} — this workspace cannot read that container until it is \
-                     reloaded"
-                ))
+                if document_has_same_bytes {
+                    doc.restamp_stored(to);
+                } else {
+                    doc.note_stored(to);
+                }
             }
+            changes.push(changed);
+        }
+        if !read_again.is_empty() {
+            // The status line says how the write went, not that its tags load.
+            let status = self.model.status.clone();
+            let ctx = self.egui_ctx.clone();
+            for (key, changed) in read_again {
+                if self.load_tag_in(kit_index, key.clone(), &ctx, true)
+                    || self.model.kits[kit_index].loading_tags.contains(&key)
+                {
+                    let disk = &mut self.model.kits[kit_index].disk;
+                    disk.reloads.insert(key.clone(), DiskReload::Mount);
+                    disk.await_reload(key, changed);
+                } else {
+                    changes.push(changed);
+                }
+            }
+            self.model.set_status(status);
+        }
+        if !changes.is_empty() {
+            self.queue_changes(kit_id, changes);
         }
     }
 
@@ -918,8 +1090,8 @@ impl Baboon {
             ("a Chimp save", self.chimp.chimp_writes.contains_key(&kit_id)),
             ("a runtime poke", self.poke.poke_direct_running),
             (
-                "the field-value index build",
-                self.model.kits[kit_index].field_index.is_building(),
+                "a read of field values",
+                self.search.value_passes.iter().any(|pass| pass.kit == kit_id),
             ),
             ("a tag load", !self.model.kits[kit_index].loading_tags.is_empty()),
             (
@@ -960,6 +1132,58 @@ pub(in crate::app) struct ReplacedContainer {
     pub(in crate::app) replaced_mounts: Vec<KitId>,
     /// Mounted containers that could not be reopened afterwards.
     pub(in crate::app) reopen_failures: Vec<String>,
+}
+
+/// What a mount or a container write made of one tag: the version it had, the
+/// one it has, and whether its contents are the same.
+pub(super) struct RemountedTag {
+    pub(super) from: TagVersion,
+    pub(super) to: TagVersion,
+    pub(super) same_contents: bool,
+}
+
+/// Make `source`'s reader again over the containers as they are mounted now.
+pub(in crate::app) fn remake_reader(source: &mut LoadedSourceData) {
+    source.tags = store::tag_kit(&source.source, source.tags.definitions_root());
+}
+
+/// Take `source`'s reader off its mounted archives, until [`remake_reader`].
+/// It is the same store with nothing mounted.
+pub(super) fn let_go_of_archives(source: &mut LoadedSourceData) {
+    let TagSource::IoStoreContainerSet { root, .. } = &source.source else {
+        return;
+    };
+    let nothing_mounted = TagSource::IoStoreContainerSet {
+        root: root.clone(),
+        containers: Vec::new(),
+        index: Default::default(),
+        packages: Default::default(),
+        shipped: Default::default(),
+    };
+    source.tags = store::tag_kit(&nothing_mounted, source.tags.definitions_root());
+}
+
+/// Put what reopening `mounted`'s file came to in its place, returning a
+/// description of the failure when it did not open. A partition that was
+/// released is mapped again then.
+fn put_back(
+    mounted: &mut crate::core::source::MountedContainer,
+    reopened: Result<blam_tags::iostore::IoStoreArchive, impl std::fmt::Display>,
+) -> Option<String> {
+    let error = match reopened {
+        Ok(archive) => {
+            mounted.archive = std::sync::Arc::new(archive);
+            return None;
+        }
+        Err(error) => error,
+    };
+    let label = &mounted.chunk_label;
+    if let Some(archive) = std::sync::Arc::get_mut(&mut mounted.archive)
+        && archive.remap_partition().is_ok()
+    {
+        return Some(format!("{label}: {error} (reading the file already there)"));
+    }
+    Some(format!("{label}: {error} — this workspace cannot read that container until it is reloaded"))
 }
 
 fn lease_label(target_utoc: &Path) -> String {
@@ -1299,12 +1523,15 @@ mod tests {
         app.model.kits[0].parsed_tags.insert("tag".to_owned(), TagDocument::modified(tag));
         let ctx = egui::Context::default();
 
-        app.model.kits[0].parsed_tags.get_mut("tag").unwrap().tag_mut().endian = blam_tags::Endian::Be;
+        let set_endian = |app: &mut Baboon, endian| {
+            let _ = app.model.kits[0].parsed_tags.get_mut("tag").unwrap().test_edit(|tag| tag.endian = endian);
+        };
+        set_endian(&mut app, blam_tags::Endian::Be);
         app.begin_overwrite_current_tag_in_place("tag", &ctx);
         assert!(app.model.status.text().starts_with("Failed to serialize tag"), "{}", app.model.status);
         assert!(app.mods.in_place_saves_running.is_empty(), "nothing was started");
 
-        app.model.kits[0].parsed_tags.get_mut("tag").unwrap().tag_mut().endian = blam_tags::Endian::Le;
+        set_endian(&mut app, blam_tags::Endian::Le);
         app.begin_overwrite_current_tag_in_place("tag", &ctx);
         assert!(app.model.status.text().starts_with("Saving into"), "{}", app.model.status);
         pump_until(&mut app, "the overwrite", |app| app.mods.in_place_saves_running.is_empty());
@@ -1346,6 +1573,49 @@ mod tests {
             );
         }
         drop(before);
+        drop(app);
+        let _ = fs::remove_dir_all(&scratch);
+    }
+
+    /// An append leaves every tag but the one it rewrote as it was. A document
+    /// open on another stays, its history with it, and stands for the
+    /// package's new version; the rewritten tag's is read again.
+    #[test]
+    fn an_append_reads_only_the_rewritten_tag_again() {
+        let (scratch, utoc) = synthetic_container("baboon-lease-append-documents");
+        let mut app = Baboon::for_test();
+        install_container(&mut app, &scratch, &utoc);
+        let rel_path = |name: &str| format!("Tags/objects/{name}-camera_track.ubulk");
+        let entry = |name: &str| TagEntry {
+            key: name.to_owned(),
+            display_path: format!("objects\\{name}.camera_track"),
+            group_tag: u32::from_be_bytes(*b"trak"),
+            group_name: Some("camera_track".into()),
+            location: TagEntryLocation::Container { container: 0, rel_path: rel_path(name) },
+        };
+        app.model.kits[0].source.as_mut().unwrap().entries = vec![entry("kept"), entry("rewritten")].into();
+        let before = TagVersion::Packed(MountId::of(&utoc, mounted_archive(&app, 0).stamp()));
+        for name in ["kept", "rewritten"] {
+            let tag = TagFile::new(crate::app::test_definition_path("halo4_mcc/camera_track.json")).unwrap();
+            let mut document = TagDocument::clean(tag);
+            document.restamp_stored(before.clone());
+            app.model.kits[0].parsed_tags.insert(name.to_owned(), document);
+        }
+
+        let mut lease = app
+            .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace)
+            .expect("lease");
+        // Stands for the write: the file is another one by its time.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        fs::File::options().write(true).open(&utoc).unwrap().set_modified(later).unwrap();
+        lease.note_rewritten_tag(&rel_path("rewritten"), None);
+        let report = app.release_in_place_lease(lease, ContainerWriteOutcome::Committed);
+        assert!(report.reopen_failures.is_empty(), "{:?}", report.reopen_failures);
+
+        let kit = &app.model.kits[0];
+        assert!(matches!(kit.parsed_tags["kept"].stored(), TagVersion::Packed(_)));
+        assert!(kit.parsed_tags["kept"].matches_file());
+        assert_eq!(kit.loading_tags.iter().collect::<Vec<_>>(), ["rewritten"]);
         drop(app);
         let _ = fs::remove_dir_all(&scratch);
     }

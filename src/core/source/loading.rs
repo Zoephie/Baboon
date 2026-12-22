@@ -3,7 +3,10 @@
 use crate::core::format::TagNameIndexExt as _;
 use super::*;
 use blam_tags::tag_files::tag_files_sync::TagFileStamp;
+use blam_tags::tag_files::{TagFileName, TagFilesBackend};
+use blam_tags::{MountId, OpenTags, TagKey, TagLoadError, TagStore, TagVersion};
 use blam_tags::tag_file_backends::single_tag_file_backend;
+use blam_tags::tag_file_backends::tag_files_scan::skippable_io_error;
 pub use blam_tags::tag_file_backends::single_tag_file_backend::{normalize_blob_index_path, path_on_root, path_spelled_on_disk};
 use blam_tags::tag_file_backends::tag_files_iostore::{AddedContainer, ContainerTag, MountedContainerSet, mount_container_set};
 pub use blam_tags::tag_file_backends::tag_files_iostore::{
@@ -11,11 +14,11 @@ pub use blam_tags::tag_file_backends::tag_files_iostore::{
     read_shipped_entry_bytes, reopen_container_archive, utocs_under,
 };
 
-/// Loads one self-describing non-classic tag and seeds the document cache with it.
+/// Loads one self-describing non-classic tag, which the source opens with.
 /// Classic tags intentionally require folder loading so their game layout is known.
 pub fn load_single_file(path: PathBuf, names: &TagNameIndex) -> Result<LoadedSourceData> {
-    let tag = read_non_classic_tag(&path)
-        .with_context(|| format!("failed to load {}", path.display()))?;
+    let (tag, stamp) =
+        read_single_file(&path).with_context(|| format!("failed to load {}", path.display()))?;
     let group_tag = tag.group().tag;
     // The source keeps this index, so a Halo 5 tag's own names go first.
     let halo5_first = tag.is_halo5().then(|| names.halo5_first());
@@ -34,10 +37,16 @@ pub fn load_single_file(path: PathBuf, names: &TagNameIndex) -> Result<LoadedSou
         group_name,
         location: TagEntryLocation::LooseFile(path.clone()),
     };
+    let source = TagSource::SingleFile { path };
+    let tags = store::tag_kit(&source, crate::core::bundled::definitions_root());
+    let read = TagHandle { tag: Arc::new(tag), key: store::tag_key(&tags, &entry), version: TagVersion::File(stamp) };
+    // What the tag's previews ask for next is the tag it opened with.
+    store::instances().offer(&read);
     let entries = vec![entry];
     Ok(LoadedSourceData {
         label: display_path,
-        source: TagSource::SingleFile { path },
+        source,
+        tags,
         names: names.clone(),
         game: None,
         tree: build_tree(&entries),
@@ -45,7 +54,7 @@ pub fn load_single_file(path: PathBuf, names: &TagNameIndex) -> Result<LoadedSou
         all_entries: Vec::new().into(),
         reverse_dependencies: None,
         entries: entries.into(),
-        initial_tag: Some((key, tag)),
+        initial_tag: Some((key, read)),
         key_hints: Default::default(),
         complete_scan: false,
         chosen_kit_layout: None,
@@ -127,16 +136,19 @@ fn load_resolved_folder(
     let all_entries = game
         .and_then(|g| load_entry_index(g.as_str(), &scan_root))
         .unwrap_or_default();
-    let reverse_dependencies =
-        game.and_then(|g| load_reverse_dependency_index(g.as_str(), &scan_root));
+    let reverse_dependencies = game
+        .and_then(|g| load_reverse_dependency_index(g.as_str(), &scan_root))
+        .filter(|index| !all_entries.is_empty() && all_entries.iter().all(|entry| index.contains_tag(&entry.key)));
     let group_tree = build_group_tree(&all_entries);
+    let source = TagSource::LooseFolder {
+        root: scan_root,
+        game,
+        definitions_root: definitions_root.to_path_buf(),
+    };
     Ok(LoadedSourceData {
         label,
-        source: TagSource::LooseFolder {
-            root: scan_root,
-            game,
-            definitions_root: definitions_root.to_path_buf(),
-        },
+        tags: store::tag_kit(&source, definitions_root),
+        source,
         names,
         game,
         entries: entries.into(),
@@ -193,9 +205,11 @@ pub fn load_monolithic_blob_index(
         .unwrap_or_else(|| root.display().to_string());
     let tree = build_tree(&entries);
     let group_tree = build_group_tree(&entries);
+    let source = TagSource::MonolithicCache { root, cache };
     Ok(LoadedSourceData {
         label,
-        source: TagSource::MonolithicCache { root, cache },
+        tags: store::tag_kit(&source, crate::core::bundled::definitions_root()),
+        source,
         names: names.clone(),
         game: None,
         all_entries: Vec::new().into(),
@@ -276,6 +290,9 @@ pub fn mount_additional_container(
     let Some(AddedContainer { container, tags }) = source.source.mount_additional_container(utoc, &names)? else {
         return Ok(0);
     };
+    // The reader keeps the set as it was mounted when it was made. Remade even
+    // for a container without tags: its packages are read through the set too.
+    source.tags = store::tag_kit(&source.source, source.tags.definitions_root());
     let TagSource::IoStoreContainerSet { containers, .. } = &source.source else {
         anyhow::bail!("not a Campaign Evolved container source");
     };
@@ -413,6 +430,7 @@ fn build_container_set(
     let group_tree = build_group_tree(&entries);
     Ok(LoadedSourceData {
         label,
+        tags: store::tag_kit(&source, definitions_root),
         source,
         names,
         game: Some(GameId::CampaignEvolved),
@@ -429,85 +447,133 @@ fn build_container_set(
     })
 }
 
-/// [`read_entry`], plus what a loose kit's file looked like when it was read,
-/// so an open document can tell later whether its file has changed. Other
-/// sources give no stamp.
-pub fn read_entry_stamped(source: &TagSource, entry: &TagEntry) -> Result<(TagFile, Option<TagFileStamp>)> {
-    let (TagEntryLocation::LooseFile(path), TagSource::LooseFolder { game, definitions_root, .. }) =
-        (&entry.location, source)
-    else {
-        return Ok((read_entry(source, entry)?, None));
-    };
-    (|| {
-        let metadata = std::fs::metadata(path)?;
-        let bytes = std::fs::read(path)?;
-        let stamp = TagFileStamp::of(&metadata, &bytes);
-        anyhow::Ok((
-            single_tag_file_backend::parse_loose_tag(&bytes, entry.group_tag, entry.group_name.as_deref(), *game, definitions_root)?,
-            Some(stamp),
-        ))
-    })()
-    .with_context(|| format!("failed to load {}", path.display()))
-}
-
 /// Reads an entry using the storage and parsing rules of its owning source.
 /// Mismatched source/location pairs are rejected rather than guessed.
 ///
-/// The caller's own tag, to change as it likes: a loose tag open in the
-/// editor is the document copied. A reader that only looks asks
-/// [`read_entry_shared`] instead.
+/// The caller's own copy of the saved tag, to edit and write back outside a
+/// document. A reader that only looks asks [`read_entry_shared`] instead.
 pub fn read_entry(source: &TagSource, entry: &TagEntry) -> Result<TagFile> {
-    read_entry_as(source, entry, super::store::Use::Own).map(Arc::unwrap_or_clone)
+    read_entry_passing(source, entry).map(|read| Arc::unwrap_or_clone(read.tag))
 }
 
-/// [`read_entry`] for a reader that only looks: a loose tag open in the
-/// editor comes back as the document's own version, shared rather than
-/// copied (a whole copy of a large tag was hundreds of milliseconds). Drop
-/// it once read, so the document's next edit does not pay for a copy.
+/// [`read_entry`] for a reader that only looks: the saved tag as every other
+/// reader has it.
 pub fn read_entry_shared(source: &TagSource, entry: &TagEntry) -> Result<Arc<TagFile>> {
-    read_entry_as(source, entry, super::store::Use::Share)
+    read_entry_handle(source, entry).map(|read| read.tag)
 }
 
-/// [`read_entry_shared`], a loose tag taken from the tag store as `how`
-/// says ([`super::store`]).
-fn read_entry_as(source: &TagSource, entry: &TagEntry, how: super::store::Use) -> Result<Arc<TagFile>> {
-    match (&entry.location, source) {
-        (
-            TagEntryLocation::LooseFile(path),
-            TagSource::LooseFolder {
-                game,
-                definitions_root,
-                ..
-            },
-        ) => read_loose_tag(source, path, entry, *game, definitions_root, how)
-            .with_context(|| format!("failed to load {}", path.display())),
-        (TagEntryLocation::LooseFile(path), _) => read_non_classic_tag(path)
-            .map(Arc::new)
-            .with_context(|| format!("failed to load {}", path.display())),
-        (
-            TagEntryLocation::Monolithic { name, group_tag },
-            TagSource::MonolithicCache { cache, .. },
-        ) => cache.read_tag_by_name(*group_tag, name).map(Arc::new).with_context(|| {
-            format!(
-                "failed to load {} from monolithic cache",
-                entry.display_path
-            )
-        }),
+/// [`read_entry_shared`] with the tag's key and the version it was read at:
+/// what an opened document starts from.
+pub fn read_entry_handle(source: &TagSource, entry: &TagEntry) -> Result<TagHandle> {
+    match table_name(source, entry) {
+        Some(name) => store::instances().load(source, &name).map_err(|error| table_error(error, entry)),
+        None => read_past_table(source, entry),
+    }
+}
+
+/// [`read_entry_shared`] for a pass over many tags: it takes what the table
+/// holds, and what it reads itself is not kept after it, so a pass never
+/// pushes out the tags that pages use.
+pub fn read_entry_scan(source: &TagSource, entry: &TagEntry) -> Result<Arc<TagFile>> {
+    read_entry_passing(source, entry).map(|read| read.tag)
+}
+
+/// The saved tag at `entry` for one reader, leaving no fresh tag in the table.
+fn read_entry_passing(source: &TagSource, entry: &TagEntry) -> Result<TagHandle> {
+    let Some(name) = table_name(source, entry) else {
+        return read_past_table(source, entry);
+    };
+    TagStore::new(Arc::new(source.clone()), store::instances().clone(), OpenTags::default())
+        .passing_view()
+        .load(&name)
+        .map_err(|error| table_error(error, entry))
+}
+
+/// The tag at `entry` if one of `needles` occurs in its file, letter case
+/// aside; the file is read once. `None`: none of them does. A tag that is not
+/// a loose kit's file is parsed without looking.
+///
+/// For moves and imports, which go over every tag of a kit to change the few
+/// that name one of theirs: the copy is the caller's own.
+pub fn read_entry_if_it_names(source: &TagSource, entry: &TagEntry, needles: &[&str]) -> Result<Option<TagFile>> {
+    let (TagEntryLocation::LooseFile(path), TagSource::LooseFolder { game, definitions_root, .. }) =
+        (&entry.location, source)
+    else {
+        return read_entry(source, entry).map(Some);
+    };
+    let failed = || format!("failed to load {}", path.display());
+    let bytes = std::fs::read(path).with_context(failed)?;
+    if !names_any(&bytes, needles) {
+        return Ok(None);
+    }
+    single_tag_file_backend::parse_loose_tag_vec(bytes, entry.group_tag, entry.group_name.as_deref(), *game, definitions_root)
+        .map(Some)
+        .with_context(failed)
+}
+
+/// Whether one of `needles` occurs in `bytes`, letter case aside. An empty
+/// one names nothing.
+fn names_any(bytes: &[u8], needles: &[&str]) -> bool {
+    /// How much is put in lower case at a time: a second copy of a whole
+    /// structure BSP is hundreds of megabytes.
+    const WINDOW: usize = 1 << 20;
+    let needles: Vec<String> =
+        needles.iter().filter(|needle| !needle.is_empty()).map(|needle| needle.to_ascii_lowercase()).collect();
+    let Some(longest) = needles.iter().map(String::len).max() else {
+        return false;
+    };
+    let finders: Vec<_> = needles.iter().map(|needle| memchr::memmem::Finder::new(needle.as_bytes())).collect();
+    let mut window = Vec::with_capacity(bytes.len().min(WINDOW + longest));
+    (0..bytes.len()).step_by(WINDOW).any(|start| {
+        // A name that starts in this window ends in it.
+        let end = bytes.len().min(start + WINDOW + longest - 1);
+        window.clear();
+        window.extend(bytes[start..end].iter().map(u8::to_ascii_lowercase));
+        finders.iter().any(|finder| finder.find(&window).is_some())
+    })
+}
+
+/// What the tag table calls the tag at `entry`; `None` when that name would
+/// not lead back to it. A loose file must lie in the folder as the source
+/// spells it and end in its group's name, which is how the name is turned into
+/// a path again (and a classic tag's layout found); a container tag must be
+/// the copy its reference resolves to, not one a mod covers.
+fn table_name(source: &TagSource, entry: &TagEntry) -> Option<TagFileName> {
+    let leads_back = |name: &TagFileName| match (&entry.location, source) {
+        (TagEntryLocation::LooseFile(path), TagSource::LooseFolder { root, .. }) => {
+            path.strip_prefix(root).is_ok()
+                && path.extension().is_some()
+                && entry.group_name.as_deref() == Some(name.group_name.as_str())
+        }
+        (TagEntryLocation::Monolithic { .. }, TagSource::MonolithicCache { .. }) => true,
+        (TagEntryLocation::Container { container, rel_path }, TagSource::IoStoreContainerSet { index, .. }) => {
+            index.lookup(name.group_tag, &name.name) == Some((*container, rel_path.as_str()))
+        }
+        // A source of one file is that file, whatever its name leads to; a
+        // tag that exists only in memory has nothing to read; any other pair
+        // does not belong together.
+        _ => false,
+    };
+    Some(store::tag_file_name(source, entry)).filter(leads_back)
+}
+
+/// The tag at `entry` read where it lies, for its reader alone: one the table
+/// has no name for ([`table_name`]).
+fn read_past_table(source: &TagSource, entry: &TagEntry) -> Result<TagHandle> {
+    let (tag, version) = match (&entry.location, source) {
+        (TagEntryLocation::LooseFile(path), _) => {
+            let (tag, stamp) =
+                read_loose_file(source, path, entry).with_context(|| format!("failed to load {}", path.display()))?;
+            (tag, TagVersion::File(stamp))
+        }
+        (TagEntryLocation::Container { container, rel_path }, TagSource::IoStoreContainerSet { containers, .. }) => {
+            let mounted = containers.get(*container).context("container index out of range")?;
+            let stamp = TagFileStamp::of_file(&mounted.utoc_path).unwrap_or_else(|_| TagFileStamp::unknown());
+            let tag = mounted.read_tag(rel_path, &entry.display_path)?;
+            (tag, TagVersion::Packed(MountId::of(&mounted.utoc_path, &stamp)))
+        }
         (TagEntryLocation::Monolithic { .. }, _) => {
             anyhow::bail!("monolithic entry selected outside a monolithic source")
-        }
-        (
-            TagEntryLocation::Container {
-                container,
-                rel_path,
-            },
-            TagSource::IoStoreContainerSet { containers, .. },
-        ) => {
-            containers
-                .get(*container)
-                .context("container index out of range")?
-                .read_tag(rel_path, &entry.display_path)
-                .map(Arc::new)
         }
         (TagEntryLocation::Container { .. }, _) => {
             anyhow::bail!("container entry selected outside a container source")
@@ -519,7 +585,56 @@ fn read_entry_as(source: &TagSource, entry: &TagEntry, how: super::store::Use) -
             // gone.
             anyhow::bail!("unsaved new tag is no longer loaded")
         }
+    };
+    let key = TagKey::of(source.store_id(), &store::tag_file_name(source, entry));
+    Ok(TagHandle { tag: Arc::new(tag), key, version })
+}
+
+/// The loose file at `path` parsed as `source` reads its files, and the file
+/// as it was read.
+fn read_loose_file(source: &TagSource, path: &Path, entry: &TagEntry) -> Result<(TagFile, TagFileStamp)> {
+    let TagSource::LooseFolder { game, definitions_root, .. } = source else {
+        return read_single_file(path);
+    };
+    let (bytes, stamp) = read_stamped(path)?;
+    let group_name = entry.group_name.as_deref();
+    let tag = single_tag_file_backend::parse_loose_tag_vec(bytes, entry.group_tag, group_name, *game, definitions_root)?;
+    Ok((tag, stamp))
+}
+
+/// [`read_non_classic_tag`], and the file as it was read.
+fn read_single_file(path: &Path) -> Result<(TagFile, TagFileStamp)> {
+    // Stamped before it is parsed: if it changes in between, the stamp is the
+    // older one and the next look at the file finds the change.
+    let (_, stamp) = read_stamped(path)?;
+    Ok((read_non_classic_tag(path)?, stamp))
+}
+
+/// The bytes of the file at `path` and their stamp, its size and time taken
+/// first ([`TagFileStamp::of`]).
+fn read_stamped(path: &Path) -> std::io::Result<(Vec<u8>, TagFileStamp)> {
+    let metadata = std::fs::metadata(path)?;
+    let bytes = std::fs::read(path)?;
+    let stamp = TagFileStamp::of(&metadata, &bytes);
+    Ok((bytes, stamp))
+}
+
+/// Why the table gave no tag for `entry`, as an error that still says what
+/// kind of file error it was: a pass over a kit skips a file that is gone or
+/// locked, and stops at a broken one.
+fn table_error(error: TagLoadError, entry: &TagEntry) -> anyhow::Error {
+    use std::io::ErrorKind;
+    if matches!(error, TagLoadError::NotFound { .. }) {
+        return anyhow::Error::new(std::io::Error::new(ErrorKind::NotFound, error));
     }
+    // The table keeps the words of a failure; the file says whether it can be
+    // opened at all.
+    if let (TagLoadError::Unreadable { .. }, TagEntryLocation::LooseFile(path)) = (&error, &entry.location)
+        && std::fs::File::open(path).is_err_and(|open| skippable_io_error(&open))
+    {
+        return anyhow::Error::new(std::io::Error::new(ErrorKind::PermissionDenied, error));
+    }
+    anyhow::Error::new(error)
 }
 
 /// [`single_tag_file_backend::read_tag_at_path`], a Halo 5 tag read with the
@@ -554,52 +669,6 @@ fn read_non_classic_tag(path: &Path) -> Result<TagFile> {
 /// by the bundled definitions.
 pub fn probe_tag_group(path: &Path) -> Result<Option<u32>> {
     single_tag_file_backend::probe_tag_group(path, crate::core::bundled::definitions_root())
-}
-
-fn read_loose_tag(
-    source: &TagSource,
-    path: &Path,
-    entry: &TagEntry,
-    game: Option<GameId>,
-    definitions_root: &Path,
-    how: super::store::Use,
-) -> Result<Arc<TagFile>> {
-    // A file the instance table can name is read through it: work drawing
-    // from open tags reads the document instead (the open documents are its
-    // first loader), and any other read is kept by the table (TAG-LOAD step 2).
-    if let Some(tag) = loose_tag_name(source, path, entry) {
-        return super::store::read(source, &tag, how).map_err(anyhow::Error::from);
-    }
-    // One it cannot (a path outside the folder as spelled, a file named
-    // other than its group) is read as it is, still from an open document
-    // where there is one, but not kept.
-    match super::reads::note_read(path) {
-        Some(open) => Ok(open),
-        None => single_tag_file_backend::parse_loose_tag(
-            &std::fs::read(path)?,
-            entry.group_tag,
-            entry.group_name.as_deref(),
-            game,
-            definitions_root,
-        )
-        .map(Arc::new),
-    }
-}
-
-/// The instance-table name of the loose file `path` in `source`: its path
-/// under the tags folder without the extension, its group's tag, and its
-/// extension, which must be the entry's group name (the name a classic tag's
-/// layout is found by). `None` for a path not under the folder as the source
-/// spells it, or a file named otherwise.
-fn loose_tag_name(source: &TagSource, path: &Path, entry: &TagEntry) -> Option<blam_tags::tag_files::TagFileName> {
-    let root = source.loose_root()?;
-    let relative = path.strip_prefix(root).ok()?;
-    let extension = relative.extension()?.to_str()?;
-    if Some(extension) != entry.group_name.as_deref() {
-        return None;
-    }
-    let name = tag_path::relative_tag_path(&relative.with_extension(""));
-    Some(blam_tags::tag_files::TagFileName::new(entry.group_tag, extension, name))
 }
 
 #[cfg(test)]
@@ -1485,6 +1554,49 @@ mod tests {
         let error = format!("{:#}", single_tag_file_backend::parse_loose_tag(&bytes, entry.group_tag, entry.group_name.as_deref(), Some(GameId::HaloCe), &gone).unwrap_err());
         assert_eq!(error, crate::core::bundled::definitions_missing_message(&gone));
         let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    /// A name is found in any letter case and across the seam of two windows,
+    /// and no name at all is found nowhere.
+    #[test]
+    fn a_name_is_found_wherever_it_lies_in_the_file() {
+        let seam = 1 << 20;
+        let mut bytes = vec![0u8; seam + 64];
+        bytes[seam - 5..seam + 8].copy_from_slice(b"Objects\\Crate");
+        assert!(names_any(&bytes, &["weapons\\rifle", "objects\\CRATE"]));
+        assert!(!names_any(&bytes, &["objects\\crates"]));
+        assert!(!names_any(&bytes, &[""]));
+        assert!(!names_any(&bytes, &[]));
+        assert!(!names_any(&[], &["objects\\crate"]));
+    }
+
+    /// Whoever goes over many tags passes over one whose file is gone, which
+    /// it sees by the error, whether the table was asked or the file itself.
+    #[test]
+    fn a_tag_whose_file_is_gone_says_so() {
+        use blam_tags::tag_file_backends::tag_files_scan::skippable_file_error;
+        let root = crate::core::test_kits::guarded_temp_dir("loading-gone");
+        let source = TagSource::LooseFolder {
+            root: root.path().to_path_buf(),
+            game: Some(GameId::Halo3),
+            definitions_root: locate_definitions_root(),
+        };
+        // The second is named otherwise than its group, so the table cannot
+        // name it.
+        for file in ["crate.model", "crate.old_model"] {
+            let entry = TagEntry {
+                key: file.to_owned(),
+                display_path: file.to_owned(),
+                group_tag: u32::from_be_bytes(*b"hlmt"),
+                group_name: Some(crate::core::source::intern_group_name("model")),
+                location: TagEntryLocation::LooseFile(root.path().join(file)),
+            };
+            for read in [read_entry(&source, &entry).err(), read_entry_shared(&source, &entry).err()] {
+                let error = read.expect("no such file");
+                assert!(skippable_file_error(&error), "{error:#}");
+                assert!(format!("{error:#}").contains("failed to load "), "{error:#}");
+            }
+        }
     }
 
     /// Undo and redo snapshot a document as `write_to_bytes` and restore it

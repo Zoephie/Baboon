@@ -3,12 +3,34 @@
 
 use super::*;
 
+use std::borrow::Cow;
+use std::ops::ControlFlow;
+
+use blam_sim::tag_files::TagKit;
+
+use crate::app::kits::ScanCancel;
+use crate::app::ui_kit::pace;
+use crate::core::document::ContentStamp;
+use crate::core::source::rows::{RowParts, scan_stamped_rows};
+use crate::core::source::{ReadStamp, load_reverse_dependency_index_for_build, read_entry_scan, save_reference_rows};
+
+/// The undo step a fix makes.
+const FIX_DEPENDENCIES: &str = "Fix Tag Dependencies";
+static NEXT_REFERENCE_BUILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[cfg(test)]
 thread_local! {
     pub(in crate::app) static DEPENDENCY_READS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Baboon {
+    /// Points the open tag's broken references at the one tag of that name
+    /// and group the kit has.
+    ///
+    /// Looking up each reference's file and the kit's entries runs on a
+    /// worker, over the content the document holds now.
+    /// [`Self::handle_dependencies_fixed`] takes the result in, unless the
+    /// tag was edited meanwhile.
     pub(in crate::app) fn fix_current_tag_dependencies(&mut self) {
         if self.refuse_read_only_edit(self.model.active) {
             return;
@@ -32,9 +54,7 @@ impl Baboon {
             self.model.warning("Fix Tag Dependencies requires a loaded tags folder");
             return;
         };
-        // Checked before the entries are gathered and indexed: that is the
-        // costly part, and a tag that cannot be fixed needs none of it.
-        match self.model.kits[self.model.active].parsed_tags.get(&key) {
+        let (tag, made_from) = match self.model.kits[self.model.active].parsed_tags.get(&key) {
             None => {
                 self.model.warning("Load the selected tag before fixing dependencies");
                 return;
@@ -43,9 +63,8 @@ impl Baboon {
                 self.model.warning("Only little-endian loose tags can be edited");
                 return;
             }
-            Some(_) => {}
-        }
-
+            Some(doc) => doc.share(),
+        };
         let entries = match self.model.dependency_database_entries() {
             Ok(entries) => entries,
             Err(error) => {
@@ -54,35 +73,101 @@ impl Baboon {
             }
         };
         let names = self.model.names().clone();
-        let index = build_dependency_candidate_index(&entries, &names);
-        let Some(doc) = self.model.kits[self.model.active].parsed_tags.get_mut(&key) else {
-            self.model.warning("Load the selected tag before fixing dependencies");
+        let stamp = self.model.kit_stamp();
+        let lines = self.tx.clone();
+        let panic_key = key.clone();
+        self.model.info("Fixing tag dependencies…");
+        self.spawn_job(
+            move || {
+                let mut fixed_tag = TagFile::clone(&tag);
+                let candidates = dependency_candidates_of(&fixed_tag, &entries, &names);
+                drop(entries);
+                let report = fix_tag_dependencies_in_tag(&mut fixed_tag, &root, &names, &candidates);
+                let result = if report.fixed > 0 {
+                    Ok((Arc::new(fixed_tag), report.fixed))
+                } else if report.unresolved == 0 && report.ambiguous == 0 {
+                    Ok((tag, 0))
+                } else {
+                    Err(report.status())
+                };
+                // The report goes to the terminal ahead of the answer.
+                for line in report.lines {
+                    let _ = lines.send(WorkerMessage::TerminalLine(line));
+                }
+                WorkerMessage::DependenciesFixed { stamp, key, made_from, result }
+            },
+            move |error| WorkerMessage::DependenciesFixed {
+                stamp,
+                key: panic_key,
+                made_from,
+                result: Err(format!("Fixing the dependencies crashed: {error}")),
+            },
+        );
+    }
+
+    /// Applies `WorkerMessage::DependenciesFixed`: the fixed tag and how many
+    /// references were fixed, or why none could be.
+    ///
+    /// Both the document and the candidate paths must still be current.
+    pub(in crate::app) fn handle_dependencies_fixed(
+        &mut self,
+        stamp: KitStamp,
+        key: &str,
+        made_from: ContentStamp,
+        result: Result<(Arc<TagFile>, usize), String>,
+    ) {
+        let Some(kit_index) = self.model.kit_index(stamp.kit) else {
             return;
         };
-        if doc.tag().endian != Endian::Le {
-            self.model.warning("Only little-endian loose tags can be edited");
+        let kit = &self.model.kits[kit_index];
+        let stale = if kit.generation != stamp.generation {
+            Some("the tag list changed; run Fix Tag Dependencies again")
+        } else if kit.loading_tags.contains(key) {
+            Some("the tag is reloading; try again in a moment")
+        } else {
+            match kit.parsed_tags.get(key) {
+                Some(doc) if doc.content_stamp() == made_from => None,
+                Some(_) => Some("the tag was edited"),
+                None => Some("the tag was closed"),
+            }
+        };
+        if let Some(reason) = stale {
+            let text = format!("The dependency fixes were not applied: {reason}");
+            self.push_terminal_lines_in(stamp.kit, [text.clone()]);
+            self.model.warning(text);
             return;
         }
-
-        // The tag as it was, so the fix is an undo step of its own like any
-        // other edit; without it Undo either took the fix back together with
-        // the edit before it, or could not take it back at all.
-        let (before, _) = doc.share();
-        let report = fix_tag_dependencies_in_tag(doc.tag_mut(), &root, &names, &index);
-        if report.fixed > 0 {
-            doc.journal_record_step(before, "Fix Tag Dependencies");
-            doc.dirty.touch();
-            // A draft still holding a fixed field's old path would write it
-            // back when committed; and previews drawn from the old references
-            // go.
-            let (index, kit_id) = (self.model.active, self.model.kits[self.model.active].id);
-            self.record_scenario_commit(index, |changed| changed == key);
-            self.views[kit_id].edit_buffers.forget_tag(&key);
-            self.invalidate_tag_caches_in(index, &key);
+        let (tag, fixed) = match result {
+            Ok(done) => done,
+            Err(error) => {
+                self.model.warning(error);
+                return;
+            }
+        };
+        if fixed == 0 {
+            self.model.info("No broken dependencies found");
+            return;
         }
-        let status = report.status();
-        self.terminal_mut().push_lines(report.lines);
-        self.model.info(status);
+        let kit = &mut self.model.kits[kit_index];
+        let Some(doc) = kit.parsed_tags.get_mut(key) else { return };
+        let taken = doc.replace_with(made_from, tag, FIX_DEPENDENCIES);
+        match taken {
+            Ok(committed) => {
+                // A draft still holding a fixed field's old path would write
+                // it back when committed.
+                self.views[stamp.kit].edit_buffers.forget_tag(key);
+                self.commit_documents(kit_index, vec![(key.to_owned(), committed)]);
+                self.model.info(format!(
+                    "Fixed {fixed} dependenc{}; the terminal lists each one",
+                    if fixed == 1 { "y" } else { "ies" }
+                ));
+            }
+            Err(reason) => {
+                let text = format!("The dependency fixes were not applied: {reason}");
+                self.push_terminal_lines_in(stamp.kit, [text.clone()]);
+                self.model.warning(text);
+            }
+        }
     }
 
     pub(in crate::app) fn show_unreferenced_tags(&mut self) {
@@ -194,14 +279,20 @@ impl Baboon {
             return;
         }
         let tag_source = source.source.clone();
+        let tags = source.tags.clone();
+        // The index database still has the references of every tag whose file
+        // did not change since they were read. A forced rebuild reads all.
+        let persistence = source.game.zip(source.source.loose_root().map(Path::to_path_buf));
         let kit = &self.model.kits[kit_index];
         let stamp = KitStamp {
             kit: kit.id,
-            generation: kit.generation,
+            generation: NEXT_REFERENCE_BUILD.fetch_add(1, Ordering::Relaxed),
         };
         let tx = self.tx.clone();
+        let (cancel, stop) = ScanCancel::new();
+        self.model.kits[kit_index].index_jobs.reference_cancel = Some(cancel);
         self.model.kits[kit_index].index_jobs.building_references = true;
-        self.model.kits[kit_index].index_jobs.references_build_generation = Some(stamp.generation);
+        self.model.kits[kit_index].index_jobs.references_build_request = Some(stamp.generation);
         self.model.kits[kit_index]
             .index_jobs
             .references_changed_during_build
@@ -228,14 +319,24 @@ impl Baboon {
                 processed: 0,
                 total,
             });
-            let (index, missing) = build_reverse_dependency_index_parallel(&tag_source, &entries, |processed_now| {
-                let _ = tx.send(WorkerMessage::ReferenceIndexProgress {
-                    stamp,
-                    processed: processed_now,
-                    total,
-                });
-                ctx.request_repaint();
-            });
+            let known = persistence.as_ref().filter(|_| !force)
+                .and_then(|(game, root)| load_reverse_dependency_index_for_build(game.as_str(), root, &stop));
+            let reported = std::sync::atomic::AtomicUsize::new(0);
+            let progress = |processed: usize, total: usize| {
+                // Every 32 tags and at the end, however often the pass says.
+                if processed < total && processed < reported.load(Ordering::Relaxed) + 32 {
+                    return;
+                }
+                reported.store(processed, Ordering::Relaxed);
+                let _ = tx.send(WorkerMessage::ReferenceIndexProgress { stamp, processed, total });
+                pace::answer(&ctx);
+            };
+            let (index, missing, read) = build_reference_index(&tags, &tag_source, &entries, known, &stop, &progress);
+            if let (0, Some((game, root))) = (missing, persistence)
+                && let Err(error) = save_reference_rows(game.as_str(), &root, &index, &read, &stop)
+            {
+                eprintln!("reverse-dependency index save failed: {error:#}");
+            }
             WorkerMessage::ReverseDependenciesBuilt {
                 stamp,
                 index,
@@ -249,70 +350,84 @@ impl Baboon {
     }
 }
 
-/// The reference index of `entries` read from `source`, by one thread per
-/// core taking tags from a shared queue, and how many tags gave no answer
-/// (unreadable, or lost with a thread that panicked). `progress` hears the
-/// count done every 32 tags and at the end, from whichever thread got there.
+/// The reference index, the missing count and the file stamps of the rows
+/// actually read. A row can be unreadable, change as it is read, or be lost
+/// when a thread panics: anything
+/// referenced only by such a tag shows as unreferenced, so an index with any
+/// missing is reported as incomplete and not saved.
 ///
-/// The worker's build, and the one the test fixtures index with, so the
-/// tests exercise the code that ships.
+/// `known` holds references that are up to date already; only the other tags
+/// are read. `progress` hears how many of all entries are done, and of how
+/// many.
+fn build_reference_index(
+    tags: &TagKit,
+    source: &TagSource,
+    entries: &[TagEntry],
+    known: Option<TagDependencies>,
+    stop: &AtomicBool,
+    progress: &(dyn Fn(usize, usize) + Sync),
+) -> (TagDependencies, usize, Vec<(TagEntry, ReadStamp)>) {
+    if stop.load(Ordering::Relaxed) {
+        return (TagDependencies::default(), entries.len(), Vec::new());
+    }
+    let total = entries.len();
+    let mut index = known.unwrap_or_default();
+    let unread: Cow<'_, [TagEntry]> = if index.is_empty() {
+        Cow::Borrowed(entries)
+    } else {
+        let listed: HashSet<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+        let gone: Vec<String> =
+            index.tag_keys().filter(|key| !listed.contains(key)).map(str::to_owned).collect();
+        for key in &gone {
+            index.clear_tag(key);
+        }
+        Cow::Owned(entries.iter().filter(|entry| !index.contains_tag(&entry.key)).cloned().collect())
+    };
+    let done_before = total - unread.len();
+    let mut read = Vec::with_capacity(unread.len());
+    let mut stamps = Vec::new();
+    let loose = source.is_loose_folder();
+    scan_stamped_rows(
+        tags,
+        source,
+        &unread,
+        RowParts { references: true, values: false },
+        stop,
+        &|processed, _| progress(done_before + processed, total),
+        &mut |at, stamp, row| {
+            let entry = &unread[at];
+            if let Ok(row) = row
+                && (!loose || stamp.still_current(entry))
+            {
+                read.push((entry.key.clone(), row.references));
+                if loose {
+                    stamps.push((entry.clone(), stamp));
+                }
+            }
+            ControlFlow::Continue(())
+        },
+    );
+    let missing = unread.len() - read.len();
+    index.set_many(read);
+    (index, missing, stamps)
+}
+
+/// [`build_reference_index`] of everything in `tag_source`, with a reader of
+/// its own: what the test fixtures index with, so the tests exercise the
+/// build that ships.
+#[cfg(test)]
 pub(in crate::app) fn build_reverse_dependency_index_parallel(
     tag_source: &TagSource,
     entries: &[TagEntry],
     progress: impl Fn(usize) + Sync,
 ) -> (TagDependencies, usize) {
-    let total = entries.len();
-    let worker_count = std::thread::available_parallelism()
-        .map(|count| count.get())
-        .unwrap_or(1)
-        .clamp(1, total.max(1));
-    // Each thread takes the next tag from one shared queue. Fixed
-    // slices of the sorted list left most threads idle while one
-    // ground through `scenarios\`, where the largest tags are.
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let processed = std::sync::atomic::AtomicUsize::new(0);
-
-    let mut index = TagDependencies::default();
-    let mut answered = 0usize;
-    std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for _ in 0..worker_count {
-            let (next, processed, progress) = (&next, &processed, &progress);
-            handles.push(scope.spawn(move || {
-                // Every tag taken, with its references if they could
-                // be read.
-                let mut results = Vec::new();
-                loop {
-                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(entry) = entries.get(at) else { break };
-                    results.push((entry.key.clone(), read_entry_dependencies(tag_source, entry).ok()));
-                    let processed_now =
-                        processed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    if processed_now == total || processed_now % 32 == 0 {
-                        progress(processed_now);
-                    }
-                }
-                results
-            }));
-        }
-
-        // A thread that panicked loses the tags it had taken, and a tag
-        // that could not be read contributes no references. Both are
-        // counted instead of vanishing, so the index is reported (and
-        // not saved) as incomplete: anything referenced only by such a
-        // tag would otherwise show as unreferenced with no warning.
-        for handle in handles {
-            if let Ok(results) = handle.join() {
-                for (key, deps) in results {
-                    if let Some(deps) = deps {
-                        answered += 1;
-                        index.set_tag_dependencies(key, deps);
-                    }
-                }
-            }
-        }
+    let definitions_root =
+        tag_source.definitions_root().map_or_else(locate_definitions_root, Path::to_path_buf);
+    let tags = TagKit::of_source(tag_source, &definitions_root);
+    let (index, missing, _) = build_reference_index(&tags, tag_source, entries, None, &AtomicBool::new(false), &|processed, _| {
+        progress(processed);
     });
-    (index, total - answered)
+    (index, missing)
 }
 
 type DependencyCandidateIndex = HashMap<(u32, String), Vec<String>>;
@@ -487,18 +602,56 @@ pub(in crate::app) fn collect_tag_references(
 pub(in crate::app) use blam_tags::tag_files::tag_field_visitor::{FieldSegment, struct_or_resource, visit_fields};
 use blam_tags::tag_files::tag_group_dependencies::visit_tag_references;
 
+/// Every tag of `entries` by group and name: what
+/// [`fix_tag_dependencies_in_tag`] looks broken references up in, for a run
+/// over many tags.
 pub(in crate::app) fn build_dependency_candidate_index(
     entries: &[TagEntry],
     names: &TagNameIndex,
 ) -> DependencyCandidateIndex {
+    dependency_candidates(entries, names, None)
+}
+
+/// [`build_dependency_candidate_index`] with only the names `tag` itself
+/// references: one tag needs a handful of the kit's.
+fn dependency_candidates_of(tag: &TagFile, entries: &[TagEntry], names: &TagNameIndex) -> DependencyCandidateIndex {
+    let mut refs = Vec::new();
+    collect_tag_references(tag.root(), "", &mut refs);
+    let mut wanted: HashMap<u32, HashSet<String>> = HashMap::new();
+    for reference in refs {
+        wanted
+            .entry(reference.group_tag)
+            .or_default()
+            .insert(dependency_leaf_key(&reference.rel_path));
+    }
+    dependency_candidates(entries, names, Some(&wanted))
+}
+
+/// The paths of `entries` by group and name, in order; of the names `wanted`
+/// lists per group, or of all.
+fn dependency_candidates(
+    entries: &[TagEntry],
+    names: &TagNameIndex,
+    wanted: Option<&HashMap<u32, HashSet<String>>>,
+) -> DependencyCandidateIndex {
     let mut index: DependencyCandidateIndex = HashMap::new();
     let mut seen = HashSet::new();
     for entry in entries {
+        let leaves = match wanted {
+            None => None,
+            Some(wanted) => match wanted.get(&entry.group_tag) {
+                Some(leaves) => Some(leaves),
+                None => continue,
+            },
+        };
         let rel_path = dependency_entry_reference_path(entry, names);
+        let leaf = dependency_leaf_key(&rel_path);
+        if leaves.is_some_and(|leaves| !leaves.contains(&leaf)) {
+            continue;
+        }
         if !seen.insert((entry.group_tag, rel_path.to_ascii_lowercase())) {
             continue;
         }
-        let leaf = dependency_leaf_key(&rel_path);
         index
             .entry((entry.group_tag, leaf))
             .or_default()
@@ -553,7 +706,9 @@ pub(in crate::app) fn read_entry_dependencies(
         // payload to read here, and it is not yet referenced by anything.
         TagEntryLocation::NewContainer { .. } => return Ok(Vec::new()),
     }
-    let tag = crate::core::source::read_entry_shared(source, entry).map_err(|error| format!("Could not parse tag: {error}"))?;
+    // Read past the shared table: a pass over the kit would push out the tags
+    // a preview has there.
+    let tag = read_entry_scan(source, entry).map_err(|error| format!("Could not parse tag: {error}"))?;
     Ok(TagDependencies::of_tag(tag.root()))
 }
 
@@ -628,7 +783,7 @@ pub(in crate::app) mod tests {
     use crate::app::tag_ops::new_tag::tests::new_container_entry;
 
     /// The shipped index build counts a tag it could not read as missing
-    /// rather than dropping it, and reports progress once all are done.
+    /// rather than dropping it.
     #[test]
     fn the_reference_index_build_counts_unreadable_tags_as_missing() {
         let source = TagSource::LooseFolder {
@@ -640,13 +795,39 @@ pub(in crate::app) mod tests {
             entry("no_such_folder\\missing.weapon", parse_group_tag("weap").unwrap()),
             entry("no_such_folder\\missing.biped", parse_group_tag("bipd").unwrap()),
         ];
-        let last = std::sync::Mutex::new(None);
-        let (index, missing) = build_reverse_dependency_index_parallel(&source, &entries, |done| {
-            *last.lock().unwrap() = Some(done);
-        });
+        let (index, missing) = build_reverse_dependency_index_parallel(&source, &entries, |_| {});
         assert_eq!(missing, entries.len());
         assert_eq!(index.len(), 0);
-        assert_eq!(*last.lock().unwrap(), Some(entries.len()), "the last report is the total");
+    }
+
+    /// A build takes the references the database still has as they are, reads
+    /// only the other tags, and drops a saved tag that is no longer listed.
+    #[test]
+    fn the_reference_index_build_reads_only_tags_without_saved_references() {
+        let source = TagSource::LooseFolder {
+            root: PathBuf::from("C:/no-such-kit/tags"),
+            game: None,
+            definitions_root: PathBuf::new(),
+        };
+        let bitmap = parse_group_tag("bitm").unwrap();
+        // Neither file exists: reading either would count it as missing.
+        let known_entry = entry("objects\\known.weapon", parse_group_tag("weap").unwrap());
+        let unread_entry = entry("objects\\unread.biped", parse_group_tag("bipd").unwrap());
+        let dependency = TagDependency { group_tag: bitmap, rel_path: "bitmaps\\shared".to_owned() };
+        let mut known = TagDependencies::default();
+        known.set_tag_dependencies(known_entry.key.clone(), [dependency.clone()]);
+        known.set_tag_dependencies("file:objects\\gone.model".to_owned(), [dependency]);
+        let tags = TagKit::of_source(&source, Path::new(""));
+        let (index, missing, _) = build_reference_index(
+            &tags,
+            &source,
+            &[known_entry.clone(), unread_entry],
+            Some(known),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        );
+        assert_eq!(missing, 1, "only the tag without saved references was read");
+        assert_eq!(index.dependents_for(bitmap, "bitmaps\\shared").to_vec(), [known_entry.key]);
     }
 
     pub(in crate::app) fn entry(display_path: &str, group_tag: u32) -> TagEntry {
@@ -828,13 +1009,10 @@ pub(in crate::app) mod tests {
         );
     }
 
-    /// The fix is an undo step of its own, named for what it did, and an
-    /// open draft on a fixed field is dropped rather than left to write the
-    /// broken path back.
-    #[test]
-    fn fixing_dependencies_is_an_undo_step_of_its_own() {
-        use crate::app::loose_fixture::{LooseKit, app, group_tag, reference_of, set_reference};
-        let kit = LooseKit::new("fix-deps-undo", "halo3_mcc");
+    /// A loose kit with a model whose render model moved, open and selected.
+    fn broken_reference_open(name: &str) -> (crate::app::loose_fixture::LooseKit, Baboon, String) {
+        use crate::app::loose_fixture::{LooseKit, app, group_tag, set_reference};
+        let kit = LooseKit::new(name, "halo3_mcc");
         let mode = group_tag("halo3_mcc", "render_model");
         kit.write_mcc("objects\\moved\\crate", "render_model", |_| {});
         kit.write_mcc("objects\\props\\crate", "model", |tag| {
@@ -844,8 +1022,17 @@ pub(in crate::app) mod tests {
         kit.install(&mut app);
         let key = kit.open(&mut app, "objects\\props\\crate.model");
         app.model.kits[0].selected_key = Some(key.clone());
+        (kit, app, key)
+    }
+
+    /// The fix is an undo step of its own, named for what it did.
+    #[test]
+    fn fixing_dependencies_is_an_undo_step_of_its_own() {
+        use crate::app::loose_fixture::{pump_until, reference_of};
+        let (_kit, mut app, key) = broken_reference_open("fix-deps-undo");
 
         app.fix_current_tag_dependencies();
+        pump_until(&mut app, "the fix to land", |app| app.model.kits[0].parsed_tags[&key].dirty.is_set());
 
         let doc = app.model.kits[0].parsed_tags.get_mut(&key).expect("still open");
         assert_eq!(
@@ -854,9 +1041,50 @@ pub(in crate::app) mod tests {
             "{}",
             app.model.status
         );
-        let (_, label) = doc.journal_undo().expect("the fix can be undone");
+        let (_, label) = doc
+            .step(false, |_| Err("a step made this session holds its tag".to_owned()))
+            .expect("the fix can be undone")
+            .expect("the undone tag is at hand");
         assert_eq!(label, "Fix Tag Dependencies");
         assert!(!doc.journal.can_undo(), "the fix was not folded into another step");
+    }
+
+    /// A fix worked out for content the document no longer has is refused: it
+    /// would take the edit made meanwhile back.
+    #[test]
+    fn a_fix_that_lands_after_an_edit_is_not_applied() {
+        use crate::app::loose_fixture::reference_of;
+        let (_kit, mut app, key) = broken_reference_open("fix-deps-moved");
+        let stamp = app.model.kit_stamp();
+        let doc = app.model.kits[0].parsed_tags.get_mut(&key).expect("open");
+        let (fixed, made_from) = doc.share();
+        doc.test_touch();
+
+        app.handle_dependencies_fixed(stamp, &key, made_from, Ok((fixed, 1)));
+
+        let doc = &app.model.kits[0].parsed_tags[&key];
+        assert_eq!(reference_of(doc.tag(), "render model").as_deref(), Some("objects\\props\\crate"));
+        assert!(!doc.journal.can_undo(), "nothing was recorded");
+        assert!(app.model.status.text().contains("not applied"), "{}", app.model.status);
+    }
+
+    #[test]
+    fn a_fix_is_discarded_if_the_missing_target_appears() {
+        use crate::app::loose_fixture::{reference_of, set_reference};
+        let (kit, mut app, key) = broken_reference_open("fix-deps-target-appeared");
+        let stamp = app.model.kit_stamp();
+        let (tag, made_from) = app.model.kits[0].parsed_tags[&key].share();
+        let mut fixed = TagFile::clone(&tag);
+        set_reference(&mut fixed, "render model", u32::from_be_bytes(*b"mode"), r"objects\moved\crate");
+        kit.write_mcc(r"objects\props\crate", "render_model", |_| {});
+        app.model.kits[0].entries_changed();
+
+        app.handle_dependencies_fixed(stamp, &key, made_from, Ok((Arc::new(fixed), 1)));
+
+        let doc = &app.model.kits[0].parsed_tags[&key];
+        assert_eq!(reference_of(doc.tag(), "render model").as_deref(), Some(r"objects\props\crate"));
+        assert!(!doc.journal.can_undo());
+        assert!(app.model.status.text().contains("tag list changed"));
     }
 
     /// A broken reference whose only candidate is its own path in another
@@ -889,17 +1117,8 @@ pub(in crate::app) mod tests {
     /// back.
     #[test]
     fn fixing_dependencies_waits_while_the_tag_reloads() {
-        use crate::app::loose_fixture::{LooseKit, app, group_tag, reference_of, set_reference};
-        let kit = LooseKit::new("fix-deps-reloading", "halo3_mcc");
-        let mode = group_tag("halo3_mcc", "render_model");
-        kit.write_mcc("objects\\moved\\crate", "render_model", |_| {});
-        kit.write_mcc("objects\\props\\crate", "model", |tag| {
-            set_reference(tag, "render model", mode, "objects\\props\\crate");
-        });
-        let mut app = app();
-        kit.install(&mut app);
-        let key = kit.open(&mut app, "objects\\props\\crate.model");
-        app.model.kits[0].selected_key = Some(key.clone());
+        use crate::app::loose_fixture::reference_of;
+        let (_kit, mut app, key) = broken_reference_open("fix-deps-reloading");
         app.model.kits[0].loading_tags.insert(key.clone());
 
         app.fix_current_tag_dependencies();
@@ -976,7 +1195,8 @@ pub(in crate::app) mod tests {
         assert!(
             index
                 .dependents_for(model.group_tag, &model_ref)
-                .contains(&biped.key),
+                .iter()
+                .any(|key| key == biped.key),
             "elite.model has no recorded referrer; container reference paths do not \
              normalize to entry display paths"
         );

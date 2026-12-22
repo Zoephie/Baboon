@@ -31,7 +31,9 @@ use blam_tags::{TagFieldData, TagFile};
 
 use crate::core::folder_merge::Transaction;
 use crate::core::game::GameId;
-use crate::core::source::{KitLayout, TagEntry, TagEntryLocation, TagSource, read_entry};
+use crate::core::source::{
+    KitLayout, TagEntry, TagEntryLocation, TagSource, read_entry, read_entry_if_it_names,
+};
 use crate::core::script_tags::{SCRIPT_TAG_GROUP, scenario_source_files};
 use crate::core::tag_path;
 
@@ -420,6 +422,13 @@ fn collect(
     };
     let resolver = Resolver::new(kit, changes);
     let needles = resolver.needles();
+    // The same, as the tag reader takes them. Tag paths are text, so none is
+    // lost here.
+    let names: Vec<&str> = needles
+        .iter()
+        .filter(|needle| !needle.is_empty())
+        .filter_map(|needle| std::str::from_utf8(needle).ok())
+        .collect();
     let mut copies = Vec::new();
     let mut scan = |name: String, folder: String, location: Location, text: Vec<u8>| {
         let (hits, edits) = resolver.scan(&text);
@@ -506,22 +515,13 @@ fn collect(
         }
         cancel()?;
         let path = relocate(original);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                unreadable.push((path, error.to_string()));
-                continue;
-            }
-        };
-        if !contains_any(&bytes, &needles) {
-            continue;
-        }
         let mut current = entry.clone();
         current.location = TagEntryLocation::LooseFile(path.clone());
-        let tag = match super::source::read_entry_shared(kit.source, &current) {
-            Ok(tag) => tag,
+        let tag = match read_entry_if_it_names(kit.source, &current, &names) {
+            Ok(Some(tag)) => tag,
+            Ok(None) => continue,
             Err(error) => {
-                unreadable.push((path, error.to_string()));
+                unreadable.push((path, format!("{error:#}")));
                 continue;
             }
         };

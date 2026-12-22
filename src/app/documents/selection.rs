@@ -1,10 +1,34 @@
-//! Selecting and loading tags: opening a tag's document, the loads behind
-//! it, and dropping what was drawn from a document that changed.
+//! Selecting and loading tags: opening a tag's document and the loads behind
+//! it, taking in a tag that something else wrote ([`Baboon::reload_document`]),
+//! and which tags the jobs of a page read ([`Baboon::page_tags`]).
 
 use super::*;
+use crate::app::editor::shader::grid_forms::{GridForms, GridInputs, has_shader_grid, load_grid_forms};
+use crate::app::model_preview::load::job::drop_off_thread;
+use crate::core::document::ContentStamp;
+use crate::core::source::store;
+use blam_sim::tag_files::TagKit;
+use blam_tags::{
+    ChangeCause, ChangedParts, OpenTag, OpenTags, TagChange, TagHandle, TagKey, TagReadList, TagStore, TagVersion,
+};
 
-/// What became of a tag a tool rewrote on disk: see
-/// [`Baboon::adopt_rewritten_tag`].
+/// One worker's answer, including the request so a tab closed and reopened
+/// at the same key cannot receive either an earlier tag or an earlier error.
+pub(in crate::app) struct OpenedTag {
+    request: u64,
+    result: Result<TagAndGrid, String>,
+}
+
+struct TagAndGrid {
+    read: TagHandle,
+    /// What the page's shader grid needs of other tags, and what that was read
+    /// from: loaded with the tag, so the first frame has its grid. `None` for
+    /// a tag whose page shows none.
+    grid: Option<(GridForms, TagReadList)>,
+}
+
+/// What became of a tag something else wrote: see
+/// [`Baboon::reload_document`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum RewrittenTag {
     /// Nothing had it open.
@@ -22,28 +46,71 @@ impl Baboon {
         &mut self,
         kit: KitId,
         key: &str,
-        result: Result<(TagFile, Option<TagFileStamp>), String>,
+        result: Result<OpenedTag, String>,
     ) {
-        // Routed by kit id rather than generation: a parsed document stays
-        // valid across a source reload, and must land in the kit that asked
-        // for it even if the user has since switched to another.
+        // Shell dispatch has already checked the source epoch. Kit ID
+        // routes the result even if the user switched workspaces.
         let Some(index) = self.model.resolve_kit(kit) else {
             return;
         };
-        self.model.kits[index].loading_tags.remove(key);
+        let state = &mut self.model.kits[index];
+        let result = match result {
+            Ok(OpenedTag { request, result }) => {
+                if !state.loading_tags.contains(key)
+                    || state.disk.loads.get(key).is_none_or(|(current, _)| *current != request)
+                {
+                    return;
+                }
+                result
+            }
+            Err(error) => Err(error),
+        };
+        state.loading_tags.remove(key);
         let disk_reload = self.model.kits[index].disk.reloads.remove(key);
+        let (request, baseline) = self.model.kits[index].disk.loads.remove(key)
+            .map_or((None, None), |(request, baseline)| (Some(request), baseline));
         if !self.model.kits[index].document_is_wanted(key) {
+            self.finish_awaited_reload(index, key);
+            return;
+        }
+        let state = &self.model.kits[index];
+        let baseline_moved = baseline.is_some_and(|(content, stored)| {
+            state.parsed_tags.get(key).is_none_or(|doc| {
+                doc.content_stamp() != content
+                    || (!doc.stored().same(&stored)
+                        && !matches!((doc.stored(), &stored), (TagVersion::File(a), TagVersion::File(b)) if a == b))
+            })
+        });
+        if baseline_moved || state.disk.saving.contains_key(key) {
+            self.finish_awaited_reload(index, key);
+            return;
+        }
+        let observed = result.as_ref().ok().map(|loaded| &loaded.read.version);
+        if state.disk.changed_during_load(key, request, observed) {
+            self.retry_tag_load(index, key, disk_reload);
             return;
         }
         match result {
-            Ok((tag, stamp)) => {
+            Ok(TagAndGrid { read, grid }) => {
+                // An append can replace the TOC while a worker holds the old
+                // archive. Try again through the current mount if so.
+                if matches!(read.version, TagVersion::Packed(_))
+                    && let Some((source, entry)) = state.source.as_ref().zip(state.entry_for_key(key))
+                    && !read.version.same(&source.tags.store().backend().tag_version(
+                        &store::tag_file_name(&source.source, entry),
+                    ))
+                {
+                    self.retry_tag_load(index, key, disk_reload);
+                    return;
+                }
                 // A user edit made while a refresh was reading wins over the
                 // older disk snapshot returned by that read.
                 // Reload from Disk is the user choosing the file over their
                 // edits, so it is the one read that lands on them.
                 if disk_reload != Some(DiskReload::DiscardEdits)
-                    && self.model.kits[index].parsed_tags.get(key).is_some_and(|doc| doc.dirty.is_set())
+                    && self.model.kits[index].parsed_tags.get(key).is_some_and(|doc| !doc.matches_file())
                 {
+                    self.finish_awaited_reload(index, key);
                     return;
                 }
                 // A read again (after a rename, say) leaves the status alone:
@@ -59,6 +126,7 @@ impl Baboon {
                     self.model.info(match why {
                         DiskReload::Unedited => format!("Reloaded {name}: changed on disk"),
                         DiskReload::DiscardEdits => format!("Reloaded {name} from disk; unsaved edits discarded"),
+                        DiskReload::Mount => format!("Reloaded {name}: container changed"),
                     });
                 } else if !reloaded {
                     self.model.info("Tag loaded");
@@ -66,25 +134,21 @@ impl Baboon {
                 // The read survived something (a monolithic build's mesh whose
                 // buffers would not decode, say): the tag opens, but the user is
                 // told why part of it is missing instead of finding it empty.
-                if !tag.read_warnings().is_empty() {
+                if !read.read_warnings().is_empty() {
                     let name = self
                         .model.entry_for_key_in(index, key)
                         .map(|entry| entry.display_path.clone())
                         .unwrap_or_else(|| key.to_owned());
-                    self.model.warning(tag_read_warning_status(&name, tag.read_warnings()));
+                    self.model.warning(tag_read_warning_status(&name, read.read_warnings()));
                 }
-                // A fresh document: its undo history starts here, so undo
-                // cannot bring back the version the file no longer holds.
-                let mut doc = TagDocument::clean(tag);
-                doc.disk = stamp;
-                self.model.kits[index].parsed_tags.insert(key.to_owned(), doc);
+                let cause = if disk_reload == Some(DiskReload::Mount) { ChangeCause::Mount } else { ChangeCause::Disk };
+                self.put_document(index, key, read, cause);
                 // The document is the file again: any banner about it goes.
                 self.model.kits[index].disk.notices.remove(key);
-                // Read again from disk (Refresh Bitmap, or after a rename):
-                // previews drawn from the old bytes go, or a reimported
-                // bitmap kept showing its old image.
-                if reloaded {
-                    self.invalidate_tag_caches_in(index, key);
+                if let Some((forms, reads)) = grid {
+                    let grids = &mut self.views[kit].caches.grids;
+                    let number = grids.get(key).map_or(0, |shown| shown.number) + 1;
+                    grids.insert(key.to_owned(), GridInputs { forms: Arc::new(forms), reads, number });
                 }
                 // A restored session stages this tag's undo history before the
                 // read that produces the document, so it is waiting here.
@@ -103,7 +167,7 @@ impl Baboon {
                 // shows the failure instead, until the user picks again.
                 let kit_id = self.model.kits[index].id;
                 for preview in self.views[kit_id].caches.model_previews.values_mut() {
-                    for document in preview.material_live.documents.values_mut() {
+                    for document in preview.object.material_live.documents.values_mut() {
                         if document.as_ref().is_ok_and(|held| *held == key) {
                             *document = Err(message.clone());
                         }
@@ -120,6 +184,18 @@ impl Baboon {
                 }
                 self.model.error(message);
             }
+        }
+        self.finish_awaited_reload(index, key);
+    }
+
+    fn retry_tag_load(&mut self, index: usize, key: &str, reason: Option<DiskReload>) {
+        let ctx = self.egui_ctx.clone();
+        if self.load_tag_in(index, key.to_owned(), &ctx, true) {
+            if let Some(reason) = reason {
+                self.model.kits[index].disk.reloads.insert(key.to_owned(), reason);
+            }
+        } else {
+            self.finish_awaited_reload(index, key);
         }
     }
 
@@ -141,7 +217,16 @@ impl Baboon {
         };
         match result {
             Ok(tag) => {
-                let status = match self.adopt_rewritten_tag(index, key, tag) {
+                let outcome = match self.tag_in_its_file(index, key, tag) {
+                    Some((read, file)) => {
+                        // Whoever shows the bitmap hears of it now, open or
+                        // not, and not once more from the folder watch.
+                        self.files_written(index, &[file], ChangeCause::Import);
+                        self.reload_document(index, key, None, read, ChangeCause::Import)
+                    }
+                    None => RewrittenTag::NotOpen,
+                };
+                let status = match outcome {
                     RewrittenTag::LeftAlone => Status::warning(
                         "Bitmap reimported; the open copy has unsaved changes, so it was left alone",
                     ),
@@ -172,7 +257,7 @@ impl Baboon {
         self.model.kits[kit_index].selected_key = Some(key.clone());
         // A tag the project has an overlay for opens from the project, not from
         // disk — otherwise reopening it would silently discard its edits.
-        if !self.load_campaign_overlay_for_key(kit_index, &key) {
+        if !self.open_campaign_overlay_in_background(kit_index, &key, ctx) {
             let _ = self.load_tag_in(kit_index, key, ctx, false);
         }
     }
@@ -227,96 +312,172 @@ impl Baboon {
             return false;
         }
         let source_kind = source.source.clone();
+        let (tags, game) = (kit_reader(source), source.game);
         let kit = self.model.kits[kit_index].id;
         let epoch = self.model.kits[kit_index].tag_load_epoch;
-        self.model.kits[kit_index].loading_tags.insert(key.clone());
+        let state = &mut self.model.kits[kit_index];
+        let baseline = state.parsed_tags.get(&key).map(|document| (document.content_stamp(), document.stored().clone()));
+        let request = state.disk.next_load;
+        state.disk.next_load = request.wrapping_add(1);
+        state.disk.loads.insert(key.clone(), (request, baseline));
+        state.loading_tags.insert(key.clone());
         self.model.info(format!("Loading {}", entry.display_path));
         let panic_key = key.clone();
         spawn_worker(
             &self.tx,
             ctx,
             move || {
-                let result = read_entry_stamped(&source_kind, &entry).map_err(|error| format!("{error:#}"));
-                WorkerMessage::TagLoaded { kit, epoch, key, result: result.map(Box::new) }
+                let result = read_opened(&source_kind, &tags, &entry, game, reload).map_err(|error| format!("{error:#}"));
+                WorkerMessage::TagLoaded { kit, epoch, key, result: Ok(Box::new(OpenedTag { request, result })) }
             },
             move |error| WorkerMessage::TagLoaded {
                 kit,
                 epoch,
                 key: panic_key,
-                result: Err(error),
+                result: Ok(Box::new(OpenedTag { request, result: Err(error) })),
             },
         );
         true
     }
 
-    /// Take a tag a tool has just rewritten on disk (a reimport) into the
-    /// document that is open for it, if one is.
+    /// Take `read`, a tag that something other than its document wrote (a
+    /// tool, an import, a write on disk), into the document that is open for
+    /// `key`, if one is, and tell whoever reads the tag.
     ///
     /// A document with unsaved edits holds work nobody else has: replacing it
     /// deleted them without a word, so it is left exactly as it was and the new
     /// file is offered the way every other outside change is -- the banner asks
-    /// Reload from Disk or Keep My Edits. A clean document is replaced, stamped
-    /// from the file (an un-stamped document is taken out of the changed-on-disk
-    /// comparison, so every later outside change went unnoticed), a notice left
-    /// by the watcher is forgotten, and the tag's caches are invalidated.
-    pub(in crate::app) fn adopt_rewritten_tag(&mut self, kit: usize, key: &str, tag: TagFile) -> RewrittenTag {
-        let Some(document) = self.model.kits[kit].parsed_tags.get(key) else {
+    /// Reload from Disk or Keep My Edits. So is one that is no longer as it was
+    /// at `made_from`, when the read was asked for (`None`: nobody noted it):
+    /// if it was saved in the meantime, its file is newer than `read`, and the
+    /// check of the open tags against their files settles it. Any other
+    /// document is replaced and its banner goes.
+    pub(in crate::app) fn reload_document(
+        &mut self,
+        kit_index: usize,
+        key: &str,
+        made_from: Option<ContentStamp>,
+        read: TagHandle,
+        cause: ChangeCause,
+    ) -> RewrittenTag {
+        let Some(kit) = self.model.kits.get_mut(kit_index) else {
             return RewrittenTag::NotOpen;
         };
-        let dirty = document.dirty.is_set();
-        let disk = self.loose_disk_stamp(kit, key);
-        if dirty {
-            if let Some(now) = disk {
-                self.model.kits[kit].disk.notices.insert(key.to_owned(), DiskNotice::Changed(now));
+        let Some(document) = kit.parsed_tags.get(key) else {
+            return RewrittenTag::NotOpen;
+        };
+        if document.dirty.is_set() {
+            if let TagVersion::File(now) = &read.version
+                && !document.stored().same(&read.version)
+            {
+                kit.disk.notices.insert(key.to_owned(), DiskNotice::Changed(*now));
             }
             return RewrittenTag::LeftAlone;
         }
-        let mut document = TagDocument::clean(tag);
-        document.disk = disk;
-        self.model.kits[kit].parsed_tags.insert(key.to_owned(), document);
-        self.model.kits[kit].disk.forget(key);
-        self.invalidate_tag_caches_in(kit, key);
+        if made_from.is_some_and(|made_from| document.content_stamp() != made_from) {
+            kit.disk.check_due = true;
+            return RewrittenTag::LeftAlone;
+        }
+        self.put_document(kit_index, key, read, cause);
+        self.model.kits[kit_index].disk.forget(key);
         RewrittenTag::Reloaded
     }
 
-    /// The loose file's stamp now, which a document read from it records so
-    /// the disk-change check can tell when the file moves on. A container tag
-    /// has no loose file, and gets `None`.
-    fn loose_disk_stamp(&self, kit: usize, key: &str) -> Option<TagFileStamp> {
-        self.model.entry_for_key_in(kit, key).and_then(|entry| match &entry.location {
-            TagEntryLocation::LooseFile(path) => TagFileStamp::of_file(path).ok(),
-            _ => None,
-        })
+    /// Make `read` the document at `key`. In place of one that was open, the
+    /// new document's undo history starts here, so undo cannot bring back the
+    /// version the file no longer holds, and whoever read the tag hears of the
+    /// change. A document that holds the same content already keeps its history
+    /// and only takes the file as it is now: a file that was touched, or
+    /// written again as it was, is no change.
+    fn put_document(&mut self, kit_index: usize, key: &str, read: TagHandle, cause: ChangeCause) {
+        let kit = &mut self.model.kits[kit_index];
+        if let Some(open) = kit.parsed_tags.get_mut(key)
+            && open.version().same(&read.version)
+        {
+            open.note_stored(read.version);
+            return;
+        }
+        let (tag, to) = (read.key.clone(), read.version.clone());
+        // A tag that was not open is found by the pass that publishes changes.
+        let Some(replaced) = kit.parsed_tags.insert(key.to_owned(), TagDocument::opened(read)) else {
+            return;
+        };
+        let kit = kit.id;
+        let from = replaced.version();
+        // Its history can hold many versions of a large tag.
+        let bytes = replaced.disk().map_or(0, |file| usize::try_from(file.size()).unwrap_or(0));
+        drop_off_thread(replaced, bytes);
+        let _ = self.documents.changes.register(&self.model.kits[kit_index], key);
+        let change = TagChange { tag, from, to, parts: ChangedParts::Whole, cause, settled: true };
+        self.queue_change(kit, change, Some(Arc::from(key)));
     }
 
-    /// Open `tag`, just read for `key`, as a clean document, the way a tag
-    /// opened from the browser is: stamped with its file, so a later change
-    /// on disk is noticed, and with no stale banner. Inserted bare, a document
-    /// had no stamp and the disk-change check passed it over for good.
-    pub(in crate::app) fn insert_read_document(&mut self, kit: usize, key: &str, tag: TagFile) {
-        let mut document = TagDocument::clean(tag);
-        document.disk = self.loose_disk_stamp(kit, key);
-        self.model.kits[kit].parsed_tags.insert(key.to_owned(), document);
-        self.model.kits[kit].disk.notices.remove(key);
+    /// `tag`, which a tool just wrote to the loose file of the tag at `key`, as
+    /// a reader of that file has it, and the file. `None` when the kit has no
+    /// such file (any more).
+    fn tag_in_its_file(&self, kit_index: usize, key: &str, tag: TagFile) -> Option<(TagHandle, PathBuf)> {
+        let kit = self.model.kits.get(kit_index)?;
+        let entry = kit.entry_for_key(key)?;
+        let TagEntryLocation::LooseFile(file) = &entry.location else {
+            return None;
+        };
+        let stamp = TagFileStamp::of_file(file).unwrap_or_else(|_| TagFileStamp::unknown());
+        let key = store::tag_key(&kit.source.as_ref()?.tags, entry);
+        Some((TagHandle { tag: Arc::new(tag), key, version: TagVersion::File(stamp) }, file.clone()))
     }
 
-    /// Drop the previews drawn from `key`'s contents in `kit`, after its
-    /// document changed (an undo or redo, a reload), so they rebuild from it.
-    pub(in crate::app) fn invalidate_tag_caches_in(&mut self, kit: usize, key: &str) {
-        if let Some(preview) = self.views[self.model.kits[kit].id].caches.model_previews.get_mut(key) {
-            preview.invalidate_load();
-        }
-        if let Some(bitmap) = self.views[self.model.kits[kit].id].caches.bitmap_previews.get_mut(key) {
-            bitmap.decoded = None;
-            bitmap.decoding = None;
-            bitmap.texture = None;
-            bitmap.texture_dirty = true;
-        }
-        // rmdf/rmop caches are keyed by external render-method paths, not by this
-        // tag's contents, and the shader grid's model is keyed by the document's
-        // dirty revision, which the change has already moved — so nothing to
-        // clear there.
+    /// The reader for one job of the page at `key`: its tag, what it draws or
+    /// plays, its lists. With Show Unsaved Edits on, every open document is read
+    /// in place of its file; off, only the page's own and those it holds (a
+    /// Material Editor's shaders, a level's resources), as they are now: what
+    /// was edited on the page shows on the page. `None` for a kit that is gone
+    /// or has no source.
+    ///
+    /// Asked again for each job, which then sees one state of each document.
+    /// `drafts` are states no document has yet (a value being typed or dragged);
+    /// they lie over the documents, for this reader alone.
+    pub(in crate::app) fn page_tags(&self, kit_index: usize, key: &str, drafts: &[(TagKey, OpenTag)]) -> Option<TagKit> {
+        self.model.page_tags(kit_index, key, drafts)
     }
+
+    /// The reader for a job on the kit's saved tags: exporters, searches,
+    /// thumbnails. `None` for a kit that is gone or has no source.
+    pub(in crate::app) fn saved_tags(&self, kit_index: usize) -> Option<TagKit> {
+        let source = self.model.kits.get(kit_index)?.source.as_ref()?;
+        Some(kit_reader(source).saved_only())
+    }
+}
+
+/// `source`'s reader, with the kit folder its profile chose for a kit whose
+/// folders lie apart; the tags folder tells the reader of any other.
+pub(super) fn kit_reader(source: &LoadedSourceData) -> TagKit {
+    let tags = source.tags.clone();
+    match &source.chosen_kit_layout {
+        Some(layout) => tags.with_kit_folder(Some(Arc::from(layout.root.as_path()))),
+        None => tags,
+    }
+}
+
+/// The tag at `entry` and what its page needs of other tags to be drawn.
+/// `again`: the file may hold something else than when it was last read, so it
+/// is asked itself. No UI state: runs on a worker.
+fn read_opened(
+    source: &TagSource,
+    tags: &TagKit,
+    entry: &TagEntry,
+    game: Option<GameId>,
+    again: bool,
+) -> anyhow::Result<TagAndGrid> {
+    if again && let TagEntryLocation::LooseFile(file) = &entry.location {
+        store::instances().mark_changed(source, &[file.as_path()]);
+    }
+    let read = read_entry_handle(source, entry)?;
+    let grid = has_shader_grid(entry.group_tag, game).then(|| {
+        let job = tags.tags();
+        let forms = load_grid_forms(&job, &read, entry.group_tag);
+        (forms, job.finish())
+    });
+    Ok(TagAndGrid { read, grid })
 }
 
 impl Model {
@@ -328,6 +489,42 @@ impl Model {
     /// the one it started in may no longer be the focused one when it lands.
     pub(in crate::app) fn loaded_tags_root_for(&self, kit: usize) -> Option<PathBuf> {
         self.kits.get(kit)?.source.as_ref()?.source.loose_root().map(Path::to_path_buf)
+    }
+
+    /// [`Baboon::page_tags`], for a page that is being drawn and has the
+    /// model alone.
+    pub(in crate::app) fn page_tags(&self, kit_index: usize, key: &str, drafts: &[(TagKey, OpenTag)]) -> Option<TagKit> {
+        let kit = self.kits.get(kit_index)?;
+        let source = kit.source.as_ref()?;
+        let reader = kit_reader(source);
+        let show_all = self.prefs.viewport.unsaved_edits;
+        let store_id = reader.store().id();
+        let shared_source = self.kits.iter().any(|other| {
+            other.id != kit.id
+                && other.source.as_ref().is_some_and(|source| source.tags.store().id() == store_id)
+        });
+        // The process registry uses one key per physical tag. A duplicate
+        // workspace can have its own edit of that same tag.
+        if show_all && drafts.is_empty() && !shared_source {
+            return Some(reader);
+        }
+        let shown = OpenTags::default();
+        for (open, document) in &kit.parsed_tags {
+            let of_the_page = || open == key || kit.held_documents.get(open).is_some_and(|holders| holders.contains(key));
+            if (show_all || of_the_page())
+                && let Some(entry) = kit.entry_for_key(open)
+            {
+                let state = OpenTag { tag: document.share().0, version: document.version() };
+                shown.set(store::tag_key(&source.tags, entry), state);
+            }
+        }
+        for (tag, draft) in drafts {
+            shown.set(tag.clone(), draft.clone());
+        }
+        let store = reader.store();
+        let store = TagStore::new(Arc::clone(store.backend()), store.instances().clone(), shown);
+        let folder = reader.kit_folder().map(Arc::from);
+        Some(TagKit::new(store, Arc::from(reader.definitions_root()), reader.forms().clone()).with_kit_folder(folder))
     }
 
     /// The entry of the active kit's selected tag. Poke Current Tag's menu
@@ -398,13 +595,14 @@ mod tests {
             .model_previews
             .entry("objects/a.render_model".to_owned())
             .or_default()
+            .object
             .material_live
             .documents
             .insert(material.clone(), Ok(shader.clone()));
 
         app.handle_tag_loaded(kit, &shader, Err("truncated".to_owned()));
 
-        let documents = &app.views[kit].caches.model_previews["objects/a.render_model"].material_live.documents;
+        let documents = &app.views[kit].caches.model_previews["objects/a.render_model"].object.material_live.documents;
         assert!(matches!(&documents[&material], Err(message) if message.contains("truncated")));
     }
 
@@ -445,7 +643,7 @@ mod tests {
                 crate::core::source::TagSource::LooseFolder {
                     root,
                     game: Some(game),
-                    definitions_root: PathBuf::new(),
+                    definitions_root: locate_definitions_root(),
                 },
                 entries,
             )
@@ -467,6 +665,31 @@ mod tests {
         tag
     }
 
+    /// The kit's tag read as opening it reads it.
+    fn read(app: &Baboon, key: &str) -> TagHandle {
+        let kit = &app.model.kits[0];
+        let source = &kit.source.as_ref().unwrap().source;
+        read_entry_handle(source, kit.entry_for_key(key).unwrap()).expect("the tag reads")
+    }
+
+    /// Open the kit's tag, with unsaved edits if `edited`.
+    fn open(app: &mut Baboon, key: &str, edited: bool) {
+        let mut document = TagDocument::opened(read(app, key));
+        if edited {
+            document.test_touch();
+        }
+        app.model.kits[0].parsed_tags.insert(key.to_owned(), document);
+    }
+
+    /// Remove the kit's folder and its row in the entry index. Before the
+    /// assertions, once everything they need is in memory: a failing one must
+    /// not leave either behind.
+    fn clean_up(file: &std::path::Path) {
+        let root = file.parent().unwrap().parent().unwrap().to_path_buf();
+        crate::core::source::remove_test_index_source(crate::core::game::GameId::Halo3.as_str(), &root);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A reimport that lands on an open, edited document must not take the edits.
     /// The tool has rewritten the file underneath, which is a change to answer —
     /// not a reason to replace a document the user is working in.
@@ -474,27 +697,12 @@ mod tests {
     fn a_reimport_leaves_an_unsaved_open_bitmap_alone() {
         let (mut app, key, file) = kit_with_one_tag("dirty");
         let kit = app.model.kits[0].id;
-        let mut document = TagDocument::clean(
-            TagFile::new(crate::core::bundled::locate_definitions_root().join("halo3_mcc/model.json"))
-                .expect("a tag"),
-        );
-        document.dirty.touch();
-        document.disk = TagFileStamp::of_file(&file).ok();
-        let before = document.tag().write_to_bytes().expect("the edited bytes");
-        app.model.kits[0].parsed_tags.insert(key.clone(), document);
+        open(&mut app, &key, true);
+        let before = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().expect("the edited bytes");
 
         let fresh = reimported(&file);
         app.handle_bitmap_reimport_finished(0, kit, &key, Ok(fresh));
-
-        // Everything the assertions need is in memory now, so the folder and the
-        // test's row in the entry index go first: a failing assert must not leave
-        // either behind.
-        let root = file.parent().unwrap().parent().unwrap().to_path_buf();
-        crate::core::source::remove_test_index_source(
-            crate::core::game::GameId::Halo3.as_str(),
-            &root,
-        );
-        let _ = std::fs::remove_dir_all(&root);
+        clean_up(&file);
 
         let held = &app.model.kits[0].parsed_tags[&key];
         assert!(held.dirty.is_set(), "the reimport dropped the unsaved state");
@@ -514,109 +722,96 @@ mod tests {
         assert!(offered, "the new file was not offered as a change");
     }
 
-    /// Import (the tool workflow) takes rewritten tags into open documents by the
-    /// same rule as a bitmap reimport: an open document with unsaved edits keeps
-    /// them and is offered the new file. It used to be replaced with an un-stamped
-    /// clean copy, losing the edits and every later changed-on-disk notice.
-    #[test]
-    fn an_import_leaves_an_unsaved_open_tag_alone() {
-        let (mut app, key, file) = kit_with_one_tag("import-dirty");
-        let stamp = app.model.kit_stamp();
-        let entry = app.model.entry_for_key_in(0, &key).expect("the tag's entry").clone();
-        let mut document = TagDocument::clean(
-            TagFile::new(crate::core::bundled::locate_definitions_root().join("halo3_mcc/model.json"))
-                .expect("a tag"),
-        );
-        document.dirty.touch();
-        document.disk = TagFileStamp::of_file(&file).ok();
-        let before = document.tag().write_to_bytes().expect("the edited bytes");
-        app.model.kits[0].parsed_tags.insert(key.clone(), document);
-
-        let fresh = reimported(&file);
-        app.views[app.model.kits[0].id].blam.run_session = app.model.kits[0].source_session;
-        app.handle_blam_import_finished(stamp, &Vec::new(), vec![(entry, fresh)]);
-
-        let root = file.parent().unwrap().parent().unwrap().to_path_buf();
-        crate::core::source::remove_test_index_source(crate::core::game::GameId::Halo3.as_str(), &root);
-        let _ = std::fs::remove_dir_all(&root);
-
-        let held = &app.model.kits[0].parsed_tags[&key];
-        assert!(held.dirty.is_set(), "the import dropped the unsaved state");
-        assert_eq!(held.tag().write_to_bytes().unwrap(), before, "the import replaced the open document");
-        assert!(
-            matches!(app.model.kits[0].disk.notices.get(&key), Some(DiskNotice::Changed(_))),
-            "the imported file was not offered as a change"
-        );
-    }
-
-    /// A clean document is replaced, and the replacement is stamped with the file
-    /// it came from: an un-stamped document is never compared against disk again,
-    /// so every later outside change goes unnoticed.
-    /// A document opened from a fresh read carries its file's stamp, so the
-    /// disk-change check watches it, and no banner from before survives.
-    #[test]
-    fn a_document_opened_from_a_read_is_stamped_and_its_banner_cleared() {
-        let (mut app, key, file) = kit_with_one_tag("read-stamp");
-        let stamp = TagFileStamp::of_file(&file).ok();
-        app.model.kits[0].disk.notices.insert(key.clone(), DiskNotice::Changed(stamp.unwrap()));
-        let tag = TagFile::read(&file).expect("the tag reads");
-        app.insert_read_document(0, &key, tag);
-
-        let root = file.parent().unwrap().parent().unwrap().to_path_buf();
-        crate::core::source::remove_test_index_source(
-            crate::core::game::GameId::Halo3.as_str(),
-            &root,
-        );
-        let _ = std::fs::remove_dir_all(&root);
-
-        let held = &app.model.kits[0].parsed_tags[&key];
-        assert!(!held.dirty.is_set());
-        assert_eq!(held.disk, stamp, "the document carries its file's stamp");
-        assert!(!app.model.kits[0].disk.notices.contains_key(&key));
-    }
-
+    /// A clean document is replaced, and the replacement stands for the file it
+    /// came from: one that does not is never compared against disk again, so
+    /// every later outside change goes unnoticed.
     #[test]
     fn a_reimport_replaces_a_clean_bitmap_and_stamps_it() {
         let (mut app, key, file) = kit_with_one_tag("clean");
         let kit = app.model.kits[0].id;
-        let mut document = TagDocument::clean(
-            TagFile::new(crate::core::bundled::locate_definitions_root().join("halo3_mcc/model.json"))
-                .expect("a tag"),
-        );
-        // Stale on purpose: the reimport rewrote the file, and the new document
-        // has to carry the new stamp rather than this one.
-        let stale = TagFileStamp::of_file(&file).ok();
-        document.disk = stale;
-        let replaced_id = document.id;
-        app.model.kits[0].parsed_tags.insert(key.clone(), document);
-        app.model.kits[0]
-            .disk
-            .notices
-            .insert(key.clone(), DiskNotice::Changed(stale.unwrap()));
+        open(&mut app, &key, false);
+        let (replaced_id, stale) = {
+            let document = &app.model.kits[0].parsed_tags[&key];
+            (document.id, *document.disk().expect("a loose tag"))
+        };
+        app.model.kits[0].disk.notices.insert(key.clone(), DiskNotice::Changed(stale));
 
         let fresh = reimported(&file);
         app.handle_bitmap_reimport_finished(0, kit, &key, Ok(fresh));
-
-        let root = file.parent().unwrap().parent().unwrap().to_path_buf();
-        crate::core::source::remove_test_index_source(
-            crate::core::game::GameId::Halo3.as_str(),
-            &root,
-        );
-        let _ = std::fs::remove_dir_all(&root);
+        let unchanged = app.model.kits[0].parsed_tags[&key].disk().map(|stamp| stamp.check(&file));
+        clean_up(&file);
 
         let held = &app.model.kits[0].parsed_tags[&key];
         assert_eq!(app.model.status, "Bitmap reimported and reloaded");
         assert!(!held.dirty.is_set(), "a replaced clean document came in dirty");
-        // The stamp of the file as the reimport left it: same bytes, and the
-        // document has to say so without a second read.
-        assert!(held.disk.is_some(), "the new document carries no disk stamp");
-        assert_ne!(held.disk, stale, "the old stamp was carried over");
+        assert_eq!(unchanged, Some(TagFileCheck::Same), "the document stands for the file as the reimport left it");
         assert_ne!(held.id, replaced_id, "the document was not replaced at all");
-        assert_ne!(held.disk, stale, "the old stamp was carried over");
         assert!(
             !app.model.kits[0].disk.notices.contains_key(&key),
             "the banner is still asking about a change that was already taken",
         );
+    }
+
+    /// A read that comes back to a document that moved on since it was asked
+    /// for does not land on it: saved in the meantime, the file is newer than
+    /// the read. The check against the files is asked to settle it.
+    #[test]
+    fn a_reload_does_not_land_on_a_document_that_moved_on() {
+        let (mut app, key, file) = kit_with_one_tag("moved-on");
+        open(&mut app, &key, false);
+        let made_from = app.model.kits[0].parsed_tags[&key].content_stamp();
+        reimported(&file);
+        let source = app.model.kits[0].source.as_ref().unwrap().source.clone();
+        store::instances().mark_changed(&source, &[file.as_path()]);
+        let fresh = read(&app, &key);
+        let document = app.model.kits[0].parsed_tags.get_mut(&key).unwrap();
+        document.test_touch();
+        document.test_saved();
+        let id = document.id;
+
+        let outcome = app.reload_document(0, &key, Some(made_from), fresh.clone(), ChangeCause::Disk);
+        assert_eq!(outcome, RewrittenTag::LeftAlone);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].id, id);
+        assert!(app.model.kits[0].disk.check_due);
+
+        let now = app.model.kits[0].parsed_tags[&key].content_stamp();
+        let outcome = app.reload_document(0, &key, Some(now), fresh.clone(), ChangeCause::Disk);
+        assert_eq!(outcome, RewrittenTag::Reloaded);
+        let nothing_open = app.reload_document(0, "no such tag", None, fresh, ChangeCause::Disk);
+        clean_up(&file);
+        assert_ne!(app.model.kits[0].parsed_tags[&key].id, id);
+        assert_eq!(nothing_open, RewrittenTag::NotOpen);
+    }
+
+    /// With Show Unsaved Edits off a page reads the saved tags, but for its own
+    /// document and those it holds; on, every open one; and a draft lies over
+    /// either.
+    #[test]
+    fn a_page_reads_its_own_documents_and_others_only_when_asked() {
+        let (mut app, key, file) = kit_with_one_tag("page-tags");
+        open(&mut app, &key, true);
+        let tag = read(&app, &key).key;
+        let edited = app.model.kits[0].parsed_tags[&key].version();
+        let seen = |app: &Baboon, page: &str, drafts: &[(TagKey, OpenTag)]| {
+            app.page_tags(0, page, drafts).expect("a kit").tags().raw(&tag).expect("the tag reads").version
+        };
+
+        app.model.prefs.viewport.unsaved_edits = false;
+        let own = seen(&app, &key, &[]);
+        let foreign = seen(&app, "another page", &[]);
+        app.model.kits[0].hold_document(&key, "another page");
+        let held = seen(&app, "another page", &[]);
+        let draft = TagVersion::Document { id: u64::MAX, revision: 7 };
+        let state = OpenTag { tag: app.model.kits[0].parsed_tags[&key].share().0, version: draft.clone() };
+        let drafted = seen(&app, "another page", &[(tag.clone(), state)]);
+        let saved = app.saved_tags(0).expect("a kit").tags().raw(&tag).expect("the tag reads").version;
+        clean_up(&file);
+
+        assert!(own.same(&edited), "the page's own document");
+        assert!(matches!(foreign, TagVersion::File(_)), "another page's saved tag");
+        assert!(held.same(&edited), "a document the page holds");
+        assert!(drafted.same(&draft), "a draft lies over the document");
+        assert!(matches!(saved, TagVersion::File(_)));
     }
 
     #[test]
@@ -636,6 +831,22 @@ mod tests {
             },
             &egui::Context::default(),
         );
+        assert!(app.model.kits[0].loading_tags.contains(&key));
+        assert!(app.terminal().lines.is_empty());
+    }
+
+    #[test]
+    fn an_old_failure_cannot_clear_a_reopened_tabs_request() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let key = "reopened".to_owned();
+        app.kit_and_view(0).open_tag_pane(&key);
+        let state = &mut app.model.kits[0];
+        state.loading_tags.insert(key.clone());
+        state.disk.loads.insert(key.clone(), (2, None));
+
+        let older = OpenedTag { request: 1, result: Err("obsolete read".into()) };
+        app.handle_tag_loaded(kit, &key, Ok(older));
         assert!(app.model.kits[0].loading_tags.contains(&key));
         assert!(app.terminal().lines.is_empty());
     }

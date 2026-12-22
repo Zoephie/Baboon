@@ -9,9 +9,10 @@ use std::sync::{
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result};
+use blam_sim::tag_files::TagKit;
 use blam_tags::monolithic::MonolithicCache;
 use blam_tags::paths::group_tag_to_extension;
-use blam_tags::{TagFile, format_group_tag};
+use blam_tags::{TagFile, TagHandle, format_group_tag};
 use rusqlite::{Connection, OptionalExtension, params};
 use walkdir::WalkDir;
 
@@ -183,6 +184,11 @@ impl SourceNotices {
 pub struct LoadedSourceData {
     pub label: String,
     pub source: TagSource,
+    /// The reader of this source's tags, open documents included
+    /// ([`store::tag_kit`]). Made with the source, and again only where what
+    /// is mounted in it changes, so whoever keeps a clone sees the tags as
+    /// they were mounted then.
+    pub tags: TagKit,
     pub names: TagNameIndex,
     /// The game, which also names the index cache file. None for
     /// single-file and monolithic sources.
@@ -202,7 +208,8 @@ pub struct LoadedSourceData {
     /// Shared, so a worker can read it while the UI thread goes on: a change
     /// copies it only while such a reader still holds it.
     pub reverse_dependencies: Option<Arc<TagDependencies>>,
-    pub initial_tag: Option<(String, TagFile)>,
+    /// The tag a source of a single file opens with, by its entry's key.
+    pub initial_tag: Option<(String, TagHandle)>,
     /// Where each looked-up key was last found. See [`Self::entry_for_key`].
     pub key_hints: EntryKeyHints,
     /// A full scan (or refresh) has installed `all_entries`. An empty
@@ -254,6 +261,7 @@ impl LoadedSourceData {
     pub(crate) fn for_test(source: TagSource, entries: Vec<TagEntry>) -> Self {
         Self {
             label: "test source".to_owned(),
+            tags: store::tag_kit(&source, source.definitions_root().unwrap_or(crate::core::bundled::definitions_root())),
             source,
             names: TagNameIndex::default(),
             game: None,
@@ -364,7 +372,7 @@ impl LoadedSourceData {
         // An empty `all_entries` is a folder not scanned yet, unless its scan
         // completed and found nothing: then this is its first tag, and leaving
         // it out kept the list empty for good. Before a scan the scan will find
-        // it, and there is no index to add it to (`upsert_entry_index_row` will
+        // it, and there is no index to add it to (`upsert_entry_with_row` will
         // not create one).
         let in_full_list = self.complete_scan || !self.all_entries.is_empty();
         if in_full_list {
@@ -374,7 +382,7 @@ impl LoadedSourceData {
         if let Some(root) = self.source.loose_root() {
             if in_full_list && let Some(game) = self.game {
                 write_index_row_soon(
-                    IndexRowWrite::Upsert { game, root: root.to_path_buf(), entry: entry.clone() },
+                    IndexRowWrite::Upsert { game, root: root.to_path_buf(), entry: entry.clone(), row: None },
                     &self.notices,
                 );
             }
@@ -621,9 +629,10 @@ pub mod ce_audio;
 mod editing_kit;
 mod index;
 mod loading;
+pub(crate) mod rows;
 mod tree;
-pub(crate) mod reads;
 pub(crate) mod store;
+pub(crate) mod values;
 pub(crate) mod watch;
 #[cfg(test)]
 mod test_support;
@@ -633,7 +642,9 @@ pub(crate) use editing_kit::*;
 use index::open_index_db;
 pub(crate) use index::*;
 pub use loading::*;
+pub use rows::*;
 pub use tree::*;
+pub use values::*;
 use tree::{
     display_path_with_friendly_extension, display_str_with_friendly_extension, path_to_display,
 };

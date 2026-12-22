@@ -255,7 +255,7 @@ fn scenarios_listing(source: &TagSource, scenarios: Vec<TagEntry>, script_path: 
     scenarios
         .into_iter()
         .filter(|entry| {
-            let listed = crate::core::source::read_entry_shared(source, entry).map(|tag| listed_scripts(&tag)).unwrap_or_default();
+            let listed = crate::core::source::read_entry_scan(source, entry).map(|tag| listed_scripts(&tag)).unwrap_or_default();
             lists(&listed, script_path)
         })
         .collect()

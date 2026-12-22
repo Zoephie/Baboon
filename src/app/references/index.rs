@@ -13,8 +13,7 @@ impl Model {
     pub(in crate::app) fn resolve_reference_build_stamp(&self, stamp: KitStamp) -> Option<usize> {
         let index = self.kit_index(stamp.kit)?;
         let kit = &self.kits[index];
-        (kit.generation == stamp.generation
-            || kit.index_jobs.references_build_generation == Some(stamp.generation))
+        (kit.index_jobs.building_references && kit.index_jobs.references_build_request == Some(stamp.generation))
             .then_some(index)
     }
 }
@@ -33,12 +32,16 @@ impl Baboon {
         // it. Clearing those here would drop the newer build's edits from the
         // index it saves.
         let Some(kit_index) = self.model.resolve_reference_build_stamp(stamp) else {
+            if !index.is_empty() {
+                spawn_background("retire closed reference index", move || drop(index));
+            }
             return;
         };
         // The build is over whether or not its result is still wanted.
         self.model.kits[kit_index].index_jobs.reference_progress = None;
         self.model.kits[kit_index].index_jobs.building_references = false;
-        self.model.kits[kit_index].index_jobs.references_build_generation = None;
+        self.model.kits[kit_index].index_jobs.references_build_request = None;
+        self.model.kits[kit_index].index_jobs.reference_cancel = None;
         let paired_entry_index_build =
             std::mem::take(&mut self.model.kits[kit_index].index_jobs.references_for_entry_index);
         let changed_during_build = std::mem::take(
@@ -49,34 +52,25 @@ impl Baboon {
         self.close_indexing_notice_when_idle();
         // The build read every tag before it started returning; a tag saved,
         // refreshed, created or deleted since then was read as it was. Those
-        // changes are laid over the result, or replacing the index (and the
-        // saved one) with it would undo them, and since the saved tag's
-        // fingerprint is current, no refresh would ever bring them back.
+        // changes are laid over the result so the in-memory graph agrees
+        // with the newer file writes.
         let mut index = index;
-        for (key, references) in changed_during_build {
+        let mut changed: Vec<(String, Option<Vec<TagDependency>>)> = changed_during_build.into_iter().collect();
+        // In one order every time: the first spelling of a referenced path is
+        // the one the index keeps.
+        changed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut reread = Vec::with_capacity(changed.len());
+        for (key, references) in changed {
             match references {
-                Some(references) => index.set_tag_dependencies(key, references),
+                Some(references) => reread.push((key, references)),
                 None => index.clear_tag(&key),
             }
         }
+        index.set_many(reread);
         if let Some(source) = self.model.kits[kit_index].source.as_mut() {
             let n = index.len();
-            // An incomplete index is used for this session but not saved: saved,
-            // it would load back next time as complete.
-            if let (0, Some(game), TagSource::LooseFolder { root, .. }) =
-                (missing, source.game, &source.source)
-            {
-                let root = root.clone();
-                let to_save = index.clone();
-                spawn_background("reverse-dependency index save", move || {
-                    if let Err(e) =
-                        crate::core::source::save_reverse_dependency_index(game.as_str(), &root, &to_save)
-                    {
-                        eprintln!("reverse-dependency index save failed: {e}");
-                    }
-                });
-            }
-            source.reverse_dependencies = Some(std::sync::Arc::new(index));
+            let index = Arc::new(index);
+            source.reverse_dependencies = Some(index);
             self.model.set_status(if missing > 0 {
                 Status::error(format!(
                     "Reference index built without {missing} tag(s): they could not be read. \
@@ -110,7 +104,7 @@ impl Baboon {
             progress.processed = processed;
             progress.total = total;
         }
-        ctx.request_repaint();
+        crate::app::ui_kit::pace::answer(ctx);
     }
 }
 
@@ -279,7 +273,7 @@ mod tests {
             }, Vec::new())
         });
         let stale = app.model.kit_stamp();
-        app.model.kits[0].generation += 1;
+        app.model.kits[0].entries_changed();
         let jobs = &mut app.model.kits[0].index_jobs;
         jobs.building_references = true;
         jobs.references_changed_during_build.insert("file:saved.model".to_owned(), None);
@@ -291,8 +285,8 @@ mod tests {
         assert!(jobs.references_changed_during_build.contains_key("file:saved.model"));
     }
 
-    /// A routine generation bump (an entry refresh, a new tag) while the
-    /// build runs keeps its result, with the edits made meanwhile laid over.
+    /// Changes to referrers during the build take precedence over what the
+    /// worker read: edits replace links and a rename removes the old key.
     #[test]
     fn a_reference_build_survives_an_unrelated_generation_bump() {
         let mut app = Baboon::for_test();
@@ -306,16 +300,21 @@ mod tests {
         let stamp = app.model.kit_stamp();
         let jobs = &mut app.model.kits[0].index_jobs;
         jobs.building_references = true;
-        jobs.references_build_generation = Some(stamp.generation);
+        jobs.references_build_request = Some(stamp.generation);
         // An entry refresh lands mid-build and records a tag it saw go.
-        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
-        app.model.kits[0]
-            .index_jobs
-            .references_changed_during_build
-            .insert("file:gone.model".to_owned(), None);
+        app.model.kits[0].entries_changed();
+        let target = |rel_path: &str| TagDependency {
+            group_tag: u32::from_be_bytes(*b"mode"),
+            rel_path: rel_path.to_owned(),
+        };
+        app.model.kits[0].index_jobs.references_changed_during_build.extend([
+            ("file:kept.model".to_owned(), Some(vec![target("edited")])),
+            ("file:gone.model".to_owned(), None),
+            ("file:renamed.model".to_owned(), Some(vec![target("renamed")])),
+        ]);
         let mut built = TagDependencies::default();
-        built.set_tag_dependencies("file:kept.model".to_owned(), Vec::new());
-        built.set_tag_dependencies("file:gone.model".to_owned(), Vec::new());
+        built.set_tag_dependencies("file:kept.model".to_owned(), vec![target("old")]);
+        built.set_tag_dependencies("file:gone.model".to_owned(), vec![target("old")]);
 
         app.handle_reverse_dependencies_built(stamp, built, 0);
 
@@ -326,7 +325,24 @@ mod tests {
             .as_ref()
             .and_then(|source| source.reverse_dependencies.as_ref())
             .expect("the build's result is installed");
-        assert_eq!(index.len(), 1, "the tag deleted during the build is laid over the result");
+        let group = u32::from_be_bytes(*b"mode");
+        assert_eq!(index.len(), 2);
+        assert!(!index.contains_tag("file:gone.model"));
+        assert_eq!(index.dependents_for(group, "old").iter().count(), 0);
+        assert_eq!(index.dependents_for(group, "edited").iter().collect::<Vec<_>>(), ["file:kept.model"]);
+        assert_eq!(index.dependents_for(group, "renamed").iter().collect::<Vec<_>>(), ["file:renamed.model"]);
+    }
+
+    #[test]
+    fn closing_the_kit_cancels_its_reference_pass() {
+        let mut app = Baboon::for_test();
+        let (cancel, stop) = crate::app::kits::ScanCancel::new();
+        let kit = app.model.active_kit_id();
+        app.model.kits[0].index_jobs.reference_cancel = Some(cancel);
+
+        app.remove_kit(kit);
+
+        assert!(stop.load(Ordering::Relaxed));
     }
 
     #[test]

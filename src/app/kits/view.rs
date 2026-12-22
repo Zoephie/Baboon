@@ -37,13 +37,12 @@ pub(in crate::app) struct KitView {
     /// it marks, each with what it was built from.
     pub(in crate::app) browser: KitBrowser,
     /// What the editor derives from this kit's documents and keeps between
-    /// frames: bitmap and model previews, render-method definitions and options
-    /// with the epoch that invalidates the shader grid, Halo 2 templates, and
-    /// Campaign Evolved sound bindings.
+    /// frames: bitmap and model previews, each shader grid with the tags it
+    /// was built from, the string menus, and Campaign Evolved sound bindings.
     pub(in crate::app) caches: EditorCaches,
-    /// The Bitmap Library tab's state: its search, its grid size, and its
-    /// own bounded thumbnail cache — deliberately not `bitmap_previews`,
-    /// which is unbounded and holds full-resolution images.
+    /// The Bitmap Library tab's state: its search and its grid size. Its
+    /// pictures are the app's (`Baboon::thumbnails`), not `bitmap_previews`,
+    /// which holds full-resolution images.
     pub(in crate::app) bitmap_browser: ThumbnailLibrary<Bitmaps>,
     /// The Model Library tab's state, the same shape for the same reasons.
     pub(in crate::app) model_browser: ThumbnailLibrary<Models>,
@@ -366,17 +365,47 @@ impl<'a> KitMut<'a> {
         self.kit.restore.pending_history.remove(key);
         self.kit.restore.pending_history_identity.remove(key);
         self.view.pending_expand.remove(key);
-        self.kit.parsed_tags.remove(key);
+        if let Some(document) = self.kit.parsed_tags.remove(key) {
+            // The tag and its undo steps can be hundreds of megabytes in small
+            // pieces.
+            let bytes = document.disk().map_or(0, |file| usize::try_from(file.size()).unwrap_or(usize::MAX));
+            drop_off_thread(document, bytes);
+        }
         self.kit.loading_tags.remove(key);
         self.kit.disk.forget(key);
         self.view.caches.bitmap_previews.remove(key);
         self.view.caches.model_previews.remove(key);
         self.view.caches.objectives.remove(key);
         self.view.caches.shader_models.remove(key);
+        self.view.caches.grids.remove(key);
         self.view.find_filter_applied.remove(key);
         self.view.edit_buffers.forget_tag(key);
         self.view.forget_row_heights(key);
         self.view.browser.folder_browsers.remove(key);
+    }
+
+    /// [`Self::forget_document`] for every tag, and every draft. The tabs stay
+    /// open, to load again, and folder panes are left as they are.
+    pub(in crate::app) fn forget_all_documents(&mut self) {
+        for key in self.keys_of_documents() {
+            self.forget_document(&key);
+        }
+        self.view.edit_buffers.clear();
+    }
+
+    /// Every tag there is a document of, a read in flight or anything drawn.
+    fn keys_of_documents(&self) -> HashSet<String> {
+        let caches = &self.view.caches;
+        self.kit
+            .parsed_tags
+            .keys()
+            .chain(self.kit.loading_tags.iter())
+            .chain(caches.bitmap_previews.keys())
+            .chain(caches.model_previews.keys())
+            .chain(caches.grids.keys())
+            .chain(self.view.find_filter_applied.keys())
+            .cloned()
+            .collect()
     }
 
     /// Stop holding the documents `holder` holds that have no unsaved edits,
@@ -406,17 +435,8 @@ impl<'a> KitMut<'a> {
 
     /// [`Self::drop_document`] for every document, and every draft.
     pub(in crate::app) fn drop_all_documents(&mut self) {
-        let keys: HashSet<String> = self
-            .kit
-            .parsed_tags
-            .keys()
-            .chain(self.kit.loading_tags.iter())
-            .chain(self.view.caches.bitmap_previews.keys())
-            .chain(self.view.caches.model_previews.keys())
-            .chain(self.view.find_filter_applied.keys())
-            .chain(self.view.browser.folder_browsers.keys())
-            .cloned()
-            .collect();
+        let mut keys = self.keys_of_documents();
+        keys.extend(self.view.browser.folder_browsers.keys().cloned());
         for key in &keys {
             self.drop_document(key);
         }

@@ -335,8 +335,7 @@ impl Model {
         let referrer_keys = index
             .dependents_for(entry.group_tag, &rel)
             .iter()
-            .map(String::as_str)
-            .collect::<HashSet<_>>();
+            .collect::<HashSet<&str>>();
         let mut out: Vec<TagEntry> = source
             .full_entry_set()
             .iter()
@@ -382,7 +381,7 @@ impl Model {
         // query's cost (25 ms on H3EK's 57,418 tags for 19 references).
         let mut wanted: HashMap<String, Option<&TagEntry>> = deps
             .iter()
-            .map(|dep| (crate::core::source::tag_dependency_key(dep.group_tag, &dep.rel_path), None))
+            .map(|dep| (crate::core::source::tag_dependency_key(dep.group_tag, dep.rel_path), None))
             .collect();
         let groups: HashSet<u32> = deps.iter().map(|dep| dep.group_tag).collect();
         for entry in source.full_entry_set() {
@@ -397,12 +396,12 @@ impl Model {
         let mut children: Vec<TagEntry> = Vec::new();
         let mut missing: Vec<String> = Vec::new();
         for dep in deps {
-            match wanted.get(&crate::core::source::tag_dependency_key(dep.group_tag, &dep.rel_path)).copied().flatten() {
+            match wanted.get(&crate::core::source::tag_dependency_key(dep.group_tag, dep.rel_path)).copied().flatten() {
                 Some(entry) => children.push(entry.clone()),
                 None => missing.push(format_reference_path(
                     self.names(),
                     dep.group_tag,
-                    &dep.rel_path,
+                    dep.rel_path,
                 )),
             }
         }
