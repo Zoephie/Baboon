@@ -1818,13 +1818,15 @@ fn app_on_wgpu_draws_a_scenario() {
     // Shaders and textures are made on workers: shoot until the level's
     // picture is whole.
     let started = Instant::now();
+    let mut whole_before_paint = false;
     let shot = loop {
         let shot = h.shoot_wgpu(&render_state);
         let views = &h.app.views[id].caches.model_previews[&key].views;
-        // An animated scenario keeps asking for frames even after every
-        // resource is ready. Check the frame just submitted to the viewport.
+        // The UI paints its loading card from the previous submission's
+        // report. Wait for the first repaint after the gate opened too.
+        let whole = views.last_pane().and_then(|pane| views.report(pane, scenario_rotation::is_whole)) == Some(true);
         if let Some(pane) = views.last_pane()
-            && views.report(pane, scenario_rotation::is_whole) == Some(true)
+            && whole_before_paint && whole
         {
             views.report(pane, |report| {
                 let stats = &report.stats;
@@ -1832,6 +1834,7 @@ fn app_on_wgpu_draws_a_scenario() {
             });
             break shot;
         }
+        whole_before_paint = whole;
         assert!(started.elapsed().as_secs() < 120, "the level's picture was never whole");
         h.frame(Vec::new());
         std::thread::sleep(Duration::from_millis(50));
