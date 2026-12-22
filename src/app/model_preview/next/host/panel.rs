@@ -401,7 +401,7 @@ impl<'e> LevelPage<'_, 'e> {
             None => self.views.hold(ui, &pane),
         };
         let problem = self.note_problem(ui.ctx(), pane.id);
-        self.draw_state(ui, pane.rect, picture, problem);
+        self.draw_state(ui, &pane, picture, problem);
         if picture != PanePicture::None && !self.notes.is_empty() {
             let top = (pane.rect.bottom() - STATUS_STRIP_HEIGHT).max(pane.rect.top());
             let line = egui::Rect::from_min_max(egui::pos2(pane.rect.left(), top), pane.rect.max);
@@ -698,7 +698,8 @@ impl<'e> LevelPage<'_, 'e> {
 
     /// Why there is no picture, or an old one: a failure with Retry, the card
     /// of a load, the ring over a picture that is being replaced.
-    fn draw_state(&mut self, ui: &mut egui::Ui, rect: egui::Rect, picture: PanePicture, problem: Option<ViewProblem>) {
+    fn draw_state(&mut self, ui: &mut egui::Ui, pane: &Pane, picture: PanePicture, problem: Option<ViewProblem>) {
+        let rect = pane.rect;
         // A load on its way is the answer to it.
         let problem = problem.filter(|_| self.level.job.is_none());
         let failed = self.level.failed.clone().or(match problem {
@@ -718,13 +719,17 @@ impl<'e> LevelPage<'_, 'e> {
                 ui.ctx().request_repaint();
             }
         } else if picture == PanePicture::None {
-            let title = if self.level.shown.is_some() && self.level.job.is_none() { BUILDING_TITLE } else { LOADING_TITLE };
             let (progress, since) = match (&self.level.job, &self.level.page.loading) {
                 (Some(job), _) => (Arc::clone(job.progress()), job.since()),
                 (None, Some((progress, since))) => (Arc::clone(progress), *since),
                 (None, None) => (Arc::default(), ui.input(|input| input.time)),
             };
-            draw_loading_card(ui, rect, title, &progress, since);
+            if self.level.job.is_none() && let Some(shown) = &self.level.shown {
+                let gate = self.views.report(pane.id, |report| (report.world == Some(shown.world.id)).then_some(report.gate)).flatten().unwrap_or_default();
+                super::present::draw_building_card(ui, rect, BUILDING_TITLE, gate, since);
+            } else {
+                draw_loading_card(ui, rect, LOADING_TITLE, &progress, since);
+            }
         } else if picture == PanePicture::Held || self.level.job.is_some() || self.level.switching() {
             draw_reload_ring(ui, rect);
         }

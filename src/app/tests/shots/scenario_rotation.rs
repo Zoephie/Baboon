@@ -237,6 +237,8 @@ fn scenario_rotation_frame_cost() {
     h.app.select_entry(page.key.clone(), &h.ctx.clone());
     let started = Instant::now();
     let mut opened = false;
+    let mut translated = None;
+    let mut loaded = None;
     while drawn(&h, &page).is_none() {
         h.frame(Vec::new());
         if !opened && h.painted.iter().any(|s| s == tab) {
@@ -244,9 +246,40 @@ fn scenario_rotation_frame_cost() {
             opened = true;
         }
         let level = h.app.views[page.kit].caches.model_previews.get(&page.key).and_then(|page| page.level.as_ref());
+        if let Some(job) = level.and_then(|level| level.job.as_ref()) {
+            let count = job.progress().shaders();
+            if count.done < count.total {
+                translated = None;
+            } else if count.total > 0 && translated.is_none_or(|(total, _)| total != count.total) {
+                translated = Some((count.total, started.elapsed()));
+            }
+        }
+        if level.is_some_and(|level| level.shown.is_some()) {
+            loaded.get_or_insert_with(|| started.elapsed());
+        }
         assert_eq!(level.and_then(|level| level.failed.as_ref()), None, "{leaf}");
         assert!(started.elapsed().as_secs() < 180, "{leaf} failed to open");
         std::thread::yield_now();
+    }
+    if std::env::var_os("BABOON_LOAD_TIMING").is_some() {
+        let mut window = Window::new(&mut h);
+        let mut last = None;
+        eprintln!("{leaf}: shader count complete {translated:?}, loaded {loaded:?}, viewport requested {:?}", started.elapsed());
+        loop {
+            let cost = window.frame(&mut h, vec![]);
+            let gate = report(&h, &page, |report| report.gate);
+            let phase = (gate.warmed, gate.settled, gate.shown, gate.pipelines_pending == 0, gate.textures_pending == 0);
+            if last != Some(phase) || gate.frames.is_multiple_of(60) {
+                eprintln!("{leaf} {:?}: {gate:?} frame_ms={cost:.2?}", started.elapsed());
+                last = Some(phase);
+            }
+            if gate.shown { break; }
+            assert!(started.elapsed().as_secs() < 180, "{leaf}: {gate:?}");
+        }
+        window.frame(&mut h, vec![]);
+        window.finish();
+        eprintln!("{leaf}: first visible frame {:?}", started.elapsed());
+        return;
     }
     let size = |h: &Harness| drawn(h, &page).expect("the level has drawn").view.size;
     for _ in 0..4 {

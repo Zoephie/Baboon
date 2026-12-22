@@ -4,7 +4,7 @@
 
 use blam_render::main::preview_load::LoadProgress;
 use blam_render::render::views::render_view_frame::ViewProblem;
-use blam_render::render::views::render_view_present::Count;
+use blam_render::render::views::render_view_present::{Count, GateReport};
 use eframe::egui;
 
 use crate::app::shell::loading::{CaptionedRings, paint_loading_rings_captioned, paint_loading_rings_sized};
@@ -24,11 +24,37 @@ const FAILURE_MARGIN: f32 = 14.0;
 pub(in crate::app) fn draw_loading_card(ui: &mut egui::Ui, rect: egui::Rect, title: &str, progress: &LoadProgress, since: f64) -> CaptionedRings {
     let elapsed = ui.input(|input| input.time - since);
     let lines = card_lines(progress.layers(), progress.now(), progress.shaders(), elapsed);
+    paint_card(ui, rect, title, &lines)
+}
+
+pub(super) fn draw_building_card(ui: &mut egui::Ui, rect: egui::Rect, title: &str, gate: GateReport, since: f64) {
+    let mut lines = building_lines(gate);
+    let elapsed = ui.input(|input| input.time - since);
+    lines.push(format!("Elapsed: {:.0}s", elapsed.max(0.0).floor()));
+    paint_card(ui, rect, title, &lines);
+}
+
+fn building_lines(gate: GateReport) -> Vec<String> {
+    let mut lines = Vec::new();
+    if gate.pipelines_pending > 0 {
+        lines.push(format!("GPU pipelines: {} pending", gate.pipelines_pending));
+    }
+    if gate.textures_pending > 0 {
+        lines.push(format!("Textures: {} pending", gate.textures_pending));
+    }
+    if lines.is_empty() {
+        let phase = if !gate.warmed { "Preparing scene resources…" } else if !gate.settled { "Adjusting exposure…" } else { "Drawing the first frame…" };
+        lines.push(phase.to_owned());
+    }
+    lines
+}
+
+fn paint_card(ui: &mut egui::Ui, rect: egui::Rect, title: &str, lines: &[String]) -> CaptionedRings {
     ui.painter_at(rect).rect_filled(rect, 0.0, editor_bg());
     // The rings turn at their own pace, and in a short view there are none:
     // the counts ask for themselves.
     pace::pace(ui.ctx(), Pace::Waiting);
-    paint_loading_rings_captioned(ui, rect, title, &lines)
+    paint_loading_rings_captioned(ui, rect, title, lines)
 }
 
 fn card_lines(steps: Count, now: &str, shaders: Count, elapsed: f64) -> Vec<String> {
@@ -115,6 +141,17 @@ mod tests {
             _ => None,
         };
         shapes.iter().filter_map(text).collect()
+    }
+
+    #[test]
+    fn building_reports_live_work_after_translation() {
+        let mut gate = GateReport { pipelines_pending: 15, textures_pending: 3, ..GateReport::default() };
+        assert_eq!(building_lines(gate), ["GPU pipelines: 15 pending", "Textures: 3 pending"]);
+        gate.pipelines_pending = 0;
+        gate.textures_pending = 0;
+        assert_eq!(building_lines(gate), ["Preparing scene resources…"]);
+        gate.warmed = true;
+        assert_eq!(building_lines(gate), ["Adjusting exposure…"]);
     }
 
     #[test]
