@@ -1,16 +1,27 @@
 //! The editor's picking: an element that is not a mesh (a marker, volume or
 //! AI point) by its analytic shape, and a click resolved to the subject it
-//! names. The ray against the scene's triangles and the analytic shapes
-//! are blam-render's (`render::render_picking`).
+//! names. The ray against the drawn triangles and the analytic shapes are
+//! blam-render's (`render::render_picking`).
 
 pub use blam_render::render::render_picking::{AnalyticSubject, pick_analytic};
 #[cfg(test)]
 pub use blam_render::render::render_picking::MarkerShape;
-use blam_render::render::render_picking::{PickHit, pick_in};
-use blam_render::render::render_picking_placements::PlacementIndex;
-use blam_render::render::render_scene::Scene;
-use blam_render::render::render_structure::LevelScene;
+use blam_render::render::render_picking::{PickHit, pick};
+use blam_render::render::render_visibility::VisibleLevel;
+use blam_render::render::render_world::WorldRef;
+use blam_render::render::views::render_view_frame::GameView;
+use blam_sim::physics::collision_bsp::CollisionTestFlags;
 use blam_sim::scenario::scenario_subjects::SubjectRef;
+use blam_sim::scenario::scenario_zone_state::Level;
+use blam_tags::game::GameId;
+use blam_tags::math::{RealPoint3d, RealVector3d};
+
+use crate::app::model_preview::next::editor::sync::ShownLevel;
+
+/// How far past what stops the ray an item without a mesh still counts, as a
+/// factor of the distance to it: Halo CE's picker (0x450280) lengthens its
+/// ray by this, so that a marker lying on a wall is not lost in it.
+const PAST_THE_WALL: f32 = 1.05;
 
 /// What a click is on, as the editor sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,7 +37,7 @@ impl SubjectPick {
     pub fn subject(&self) -> Option<SubjectRef> {
         match self {
             SubjectPick::Subject { subject, .. } => Some(*subject),
-            _ => None,
+            SubjectPick::Structure(_) | SubjectPick::Nothing => None,
         }
     }
 
@@ -40,55 +51,84 @@ impl SubjectPick {
     }
 }
 
-/// The nearest thing along the unit ray: the meshes of `visible` (through
-/// `blam_render::render::render_picking::pick`, resolved by `index`) or `markers` (analytic). A marker wins a
-/// tie, being drawn over the geometry it sits on.
-#[cfg(test)]
-pub fn pick_subject(
-    scene: &LevelScene,
-    visible: &[u32],
-    index: &PlacementIndex,
+/// What the unit ray meets among what is drawn (`visible`, posed as `view`
+/// has it) and `markers`.
+///
+/// Of a marker and an object the nearer wins, the marker on a tie: it is
+/// drawn over the geometry it sits on. Only the level's collision can hide a
+/// marker, never a drawn wall (Halo CE's Sapien 0x450280, Halo 2's 0x42E986),
+/// so the structure is the answer only when no marker counts.
+pub(in crate::app) fn pick_subject(
+    shown: &ShownLevel,
+    world: WorldRef<'_>,
+    visible: &VisibleLevel,
+    view: &GameView,
     markers: &[AnalyticSubject],
     origin: [f32; 3],
     direction: [f32; 3],
 ) -> SubjectPick {
-    pick_subject_in(scene, &scene.scene, visible, index, markers, origin, direction)
+    let marker = pick_analytic(markers, origin, direction).filter(|&(_, distance)| !is_hidden(&shown.level, origin, direction, distance));
+    let drawn = pick(world, visible, view, origin, direction);
+    let object = drawn.as_ref().and_then(|hit| Some((shown.index.subject_of_instance(hit.instance)?, hit.point, hit.distance)));
+    match nearer(marker, object, origin, direction) {
+        Some((subject, point, distance)) => SubjectPick::Subject { subject, point, distance },
+        None => drawn.map_or(SubjectPick::Nothing, SubjectPick::Structure),
+    }
 }
 
-/// [`pick_subject`] over `instances`, the scene the view draws ([`pick_in`]).
-pub fn pick_subject_in(
-    scene: &LevelScene,
-    instances: &Scene,
-    visible: &[u32],
-    index: &PlacementIndex,
-    markers: &[AnalyticSubject],
+/// The nearer of a marker and an object with its point; the marker on a tie.
+fn nearer(
+    marker: Option<(SubjectRef, f32)>,
+    object: Option<(SubjectRef, [f32; 3], f32)>,
     origin: [f32; 3],
     direction: [f32; 3],
-) -> SubjectPick {
-    let mesh = pick_in(scene, instances, visible, origin, direction);
-    let marker = pick_analytic(markers, origin, direction);
-    let at = |t: f32| std::array::from_fn(|k| origin[k] + direction[k] * t);
-    match (mesh, marker) {
-        (Some(hit), Some((subject, t))) if t <= hit.distance => SubjectPick::Subject { subject, point: at(t), distance: t },
-        (None, Some((subject, t))) => SubjectPick::Subject { subject, point: at(t), distance: t },
-        (Some(hit), _) => match instances.instances.get(hit.instance as usize).and_then(|i| index.subject_of_pick(i.pick)) {
-            Some(subject) => SubjectPick::Subject { subject, point: hit.point, distance: hit.distance },
-            None => SubjectPick::Structure(hit),
-        },
-        (None, None) => SubjectPick::Nothing,
+) -> Option<(SubjectRef, [f32; 3], f32)> {
+    let marker = marker.map(|(subject, distance)| (subject, along(origin, direction, distance), distance));
+    match (marker, object) {
+        (Some(marker), Some(object)) => Some(if marker.2 <= object.2 { marker } else { object }),
+        (marker, object) => marker.or(object),
     }
+}
+
+/// Whether the level's collision stops the ray before an item at `distance`.
+fn is_hidden(level: &Level, origin: [f32; 3], direction: [f32; 3], distance: f32) -> bool {
+    let step = direction.map(|axis| axis * distance);
+    let [x, y, z] = origin;
+    let [i, j, k] = step;
+    // Front faces alone, so that a wall seen from behind hides nothing, and
+    // no surfaces marked invisible (0x42EA2F to 0x42EA38 in Halo 2's Sapien).
+    let seen = CollisionTestFlags::new(CollisionTestFlags::FRONT_FACING | CollisionTestFlags::IGNORE_INVISIBLE);
+    let wall = level.collision.test_vector(level.active, RealPoint3d { x, y, z }, RealVector3d { i, j, k }, seen).map(|hit| hit.t);
+    // Water stops Halo CE's ray too: its mask 0x61 (0x543C90) is front faces,
+    // structure and water.
+    let water = (level.scenario.game == GameId::HaloCe)
+        .then(|| level.media.first_hit(level.cluster_at(origin)?, origin, step))
+        .flatten()
+        .map(|(fraction, _)| fraction);
+    [wall, water].into_iter().flatten().any(stops)
+}
+
+/// Whether a surface at `fraction` of the way to an item hides it.
+fn stops(fraction: f32) -> bool {
+    fraction * PAST_THE_WALL < 1.0
+}
+
+fn along(origin: [f32; 3], direction: [f32; 3], distance: f32) -> [f32; 3] {
+    std::array::from_fn(|k| origin[k] + direction[k] * distance)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blam_render::render::render_picking::stacked_test_scene;
+    use blam_sim::scenario::scenario::PlacementSource;
+    use blam_sim::scenario::scenario_subjects::{ElementIndex, SubjectBlockId};
+
+    fn volume(i: u32) -> SubjectRef {
+        SubjectRef::element(PlacementSource::Scenario, SubjectBlockId::TriggerVolume, ElementIndex::new(&[i]))
+    }
 
     fn marker(i: u32, origin: [f32; 3], shape: MarkerShape) -> AnalyticSubject {
-        use blam_sim::scenario::scenario_subjects::ElementIndex;
-        use blam_sim::scenario::scenario_subjects::SubjectBlockId;
-        use blam_sim::scenario::scenario_subjects::SubjectSource;
-        AnalyticSubject { subject: SubjectRef::element(SubjectSource::Scenario, SubjectBlockId::TriggerVolume, ElementIndex::new(&[i])), origin, shape }
+        AnalyticSubject { subject: volume(i), origin, shape }
     }
 
     /// Each shape is hit by a ray through it at the right distance and
@@ -119,19 +159,23 @@ mod tests {
         assert!(notch.ray([2.0, 0.5, 10.0], down).is_some());
     }
 
-    /// A marker nearer than the mesh wins; behind the mesh, the mesh (named
-    /// as structure, as it names no placement) wins; with neither, nothing.
     #[test]
-    fn pick_subject_takes_the_nearer_of_mesh_and_marker() {
-        let scene = stacked_test_scene();
-        let index = PlacementIndex::default();
-        let down = [0.0, 0.0, -1.0];
-        let above = [marker(0, [0.25, 0.25, 5.0], MarkerShape::Point { radius: 0.5 })];
-        let picked = pick_subject(&scene, &[0, 1], &index, &above, [0.25, 0.25, 10.0], down);
-        assert_eq!(picked.subject(), Some(above[0].subject));
-        let below = [marker(0, [0.25, 0.25, -5.0], MarkerShape::Point { radius: 0.5 })];
-        let picked = pick_subject(&scene, &[0, 1], &index, &below, [0.25, 0.25, 10.0], down);
-        assert!(matches!(picked, SubjectPick::Structure(hit) if hit.instance == 1), "{picked:?}");
-        assert_eq!(pick_subject(&scene, &[0, 1], &index, &[], [5.0, 5.0, 10.0], down), SubjectPick::Nothing);
+    fn the_nearer_of_marker_and_object_wins_and_the_marker_a_tie() {
+        let (from, down) = ([0.0, 0.0, 10.0], [0.0, 0.0, -1.0]);
+        let object = |distance: f32| Some((volume(1), along(from, down, distance), distance));
+        let winner = |marker: Option<(SubjectRef, f32)>, object| nearer(marker, object, from, down).map(|(subject, point, _)| (subject, point[2]));
+        assert_eq!(winner(Some((volume(0), 4.0)), object(5.0)), Some((volume(0), 6.0)));
+        assert_eq!(winner(Some((volume(0), 5.0)), object(5.0)), Some((volume(0), 5.0)));
+        assert_eq!(winner(Some((volume(0), 6.0)), object(5.0)), Some((volume(1), 5.0)));
+        assert_eq!(winner(None, object(5.0)), Some((volume(1), 5.0)));
+        assert_eq!(winner(None, None), None);
+    }
+
+    /// 0x450280: the ray goes on to 1.05 times the first hit.
+    #[test]
+    fn a_marker_just_behind_a_wall_still_counts() {
+        assert!(!stops(1.0 / 1.04), "4% behind the wall");
+        assert!(stops(1.0 / 1.06), "6% behind it");
+        assert!(!stops(1.0));
     }
 }
