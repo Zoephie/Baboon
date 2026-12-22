@@ -6,6 +6,7 @@
 //! through the live viewport including first-use shader and texture loads.
 //! `bridge` crosses New Mombasa's bridge twice, counting held pictures.
 //! `sanctuary` approaches the ruins from the old exterior camera twice.
+//! `kiva` turns in place in m10_050 after switching to Reach zone set 5.
 //! `BABOON_LOAD_TIMING` stops after timing the initial view.
 //! `b30`, `voi` and `m020` select campaign alternatives
 //! for the CE, H3 and H4 multiplayer cases. No turn may leave a draw waiting
@@ -210,6 +211,7 @@ fn scenario_rotation_frame_cost() {
                 ],
             ),
             "m10_walk" => (GameId::HaloReach, "levels/solo/m10", "m10.scenario", &[("start", None)]),
+            "kiva" => (GameId::HaloReach, "levels/solo/m10", "m10.scenario", &[("kiva", Some([469.59, 229.72, -34.73, -2.34, 0.02]))]),
             // The frame-cache regression's base view and the west launch-pad particle test.
             "h4" => (
                 GameId::Halo4, "levels/multi/z11_valhalla", "z11_valhalla.scenario",
@@ -230,7 +232,7 @@ fn scenario_rotation_frame_cost() {
                     ("Station 7", Some([10.32, 14.55, 7.24, std::f32::consts::FRAC_PI_2, 0.0])),
                 ],
             ),
-            other => panic!("unknown BABOON_ROTATION {other:?}; use b30, monaco, h2, bridge, voi, h3, odst, m10, m10_walk, m020, h4, sanctuary or h2amp"),
+            other => panic!("unknown BABOON_ROTATION {other:?}; use b30, monaco, h2, bridge, voi, h3, odst, m10, m10_walk, kiva, m020, h4, sanctuary or h2amp"),
         };
     let profile = std::env::var_os("BABOON_ROTATION_PROFILE").is_some();
     let stages = std::env::var_os("BABOON_ROTATION_STAGES").is_some();
@@ -303,6 +305,25 @@ fn scenario_rotation_frame_cost() {
     let area = h.paint_callback_rects()[0];
     let center = area.center();
     let mut window = Window::new(&mut h);
+    if rotation == "kiva" {
+        use blam_sim::scenario::scenario_zone_sets::BspSelection;
+        let start = Instant::now();
+        while !report(&h, &page, is_whole) {
+            window.frame(&mut h, vec![]);
+            assert!(start.elapsed().as_secs() < 180);
+        }
+        let label = h.painted.iter().find(|s| s.starts_with("Zone set 0")).expect("initial zone picker").clone();
+        h.click(&label, 0);
+        h.idle(2);
+        h.click("Zone set 5: zoneset_3kiva", 0);
+        loop {
+            window.frame(&mut h, vec![]);
+            let tab = page.of(&h).level.as_ref().unwrap();
+            assert!(tab.failed.is_none(), "{:?}", tab.failed);
+            if !tab.switching() && tab.selection() == Some(BspSelection::ZoneSet(5)) { break; }
+            assert!(start.elapsed().as_secs() < 240, "Kiva zone switch timed out");
+        }
+    }
     if stages {
         host(&h.ctx).and_then(|host| host.with_viewport_mut(|viewport| viewport.measure_stages(true))).expect("the renderer");
     }
