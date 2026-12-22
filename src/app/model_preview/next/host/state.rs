@@ -377,7 +377,12 @@ fn shader_folder() -> std::path::PathBuf {
 fn pipeline_folder() -> std::path::PathBuf {
     #[cfg(test)]
     {
-        std::env::temp_dir().join(format!("baboon-tests-{}", std::process::id())).join("render_pipelines")
+        // A cold/reopen benchmark spans processes. Ordinary tests still
+        // get an isolated folder and never touch the installed app's list.
+        std::env::var_os("BABOON_TEST_PIPELINE_DIR")
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("baboon-tests-{}", std::process::id())).join("render_pipelines"))
     }
     #[cfg(not(test))]
     {
