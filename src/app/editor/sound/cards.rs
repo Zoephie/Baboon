@@ -23,6 +23,9 @@ pub(super) fn sound_format_note(game: Option<GameId>) -> &'static str {
     }
 }
 
+/// Why a tag that speaks a voice from outside plays nothing.
+const NO_VOICE_ROWS: &str = "No usable external voice rows in this tag.";
+
 /// Render the Wwise event player, listing either named events or the
 /// external event's usable authored voice variants.
 pub(super) fn draw_wwise_event_player(
@@ -60,10 +63,11 @@ pub(super) fn draw_wwise_event_player(
                 },
             })
             .collect();
-        let tags_root = edit.tags_root;
+        let place = ClipPlace::of(edit, selected_language);
         let selected =
             draw_clip_player(ui, header, edit, "wwise_event", &clips, &languages, &mut |index| {
-                choices[index].play_action(&clips[index].name, tags_root, selected_language).map(ClipPlay::Action)
+                let source = choices[index].clip(place).unwrap_or_else(|| ClipSource::Nothing(Arc::from(NO_VOICE_ROWS)));
+                Some(ClipStart { source, label: clips[index].name.clone() })
             });
         ui.label(
             RichText::new(
@@ -87,7 +91,7 @@ pub(super) fn draw_wwise_event_player(
                 "Extract Wwise voice variant",
             ),
             WwiseAudition::External { binding: None, .. } => {
-                ui.label("No usable external voice rows in this tag.");
+                ui.label(NO_VOICE_ROWS);
                 return;
             }
         };
@@ -95,19 +99,15 @@ pub(super) fn draw_wwise_event_player(
             if icon_text_button(ui, ButtonIcon::Export, button, true)
                 .on_hover_text(tooltip)
                 .clicked()
-                && let Some(mut item) =
-                    choice.extract_item(std::path::Path::new(""), selected_language)
+                && let Some(mut item) = choice.extract_item(Path::new(""), place)
                 && let Some(path) = rfd::FileDialog::new()
                     .set_title(title)
                     .set_file_name(item.out_path.to_string_lossy())
                     .save_file()
             {
                 item.out_path = path;
-                edit.out.sound_extract_request = Some(sound_extract_request(
-                    vec![item],
-                    edit.tags_root,
-                    clips[selected].name.clone(),
-                ));
+                edit.out.sound_extract_request =
+                    Some(sound_extract_request(vec![item], clips[selected].name.clone()));
             }
             ui.label(RichText::new(detail).color(subtle_dark()));
         });
@@ -199,6 +199,19 @@ pub(super) fn draw_ce_unbound_note(ui: &mut Ui) {
     ui.add_space(6.0);
 }
 
+/// Stand-in for a Campaign Evolved `sound` tag while a worker looks for the
+/// Wwise events its package leads to, which can take a second for the first
+/// tag of a source.
+pub(super) fn draw_ce_resolving_note(ui: &mut Ui) {
+    sound_card(ui, "Sound Player", "finding its audio", |ui, _| {
+        ui.label(
+            RichText::new("Looking for the Wwise events this tag plays in the game's packages\u{2026}")
+                .color(subtle_dark()),
+        );
+    });
+    ui.add_space(6.0);
+}
+
 /// Render the Campaign Evolved player.
 ///
 /// CE `sound` tags hold no sample data and — unlike Halo 4 — name no event
@@ -237,7 +250,19 @@ pub(super) fn draw_ce_wwise_player(
                 duration: None,
             })
             .collect();
-        let paks_root = edit.sound.ce_paks_root;
+        // A row is a file's place among those of the language shown, so its
+        // source asks in that language too, whatever the picker says.
+        let sounds = edit.sound.ce_sounds;
+        let tag = page_sound(edit, None);
+        let row_source = |row: usize| match (sounds, &tag) {
+            (Some(sounds), Some(tag)) => ClipSource::CampaignEvolved {
+                sounds: sounds.clone(),
+                tag: tag.clone(),
+                language: Some(Arc::from(selected.as_str())),
+                row,
+            },
+            _ => ClipSource::Nothing(Arc::from(NO_SOURCE)),
+        };
         let chosen = draw_clip_player(
             ui,
             header,
@@ -245,15 +270,7 @@ pub(super) fn draw_ce_wwise_player(
             "ce_media",
             &clips,
             &language_picker,
-            &mut |index| {
-                paks_root.map(|root| {
-                    ClipPlay::Action(super::audio::SoundAction::PlayCeMedia {
-                        paks_root: root.to_path_buf(),
-                        media: Box::new(media[index].clone()),
-                        label: media[index].display_name(),
-                    })
-                })
-            },
+            &mut |index| Some(ClipStart { source: row_source(index), label: media[index].display_name() }),
         );
         ui.label(
             RichText::new(if localized {
@@ -280,20 +297,16 @@ pub(super) fn draw_ce_wwise_player(
         // needs no prior playback.
         let m = media[chosen];
         ui.horizontal_wrapped(|ui| {
-            if let Some(root) = edit.sound.ce_paks_root
-                && icon_text_button(ui, ButtonIcon::Export, "Extract All", true)
-                    .on_hover_text("Extract every permutation of this language to WAV")
-                    .clicked()
+            if icon_text_button(ui, ButtonIcon::Export, "Extract All", true)
+                .on_hover_text("Extract every permutation of this language to WAV")
+                .clicked()
                 && let Some(base) = rfd::FileDialog::new()
                     .set_title("Extract Wwise media")
                     .pick_folder()
             {
-                let items = crate::app::export::sound_extract::ce_media_extract_items(
-                    &base,
-                    root,
-                    media.iter().map(|m| (*m).clone()),
-                );
-                edit.out.sound_extract_request = Some(sound_extract_request(items, None, folder_label(&base)));
+                let label = folder_label(&base);
+                let sounds = vec![ExtractSound { sound: row_source(0), folder: ExtractFolder::Chosen(base) }];
+                edit.out.sound_extract_request = Some(ExtractRequest { sounds, label, ..Default::default() });
             }
 
             if icon_text_button(ui, ButtonIcon::Export, m.display_name(), true)
@@ -302,20 +315,13 @@ pub(super) fn draw_ce_wwise_player(
                     m.source_name
                 ))
                 .clicked()
-                && let Some(root) = edit.sound.ce_paks_root
                 && let Some(path) = rfd::FileDialog::new()
                     .set_title("Extract Wwise media")
                     .set_file_name(format!("{}.wav", sanitize_component(&m.display_name())))
                     .save_file()
             {
-                let item = ExtractItem {
-                    out_path: path,
-                    source: ExtractSource::CeMedia {
-                        paks_root: root.to_path_buf(),
-                        media: Box::new(m.clone()),
-                    },
-                };
-                edit.out.sound_extract_request = Some(sound_extract_request(vec![item], None, m.display_name()));
+                let item = ExtractItem { out_path: path, source: ExtractSource::Clip(row_source(chosen)) };
+                edit.out.sound_extract_request = Some(sound_extract_request(vec![item], m.display_name()));
             }
             ui.label(RichText::new(&m.event_name).color(subtle_dark()));
             ui.label(RichText::new(m.location_label()).color(subtle_dark()));
@@ -336,8 +342,7 @@ pub(super) fn channel_label(channels: u16) -> String {
 
 /// The codec's name; for a `compression` with no decoder, that name marked
 /// unsupported.
-pub(super) fn codec_label(codec: Option<super::audio::InlineCodec>, compression: &str) -> String {
-    use super::audio::InlineCodec;
+pub(super) fn codec_label(codec: Option<InlineCodec>, compression: &str) -> String {
     match codec {
         Some(InlineCodec::OggVorbis) => "ogg vorbis".to_owned(),
         Some(InlineCodec::Opus) => "opus".to_owned(),
@@ -367,7 +372,7 @@ pub(super) fn row_duration(row: &SoundPermRow, source: RowSource<'_>) -> (Option
         ),
         RowKind::InlineH2 { lpi } => {
             let Some((entry, fallback)) =
-                source.h2.and_then(|h2| h2.entry_for(*lpi, source.language))
+                source.h2.and_then(|h2| h2.entry_for(*lpi, source.place.language))
             else {
                 return (None, false);
             };
@@ -433,19 +438,18 @@ pub(super) fn row_details(row: &SoundPermRow, h2: Option<&H2Sound>) -> String {
 /// what the chosen language actually plays.
 pub(super) fn draw_sound_format_line(
     ui: &mut Ui,
-    tag: &TagFile,
+    (class, compression): &(Option<String>, String),
     rows: &[SoundPermRow],
     source: RowSource<'_>,
 ) {
-    let (class, compression) = sound_class_and_compression(tag);
     ui.horizontal_wrapped(|ui| {
-        if let Some(class) = &class {
+        if let Some(class) = class {
             ui.label(RichText::new(format!("class: {class}")).color(subtle_dark()));
             sound_footer_divider(ui);
         }
         let h2_entry = source.h2.and_then(|h2| {
             rows.iter().find_map(|row| match row.kind {
-                RowKind::InlineH2 { lpi } => h2.entry_for(lpi, source.language),
+                RowKind::InlineH2 { lpi } => h2.entry_for(lpi, source.place.language),
                 _ => None,
             })
         });

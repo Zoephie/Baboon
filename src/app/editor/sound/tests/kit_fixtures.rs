@@ -1,6 +1,14 @@
 use super::*;
+use blam_sim::sound::sound_media::MediaSource;
+use blam_sim::tag_files::test_kits;
+use blam_tags::audio::banks::BankRole;
 
 // Editor unit and fixture tests.
+
+/// Whether any of `samples` is loud enough to hear.
+fn is_audible(samples: &[i16]) -> bool {
+    samples.iter().any(|sample| sample.unsigned_abs() > 64)
+}
 
 /// The extract-layout default-range detector matches the tool's `|default|`
 /// rule plus our synthesized placeholder for unnamed ranges.
@@ -17,95 +25,68 @@ fn default_pitch_range_detection() {
 
 /// An FMOD game's default language extracts to `data\`, and a sound whose
 /// permutations live in the shared `sfx.fsb` has no language to extract for at
-/// all. Both rules already governed the main player and the browser; the two
-/// referenced-sound paths were reading the picker's string directly.
+/// all, whatever the picker says.
 #[test]
-fn a_referenced_sound_extracts_where_its_own_language_rules_put_it() {
-    let mut halo3 = TagFile::new(
-        crate::core::test_kits::definitions().join("halo3_mcc/sound.json"),
-    )
-    .unwrap();
-    let effect = TagFile::new(
-        crate::core::test_kits::definitions().join("halo3_mcc/sound.json"),
-    )
-    .unwrap();
-    set_field(&mut halo3, "class", "mission_dialog");
-    let english = Some("english");
-    let (bank, folder) = referenced_sound_languages(
-        &halo3,
-        Some(GameId::Halo3),
-        english,
-    );
-    assert_eq!(bank, english, "a dialogue sound is localized: read English's bank");
-    assert_eq!(
-        folder, None,
-        "and English is the default language, so its files go under `data\\`, not \
-         `data_english\\`"
-    );
+fn a_sound_extracts_where_its_own_language_rules_put_it() {
+    let layout = KitLayout::from_tags_folder(Path::new("/h3ek/tags")).unwrap();
+    // The folder a Halo 3 sound of `class` extracts to, the language of the
+    // bank it is read from, and whether that is the language's own bank.
+    let extract = |class: &str, language: &str| {
+        let mut tag = new_tag_for("halo3_mcc", "sound");
+        set_field(&mut tag, "class", class);
+        add_element(&mut tag, "pitch ranges");
+        add_element(&mut tag, "pitch ranges[0]/permutations");
+        let kit = kit_of(GameId::Halo3, &tag);
+        let items = browser_sound_extract_items(&kit, &sound_named(THING), &layout, Some(language), false).unwrap();
+        let [item] = &items[..] else {
+            panic!("one permutation is one file, not {}", items.len());
+        };
+        let ExtractSource::Clip(clip) = &item.source else {
+            panic!("FMOD audio is decoded");
+        };
+        let sound = planned(clip);
+        let MediaSource::Fmod { language, .. } = &sound.media.source else {
+            panic!("not in the banks: {:?}", sound.media.source);
+        };
+        (item.out_path.parent().unwrap().to_path_buf(), language.as_deref().map(str::to_owned), sound.localized)
+    };
+    let data = PathBuf::from("/h3ek/data/sound/test/thing");
 
-    // The same rules decide a real path, end to end -- and the second half is
-    // what passing the picker's string used to produce.
-    let layout = KitLayout::from_tags_folder(std::path::Path::new("/h3ek/tags")).unwrap();
-    let abs = std::path::Path::new("/h3ek/tags/sound/dialog/scn_ambush.sound");
-    assert_eq!(
-        reimport_base_dir_lang(&layout, abs, folder),
-        Some(std::path::PathBuf::from("/h3ek/data/sound/dialog/scn_ambush")),
-        "an H3 dialogue extract with the default language lands in `data\\`"
-    );
-    assert_eq!(
-        reimport_base_dir_lang(&layout, abs, english),
-        Some(std::path::PathBuf::from("/h3ek/data_english/sound/dialog/scn_ambush")),
-        "the folder the referenced paths were writing"
-    );
-
+    // English is the default language: read from its own bank, written to
+    // `data\`, not to a `data_english\` no tool reads back.
+    assert_eq!(extract("mission_dialog", "english"), (data.clone(), Some("english".to_owned()), Some(true)));
     // A language that is not the default keeps its folder.
     assert_eq!(
-        referenced_sound_languages(
-            &halo3,
-            Some(GameId::Halo3),
-            Some("japanese"),
-        ),
-        (Some("japanese"), Some("japanese")),
+        extract("mission_dialog", "japanese"),
+        (PathBuf::from("/h3ek/data_japanese/sound/test/thing"), Some("japanese".to_owned()), Some(true)),
     );
+    // A sound of a class that is not multilingual is all in `sfx.fsb`: no bank
+    // language to ask for, and so nothing to name a folder after either.
+    assert_eq!(extract("projectile_impact", "japanese"), (data, None, Some(false)));
+}
 
-    // And a sound of a class that is not multilingual (a new tag's first,
-    // `projectile_impact`) is all in `sfx.fsb`: no bank language to ask
-    // for, and so nothing to name a folder after either.
-    assert_eq!(
-        referenced_sound_languages(
-            &effect,
-            Some(GameId::Halo3),
-            Some("japanese"),
-        ),
-        (None, None),
-        "the main player forces the language away for shared-bank audio, and the \
-         referenced paths did not"
-    );
-
-    // A Halo 2 sound plays the chosen language only when it has it, else
-    // English -- and its files follow what plays. The shared picker can hold
-    // another game's language; a Halo 2 sound without it used to play English
-    // and extract into that language's folder.
-    let rel = "sound/dialog/combat/elite_dogmatic/01_alert/seefoe.sound";
-    let path = crate::core::test_kits::h2ek_tags().join(rel);
-    if !path.exists() {
-        eprintln!("skip the Halo 2 half: set BLAM_TEST_H2EK to a Halo 2 kit's tags ({})", path.display());
+/// A Halo 2 sound plays the chosen language only when it has it, else
+/// English, and its files follow what plays: the shared picker can hold
+/// another game's language.
+#[test]
+fn a_halo2_sound_without_the_language_extracts_as_english() {
+    let Some(kit) = test_kits::kit(GameId::Halo2) else {
         return;
-    }
-    let halo2 = crate::core::source::read_tag_at_path(
-        &path,
-        Some(GameId::Halo2),
-        Some(crate::core::test_kits::definitions()),
-        u32::from_be_bytes(*b"snd!"),
-    )
-    .expect("the Halo 2 sound");
-    let h2 = h2_sound_for_game(&halo2, Some(GameId::Halo2)).expect("a Halo 2 sound reads as one");
+    };
+    let layout = KitLayout::from_tags_folder(&crate::core::test_kits::h2ek_tags()).unwrap();
+    let sound = sound_named(r"sound\dialog\combat\elite_dogmatic\01_alert\seefoe");
+    let read = kit.tags().raw(&sound).expect("the Halo 2 sound");
+    let h2 = h2_sound_for_game(&read.tag, Some(GameId::Halo2)).expect("a Halo 2 sound reads as one");
     assert!(!h2.has_language("polish"), "the sound has Polish, so this tests nothing");
-    assert_eq!(
-        referenced_sound_languages(&halo2, Some(GameId::Halo2), Some("polish")),
-        (None, None),
-        "a Halo 2 sound without Polish is extracted into Polish's folder"
-    );
+    let items = browser_sound_extract_items(&kit, &sound, &layout, Some("polish"), false).unwrap();
+    assert!(!items.is_empty());
+    for item in &items {
+        assert!(item.out_path.starts_with(&layout.data), "{}", item.out_path.display());
+        let ExtractSource::Clip(clip) = &item.source else {
+            panic!("Halo 2 audio is decoded");
+        };
+        assert_eq!(tag_samples(clip).0.language.as_deref(), Some("english"));
+    }
 }
 
 /// Whether a sound has languages follows its class, as the tool's FMOD
@@ -150,9 +131,9 @@ fn fmod_language_picker_lists_the_catalog_and_disables_missing_banks() {
     let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
     edit.game = Some(GameId::Halo3);
     edit.tags_root = Some(&tags);
-    // The picker answers from egui's per-context memory, so it needs a context;
-    // outside a frame the cached scan is simply asked once.
+    // The picker answers from egui's per-context memory, so it needs a context.
     let ctx = crate::app::loose_fixture::ctx();
+    await_sound_languages(&ctx, edit.game, &tags);
     let choices = language_choices(&ctx, &edit, None);
 
     assert_eq!(choices.len(), FMOD_LANGUAGES.len());
@@ -170,92 +151,52 @@ fn fmod_language_picker_lists_the_catalog_and_disables_missing_banks() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// Campaign Evolved extraction end-to-end (skip-if-absent): resolve a
-/// sound tag's Wwise media exactly as the player does, run it through
-/// `AudioState::run_extract`, and validate the WAV that lands on disk.
+/// Campaign Evolved extraction end-to-end (skip-if-absent): find a sound
+/// tag's Wwise media, write every one as the player's Extract All does, and
+/// validate the WAVs that land on disk.
 ///
 /// Run with:
-///   BLAM_TEST_CE_PAKS=/path/to/Meteorite/Content/Paks cargo test ce_extract -- --ignored --nocapture
+///   BABOON_CE_PAKS=/path/to/Meteorite/Content/Paks cargo test ce_extract -- --ignored --nocapture
 #[test]
-#[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
+#[ignore = "requires a Campaign Evolved install; set BABOON_CE_PAKS"]
 fn ce_extract_writes_a_valid_wav() {
-    use crate::app::audio::AudioState;
-    use crate::app::export::sound_extract::{ExtractItem, ExtractRequest, ExtractSource};
-    use crate::core::source::ce_audio::{CeSoundMedia, resolve_sound_binding};
-    use blam_tags::iostore::object::usmap::Usmap;
-    use std::path::PathBuf;
+    use crate::core::source::ce_audio::resolve_sound_binding;
 
-    let Some(root) = crate::core::test_kits::ce_paks_var() else {
+    let Some(loaded) = crate::core::test_kits::mount_ce_paks() else {
         return;
     };
-    let (containers, packages) = crate::core::test_kits::mount_ce_utocs(&root);
-
-    let usmap = Usmap::meteorite().expect("bundled usmap");
-    let binding = resolve_sound_binding(
-        &containers,
-        &packages,
-        &usmap,
-        "/Game/Tags/sound/scripted/vo_scr_m02halo/m02_00040_cortana-sound",
-        None,
-    );
+    let sounds = CeSounds::of(&loaded.source).expect("a Campaign Evolved source");
+    let path = r"sound\scripted\vo_scr_m02halo\m02_00040_cortana";
+    let binding =
+        resolve_sound_binding(&sounds, "/Game/Tags/sound/scripted/vo_scr_m02halo/m02_00040_cortana-sound");
     assert!(!binding.is_empty(), "no media resolved");
-
     let shown = binding.language_to_show(None);
-    let media: Vec<CeSoundMedia> = binding
-        .media_for_language(&shown)
-        .into_iter()
-        .cloned()
-        .collect();
-    assert!(!media.is_empty());
+    let rows = binding.media_for_language(&shown).len();
+    assert!(rows > 0);
 
-    let dir = std::env::temp_dir().join(format!("baboon_ce_extract_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-
-    let items: Vec<ExtractItem> = media
-        .iter()
-        .map(|m| ExtractItem {
-            out_path: dir.join(format!("{}.wav", sanitize_component(&m.display_name()))),
-            source: ExtractSource::CeMedia {
-                paks_root: root.clone(),
-                media: Box::new(m.clone()),
-            },
+    let dir = crate::core::test_kits::guarded_temp_dir("ce-extract");
+    let items: Vec<ExtractItem> = (0..rows)
+        .map(|row| ExtractItem {
+            out_path: dir.join(format!("{row}.wav")),
+            source: ExtractSource::Clip(ClipSource::CampaignEvolved {
+                sounds: sounds.clone(),
+                tag: sound_named(path),
+                language: Some(std::sync::Arc::from(shown.as_str())),
+                row,
+            }),
         })
         .collect();
-    let expected: Vec<PathBuf> = items.iter().map(|i| i.out_path.clone()).collect();
-
-    let mut audio = AudioState::default();
-    audio.run_extract(
-        ExtractRequest {
-            skipped: 0,
-            items,
-            tags_root: None,
-            label: "ce extract test".to_owned(),
-        },
-        &egui::Context::default(),
-    );
-    audio.wait_for_audio_jobs();
-
-    for path in &expected {
-        let bytes = std::fs::read(path)
-            .unwrap_or_else(|e| panic!("{} not written: {e}", path.display()));
-        assert!(bytes.len() > 44, "{} is header-only", path.display());
-        assert_eq!(&bytes[0..4], b"RIFF", "{} is not a RIFF", path.display());
-        assert_eq!(&bytes[8..12], b"WAVE", "{} is not a WAVE", path.display());
-        // Real audio, not a buffer of zeroes.
-        let loud = bytes[44..]
-            .as_chunks::<2>().0.iter()
-            .any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 64);
-        assert!(loud, "{} decoded to silence", path.display());
-        println!("wrote {} ({} bytes)", path.display(), bytes.len());
+    let status = extracted(items);
+    for row in 0..rows {
+        let (_, rate, samples) = read_wav(&dir.join(format!("{row}.wav")));
+        assert!(is_audible(&samples), "row {row} decoded to silence: {status:?}");
+        println!("row {row}: {} samples at {rate} Hz", samples.len());
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// End-to-end validation of the sound-player glue against real H3 files
 /// (skip-if-absent): extract permutation names exactly as `draw_sound_player`
-/// does, then resolve each against the FMOD banks and decode — the same path
-/// `AudioState::process` takes on a Play click.
+/// does, then resolve each against the FMOD banks and decode.
 #[test]
 #[ignore]
 fn sound_player_permutations_resolve_and_decode() {
@@ -308,42 +249,36 @@ fn sound_player_permutations_resolve_and_decode() {
 }
 
 /// End-to-end validation of the Halo 4 Wwise glue (skip-if-absent): read a
-/// real `.sound` tag, extract its event name exactly as `draw_sound_player`
-/// does, then resolve+decode it against the game's `.pck` banks — the same
-/// path `AudioState::process` takes on a PlayEvent click.
+/// real `.sound` tag, take its events as its page does, and write what each
+/// one plays from the game's `.pck` packages.
 #[test]
 #[ignore]
 fn h4_event_resolves_and_decodes() {
-    use blam_tags::audio::WwiseBanks;
-    let root = crate::core::test_kits::env_or_kit_tags("H4_TAGS_ROOT", "halo4_mcc");
+    let tags_root = crate::core::test_kits::env_or_kit_tags("H4_TAGS_ROOT", "halo4_mcc");
     let rel = std::env::var("H4_SND_TAG")
         .unwrap_or_else(|_| "sound/ui/m30_a_60_sfx.sound".to_owned());
-    let tags_root = std::path::Path::new(&root);
-
     let tag_path = tags_root.join(&rel);
     if !tag_path.exists() {
         eprintln!("skip: no H4 tags at {}", tag_path.display());
         return;
     }
     let tag = blam_tags::TagFile::read(&tag_path).expect("read H4 sound tag");
-    let events = h4_event_names(&tag);
+    let events = wwise_auditions(&tag, Some(GameId::Halo4));
     assert!(!events.is_empty(), "no event names on the H4 sound tag");
-    eprintln!("events: {events:?}");
 
-    let banks = WwiseBanks::open_pc(tags_root).expect("open Wwise banks");
-    let mut resolved = 0usize;
-    for (_label, name) in &events {
-        let pcm = banks.resolve(name).expect("resolve event");
-        assert!(pcm.frame_count() > 0, "'{name}' decoded to nothing");
-        eprintln!(
-            "  {name} -> {}ch {}Hz {} frames",
-            pcm.channels,
-            pcm.sample_rate,
-            pcm.frame_count()
-        );
-        resolved += 1;
+    let dir = crate::core::test_kits::guarded_temp_dir("h4-event");
+    let place = ClipPlace { kit: None, tags_root: Some(&tags_root), language: None };
+    let items: Vec<ExtractItem> =
+        events.iter().filter_map(|event| event.extract_item(dir.path(), place)).collect();
+    assert_eq!(items.len(), events.len(), "an event has nothing to play");
+    let files: Vec<PathBuf> = items.iter().map(|item| item.out_path.clone()).collect();
+    let status = extracted(items);
+    for file in files {
+        assert!(file.exists(), "{status:?}");
+        let (channels, rate, samples) = read_wav(&file);
+        assert!(!samples.is_empty(), "{} decoded to nothing", file.display());
+        eprintln!("  {} -> {channels}ch {rate}Hz {} samples", file.display(), samples.len());
     }
-    assert!(resolved > 0);
 }
 
 /// Coverage audit (skip-if-absent): walk *every* `.sound` tag under a game's
@@ -469,184 +404,114 @@ fn fmod_id_resolves_every_permutation() {
     }
 }
 
-/// Classic Halo CE inline audio (skip-if-absent): read the classic `.sound`
-/// tag, extract the permutation's inline `samples` exactly as the player
-/// does, and decode the Ogg Vorbis — the path `AudioState` takes for a
-/// `PlayInline` action.
+/// Classic Halo CE inline audio (skip-if-absent): the first row of a classic
+/// `.sound` tag plays the Ogg Vorbis stream its permutation holds.
 #[test]
 #[ignore]
 fn ce_inline_permutation_extracts_and_decodes() {
-    use blam_tags::audio::decode_ogg_vorbis;
-    let defs = crate::core::test_kits::definitions();
-    let tag_path = std::path::Path::new(crate::core::test_kits::tag_path(
-        "haloce_mcc",
-        "sound/sinomatixx_music/b40_extraction_music.sound",
-    ));
-    if !tag_path.exists() || !defs.exists() {
-        eprintln!("skip: no CE tag/defs");
+    let Some(kit) = test_kits::kit(GameId::HaloCe) else {
         return;
-    }
-    let group = u32::from_be_bytes(*b"snd!");
-    let tag = crate::core::source::read_tag_at_path(tag_path, Some(GameId::HaloCe), Some(defs), group)
-        .expect("read CE sound tag");
-    let bytes = inline_permutation_chain(&tag, 0, 0).expect("inline samples present").0;
-    assert!(
-        bytes.starts_with(b"OggS"),
-        "CE samples should be an Ogg stream"
-    );
-    let pcm = decode_ogg_vorbis(&bytes).expect("decode CE ogg");
+    };
+    let sound = sound_named(r"sound\sinomatixx_music\b40_extraction_music");
+    let tag = kit.tags().raw(&sound).expect("read CE sound tag");
+    let rows = sound_permutation_rows(&tag.tag, None);
+    let recordings = recordings_in(&kit, &sound, None);
+    let clip = row_clip(&rows[0], from_tag(&recordings)).unwrap();
+    let (samples, codec, ..) = tag_samples(&clip);
+    assert_eq!(codec, InlineCodec::OggVorbis);
+    let bytes = samples.read().unwrap().bytes;
+    assert!(bytes.starts_with(b"OggS"), "CE samples should be an Ogg stream");
+    let decoded = decoded(&clip).expect("decode CE ogg");
     eprintln!(
         "CE inline: {} bytes -> {} frames {}ch {}Hz",
         bytes.len(),
-        pcm.frame_count(),
-        pcm.channels,
-        pcm.sample_rate
+        decoded.frames,
+        decoded.channels,
+        decoded.sample_rate
     );
-    assert!(pcm.frame_count() > 0);
+    assert!(decoded.frames > 0);
 }
 
 /// Classic Halo CE Xbox-ADPCM weapon sound (skip-if-absent). CE `.sound`
-/// tags aren't always Ogg — weapon/effect sounds are frequently
-/// `format = xbox adpcm`, which has no `OggS` header. Regression for the
-/// `ogg header: NoCapturePatternFound` failure: the codec must come from the
-/// tag's `format` field, and the row must decode via the ADPCM path.
+/// tags aren't always Ogg: weapon and effect sounds are frequently
+/// `format = xbox adpcm`, which has no `OggS` header, and reading them as Ogg
+/// failed with `ogg header: NoCapturePatternFound`. The codec must come from
+/// the tag's `format` field.
 #[test]
 #[ignore]
 fn ce_inline_xbox_adpcm_extracts_and_decodes() {
-    use super::audio::InlineCodec;
-    let defs = crate::core::test_kits::definitions();
-    let tag_path = std::path::Path::new(crate::core::test_kits::tag_path(
-        "haloce_mcc",
-        "sound/sfx/weapons/sniper rifle/fire.sound",
-    ));
-    if !tag_path.exists() || !defs.exists() {
-        eprintln!("skip: no CE tag/defs");
+    let Some(kit) = test_kits::kit(GameId::HaloCe) else {
         return;
-    }
-    let group = u32::from_be_bytes(*b"snd!");
+    };
+    let sound = sound_named(r"sound\sfx\weapons\sniper rifle\fire");
+    let tag = kit.tags().raw(&sound).expect("read CE sound tag");
 
-    let tag = crate::core::source::read_tag_at_path(tag_path, Some(GameId::HaloCe), Some(defs), group)
-        .expect("read CE sound tag");
-
-    // The tag reports Xbox-ADPCM, mono, 22050 Hz — and carries no Ogg stream.
-    let root = tag.root();
-    let perm = root.block_containing("pitch range")
-        .and_then(|ranges| ranges.element(0))
-        .and_then(|range| range.block_containing("permutation"))
-        .and_then(|perms| perms.element(0))
-        .expect("first permutation");
-    let (codec, channels, sample_rate, _) = permutation_inline_params(&root, &perm);
-    let codec = codec.expect("xbox adpcm has a decoder");
-    assert!(
-        matches!(codec, InlineCodec::XboxAdpcm),
-        "sniper fire.sound is xbox adpcm, got {codec:?}"
-    );
-    assert_eq!((channels, sample_rate), (1, 22_050));
-
-    // The player's row must inherit that codec (not assume Ogg).
-    let rows = sound_permutation_rows(&tag, None);
+    // The tag reports Xbox-ADPCM, mono, 22050 Hz, and so does the page's row.
+    let rows = sound_permutation_rows(&tag.tag, None);
     assert!(matches!(
         rows.first().map(|r| &r.kind),
         Some(RowKind::InlinePermutation {
             codec: Some(InlineCodec::XboxAdpcm),
+            channels: 1,
+            sample_rate: 22_050,
             ..
         })
     ));
 
-    let bytes = inline_permutation_chain(&tag, 0, 0).expect("inline samples present").0;
+    // What the row plays is read the same way, and carries no Ogg stream.
+    let recordings = recordings_in(&kit, &sound, None);
+    let clip = row_clip(&rows[0], from_tag(&recordings)).unwrap();
+    let (samples, codec, channels, sample_rate) = tag_samples(&clip);
+    assert_eq!((codec, channels, sample_rate), (InlineCodec::XboxAdpcm, 1, 22_050));
+    let bytes = samples.read().unwrap().bytes;
     assert!(!bytes.starts_with(b"OggS"), "adpcm stream, not Ogg");
-    let pcm = super::audio::decode_inline(codec, &bytes, channels, sample_rate)
-        .expect("decode CE xbox adpcm");
-    eprintln!(
-        "CE xbox-adpcm: {} bytes -> {} frames {}ch {}Hz",
-        bytes.len(),
-        pcm.frame_count(),
-        pcm.channels,
-        pcm.sample_rate
-    );
-    assert!(pcm.frame_count() > 0);
+    let decoded = decoded(&clip).expect("decode CE xbox adpcm");
+    eprintln!("CE xbox-adpcm: {} bytes -> {} frames", bytes.len(), decoded.frames);
+    assert!(decoded.frames > 0);
 }
 
-/// End-to-end extraction (skip-if-absent): read a real CE `.sound`, build
-/// the same rows the player builds, and run the actual
-/// `AudioState::run_extract` for both WAV (decoded) and raw `.ogg`
+/// End-to-end extraction (skip-if-absent): read a real CE `.sound`, build the
+/// same rows the player builds, and write both WAV (decoded) and raw `.ogg`
 /// (passthrough), validating each output.
 #[test]
 #[ignore]
 fn ce_extract_writes_wav_and_raw_ogg() {
-    let defs = crate::core::test_kits::definitions();
-    let tag_path = std::path::Path::new(crate::core::test_kits::tag_path(
-        "haloce_mcc",
-        "sound/sinomatixx_music/b40_extraction_music.sound",
-    ));
-    if !tag_path.exists() || !defs.exists() {
-        eprintln!("skip: no CE tag/defs");
+    let Some(kit) = test_kits::kit(GameId::HaloCe) else {
         return;
-    }
-    let group = u32::from_be_bytes(*b"snd!");
-    let tag = crate::core::source::read_tag_at_path(tag_path, Some(GameId::HaloCe), Some(defs), group)
-        .expect("read CE sound tag");
-    let rows = sound_permutation_rows(&tag, None);
+    };
+    let sound = sound_named(r"sound\sinomatixx_music\b40_extraction_music");
+    let tag = kit.tags().raw(&sound).expect("read CE sound tag");
+    let rows = sound_permutation_rows(&tag.tag, None);
     assert!(!rows.is_empty(), "CE tag should have permutations");
+    let recordings = recordings_in(&kit, &sound, None);
+    let source = from_tag(&recordings);
+    let dir = crate::core::test_kits::guarded_temp_dir("ce-extract");
+    let name = sanitize_component(&rows[0].name);
 
     // Decoded WAV.
-    let wav_dir = crate::core::test_kits::unique_temp_path("ce-extract-wav");
-    let _ = std::fs::remove_dir_all(&wav_dir);
-
-    let items = build_extract_items(&tag, &rows, RowSource { h2: None, language: None, sound_rel: None, multi_pr: false }, &wav_dir, false);
-    let mut audio = super::audio::AudioState::default();
-    audio.run_extract(
-        ExtractRequest {
-            skipped: 0,
-            items,
-            tags_root: None,
-            label: "ce".to_owned(),
-        },
-        &egui::Context::default(),
-    );
-    audio.wait_for_audio_jobs();
-    let wav = std::fs::read(wav_dir.join(format!("{}.wav", sanitize_component(&rows[0].name))))
-        .expect("wav written");
-    assert_eq!(&wav[0..4], b"RIFF");
-    assert_eq!(&wav[8..12], b"WAVE");
-    assert!(wav.len() > 44, "wav should carry samples");
+    let status = extracted(build_extract_items(&rows, source, dir.path(), false));
+    let (_, _, samples) = read_wav(&dir.join(format!("{name}.wav")));
+    assert!(!samples.is_empty(), "wav should carry samples: {status:?}");
 
     // Raw .ogg passthrough should be byte-identical to the inline samples.
-    let ogg_dir = crate::core::test_kits::unique_temp_path("ce-extract-ogg");
-    let _ = std::fs::remove_dir_all(&ogg_dir);
-    let items = build_extract_items(&tag, &rows, RowSource { h2: None, language: None, sound_rel: None, multi_pr: false }, &ogg_dir, true);
-    audio.run_extract(
-        ExtractRequest {
-            skipped: 0,
-            items,
-            tags_root: None,
-            label: "ce".to_owned(),
-        },
-        &egui::Context::default(),
-    );
-    audio.wait_for_audio_jobs();
-    let ogg = std::fs::read(ogg_dir.join(format!("{}.ogg", sanitize_component(&rows[0].name))))
-        .expect("ogg written");
+    let status = extracted(build_extract_items(&rows, source, dir.path(), true));
+    let ogg = std::fs::read(dir.join(format!("{name}.ogg")))
+        .unwrap_or_else(|error| panic!("no ogg written: {error}, {status:?}"));
     assert!(ogg.starts_with(b"OggS"), "raw passthrough should be an Ogg");
-    let inline =
-        inline_permutation_chain(&tag, rows[0].pr_index, rows[0].perm_index).unwrap().0;
+    let clip = row_clip(&rows[0], source).unwrap();
+    let inline = tag_samples(&clip).0.read().unwrap().bytes;
     assert_eq!(ogg, inline, "raw passthrough must be verbatim tag bytes");
-
-    let _ = std::fs::remove_dir_all(&wav_dir);
-
-    let _ = std::fs::remove_dir_all(&ogg_dir);
 }
 
-/// Whole-tag H3/Reach bank extraction end-to-end (skip-if-absent): run the
-/// real `run_extract` Bank path (resolve subsound → decode → WAV) for every
-/// permutation. `SND_TAGS_ROOT`/`SND_TAG` override for Reach/ODST.
+/// Whole-tag H3/Reach bank extraction end-to-end (skip-if-absent): resolve,
+/// decode and write every permutation. `SND_TAGS_ROOT`/`SND_TAG` override for
+/// Reach/ODST.
 #[test]
 #[ignore]
 fn bank_extract_writes_wav() {
-    let root = crate::core::test_kits::env_or_kit_tags("SND_TAGS_ROOT", "halo3_mcc");
+    let tags_root = crate::core::test_kits::env_or_kit_tags("SND_TAGS_ROOT", "halo3_mcc");
     let rel = std::env::var("SND_TAG")
         .unwrap_or_else(|_| "sound/visual_fx/ambient_vehicle_destroyed_large.sound".to_owned());
-    let tags_root = std::path::Path::new(&root);
     let tag_path = tags_root.join(&rel);
     if !tag_path.exists() {
         eprintln!("skip: no bank tags at {}", tag_path.display());
@@ -655,28 +520,15 @@ fn bank_extract_writes_wav() {
     let tag = blam_tags::TagFile::read(&tag_path).expect("read sound tag");
     let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::Halo3));
     assert!(!rows.is_empty());
-    let dir = crate::core::test_kits::unique_temp_path("bank-extract");
-    let _ = std::fs::remove_dir_all(&dir);
-    let items = build_extract_items(&tag, &rows, RowSource { h2: None, language: None, sound_rel: None, multi_pr: false }, &dir, false);
-    let mut audio = super::audio::AudioState::default();
-    audio.run_extract(
-        ExtractRequest {
-            skipped: 0,
-            items,
-            tags_root: Some(tags_root.to_path_buf()),
-            label: "bank".to_owned(),
-        },
-        &egui::Context::default(),
-    );
-    audio.wait_for_audio_jobs();
-    let mut found = 0usize;
-    for entry in walkdir(&dir) {
-        let bytes = std::fs::read(&entry).unwrap();
-        assert_eq!(&bytes[0..4], b"RIFF");
-        found += 1;
+    let sound_rel = sound_tag_rel(&tag_path, &tags_root).unwrap();
+    let dir = crate::core::test_kits::guarded_temp_dir("bank-extract");
+    let source = from_banks(&rows, &tags_root, &sound_rel, None);
+    let status = extracted(build_extract_items(&rows, source, dir.path(), false));
+    let written = walkdir(dir.path());
+    assert!(!written.is_empty(), "wrote no bank WAVs: {status:?}");
+    for file in written {
+        read_wav(&file);
     }
-    assert!(found > 0, "wrote no bank WAVs");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Per-language bank plumbing (skip-if-absent): the FMOD languages are
@@ -715,11 +567,11 @@ fn fmod_language_selection_resolves() {
     assert!(resolved > 0, "no permutations resolved in french+sfx banks");
 }
 
-/// Exercise the same row classification, ID construction, queued action,
-/// bank resolution, and async decode used by the sound-player button.
+/// The row classification, the ID and the clip of the sound-player button,
+/// against the subsound the banks have under that ID.
 #[test]
-#[ignore = "read-only Halo 3 FMOD kit and an audio output device; set BLAM_TEST_H3EK"]
-fn h3_sound_player_action_reaches_playback() {
+#[ignore = "read-only Halo 3 FMOD kit; set BLAM_TEST_H3EK"]
+fn h3_sound_player_clip_is_the_subsound_of_its_id() {
     let tags_root = crate::core::test_kits::h3ek_tags();
     let path = tags_root.join("sound/visual_fx/ambient_vehicle_destroyed_large.sound");
     if !path.exists() {
@@ -730,55 +582,24 @@ fn h3_sound_player_action_reaches_playback() {
     let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::Halo3));
     assert!(!rows.is_empty(), "sound tag has no permutations");
     assert!(
-        rows.iter().all(|row| matches!(row.kind, RowKind::Bank(Some(blam_tags::audio::banks::BankRole::Shared)))),
+        rows.iter().all(|row| matches!(row.kind, RowKind::Bank(Some(BankRole::Shared)))),
         "H3 permutations must be bank-backed"
     );
     let rel = sound_tag_rel(&path, &tags_root).expect("tag-relative path");
-    let source = RowSource {
-        h2: None,
-        language: None,
-        sound_rel: Some(&rel),
-        multi_pr: rows_span_multiple_pitch_ranges(&rows),
-    };
-    let play = row_play_action(&tag, &rows[0], source, Some(&tags_root))
-        .expect("play action for H3 row");
-    let super::audio::SoundAction::Play { sound, .. } = &play else {
-        panic!("H3 row did not create an FMOD play action");
+    let start = row_start(&rows[0], from_banks(&rows, &tags_root, &rel, None)).expect("a bank row plays");
+    let MediaSource::Fmod { subsound_id, .. } = &planned(&start.source).media.source else {
+        panic!("H3 row is not in the banks");
     };
     let banks = blam_tags::audio::SoundBanks::open_pc(&tags_root).expect("open H3 banks");
     let (bank_index, sub_index) = banks.resolve_by_id_in(
-        sound.id.expect("a path-backed sound must have an ID"),
-        Some(blam_tags::audio::banks::BankRole::Shared),
+        subsound_id.expect("a path-backed sound must have an ID"),
+        Some(BankRole::Shared),
     ).expect("resolve the exact H3 SFX subsound");
     let pcm = banks.decode(bank_index, sub_index).expect("decode H3 player row");
-    let peak = pcm
-        .samples
-        .iter()
-        .map(|sample| sample.unsigned_abs())
-        .max()
-        .unwrap_or(0);
-    assert!(peak > 64, "resolved H3 player row decoded to silence");
-    let duration = pcm.duration_secs();
-    let frames = pcm.frame_count();
-    super::audio::with_muted_test_output(move |audio| {
-        audio.pending.push_back(play.into());
-        super::audio::process_until_fmod_opened(audio);
-        audio.wait_for_audio_jobs();
-        assert!(
-            audio.status_text().is_some_and(|status| status.starts_with('\u{25B6}')),
-            "normal player path did not reach playback: {:?}",
-            audio.status
-        );
-        let played = audio.playback(None).expect("the decoded voice is loaded");
-        assert_eq!(played.waveform.frames() as usize, frames);
-        assert!(played.waveform.pcm().samples == pcm.samples, "different PCM reached the player");
-        let deadline = std::time::Instant::now()
-            + std::time::Duration::from_secs_f32(duration.clamp(0.25, 10.0) + 0.5);
-        while audio.playback(None).unwrap().position == 0.0 {
-            assert!(std::time::Instant::now() < deadline, "the device never consumed a frame");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    });
+    assert!(is_audible(&pcm.samples), "resolved H3 player row decoded to silence");
+    let clip = decoded(&start.source).expect("the player's clip decodes");
+    assert_eq!(clip.frames, pcm.frame_count() as u64);
+    assert!(clip.samples[..] == pcm.samples[..], "different PCM reached the player");
 }
 
 #[test]
@@ -794,86 +615,50 @@ fn h3_extraction_writes_non_silent_pcm() {
     let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::Halo3));
     assert!(!rows.is_empty(), "the sound has no permutations, so this tests nothing");
     let sound_rel = sound_tag_rel(&path, &tags_root).unwrap();
-    let out = std::env::temp_dir().join(format!(
-        "baboon-h3-extract-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&out);
-    let source = RowSource {
-        h2: None,
-        language: None,
-        sound_rel: Some(&sound_rel),
-        multi_pr: rows_span_multiple_pitch_ranges(&rows),
-    };
-    let items = build_extract_items(&tag, &rows, source, &out, false);
+    let out = crate::core::test_kits::guarded_temp_dir("h3-extract");
+    let source = from_banks(&rows, &tags_root, &sound_rel, None);
+    let items = build_extract_items(&rows, source, out.path(), false);
     let total = items.len();
-    let mut audio = super::audio::AudioState::default();
-    audio.run_extract(
-        ExtractRequest {
-            skipped: 0,
-            items,
-            tags_root: Some(tags_root),
-            label: "H3 non-silent regression".to_owned(),
-        },
-        &egui::Context::default(),
-    );
-    audio.wait_for_audio_jobs();
+    let status = extracted(items);
     // Every item written: an extraction that wrote nothing passed the
     // loop below without looking at a sample.
-    assert_eq!(walkdir(&out).len(), total, "{:?}", audio.status);
-    for wav in walkdir(&out) {
-        let bytes = std::fs::read(&wav).unwrap();
-        assert!(bytes.len() > 44, "empty WAV: {}", wav.display());
-        assert!(
-            bytes[44..].as_chunks::<2>().0.iter().any(|sample| *sample != [0, 0]),
-            "silent WAV: {} ({:?})",
-            wav.display(),
-            audio.status
-        );
+    assert_eq!(walkdir(out.path()).len(), total, "{status:?}");
+    for wav in walkdir(out.path()) {
+        let (_, _, samples) = read_wav(&wav);
+        assert!(samples.iter().any(|sample| *sample != 0), "silent WAV: {} ({status:?})", wav.display());
     }
-    let _ = std::fs::remove_dir_all(out);
 }
 
 #[test]
 #[ignore]
 fn h3_all_language_extraction_reads_the_explicit_english_bank() {
-    use crate::app::export::sound_extract::ExtractSource;
-
-    let tags_root = crate::core::test_kits::h3ek_tags();
-    let path = tags_root.join("sound/dialog/combat/brute1/23_idle/peeing.sound");
-    if !path.exists() {
-        eprintln!("skip: set BLAM_TEST_H3EK");
+    let Some(kit) = test_kits::kit(GameId::Halo3) else {
         return;
-    }
-    let tag = TagFile::read(&path).expect("read H3 sound tag");
+    };
+    let tags_root = crate::core::test_kits::h3ek_tags();
     let layout = KitLayout::from_tags_folder(&tags_root).expect("kit layout");
-    let mut items = browser_sound_extract_items(
-        &tag,
-        &path,
-        &layout,
-        Some(GameId::Halo3),
-        None,
-        true,
-    );
-    assert!(items.iter().any(|item| matches!(
-        &item.source,
-        ExtractSource::Bank(sound)
-            if sound.language.as_deref() == Some("english")
-    )));
-    assert!(!items.iter().any(|item| matches!(
-        &item.source,
-        ExtractSource::Bank(sound) if sound.language.is_none()
-    )));
-    let mut item_languages = items
+    // The bank language of an item, and whether that is the language's own bank.
+    let bank_of = |item: &ExtractItem| {
+        let ExtractSource::Clip(clip) = &item.source else {
+            panic!("FMOD audio is decoded");
+        };
+        let sound = planned(clip);
+        let MediaSource::Fmod { language, .. } = &sound.media.source else {
+            panic!("not in the banks: {:?}", sound.media.source);
+        };
+        (language.as_deref().map(str::to_owned), sound.localized)
+    };
+    let line = sound_named(r"sound\dialog\combat\brute1\23_idle\peeing");
+    let mut items = browser_sound_extract_items(&kit, &line, &layout, None, true).unwrap();
+    let mut item_languages: Vec<String> = items
         .iter()
-        .filter_map(|item| match &item.source {
-            ExtractSource::Bank(sound) => {
-                assert_eq!(sound.role, Some(blam_tags::audio::banks::BankRole::Localized));
-                sound.language.clone()
-            }
-            _ => None,
+        .map(|item| {
+            let (language, localized) = bank_of(item);
+            assert_eq!(localized, Some(true));
+            language.expect("a line is asked for in a language")
         })
-        .collect::<Vec<_>>();
+        .collect();
+    assert_eq!(item_languages[0], "english", "the default language is first");
     item_languages.sort();
     item_languages.dedup();
     assert_eq!(
@@ -882,54 +667,20 @@ fn h3_all_language_extraction_reads_the_explicit_english_bank() {
         "all-languages extraction must follow installed .fsb files"
     );
 
-    let sfx_path = tags_root.join("sound/visual_fx/ambient_vehicle_destroyed_large.sound");
-    let sfx_tag = TagFile::read(&sfx_path).expect("read shared H3 sound tag");
-    let sfx_items = browser_sound_extract_items(
-        &sfx_tag,
-        &sfx_path,
-        &layout,
-        Some(GameId::Halo3),
-        Some("french"),
-        true,
-    );
+    let effect = sound_named(r"sound\visual_fx\ambient_vehicle_destroyed_large");
+    let sfx_items = browser_sound_extract_items(&kit, &effect, &layout, Some("french"), true).unwrap();
     assert!(!sfx_items.is_empty());
-    assert!(sfx_items.iter().all(|item| matches!(
-        &item.source,
-        ExtractSource::Bank(sound) if sound.language.is_none()
-            && sound.role == Some(blam_tags::audio::banks::BankRole::Shared)
-    )));
-    assert!(sfx_items.iter().all(|item| item.out_path.starts_with(
-        tags_root.parent().unwrap().join("data")
-    )));
+    assert!(sfx_items.iter().all(|item| bank_of(item) == (None, Some(false))));
+    assert!(sfx_items.iter().all(|item| item.out_path.starts_with(&layout.data)));
 
-    let out = std::env::temp_dir().join(format!(
-        "baboon-h3-all-languages-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&out);
+    let out = crate::core::test_kits::guarded_temp_dir("h3-all-languages");
     for (index, item) in items.iter_mut().enumerate() {
         item.out_path = out.join(format!("{index}.wav"));
     }
     let total = items.len();
-    let mut audio = super::audio::AudioState::default();
-    audio.run_extract(
-        ExtractRequest {
-            skipped: 0,
-            items,
-            tags_root: Some(tags_root),
-            label: "H3 all-languages regression".to_owned(),
-        },
-        &egui::Context::default(),
-    );
-    audio.wait_for_audio_jobs();
-    assert_eq!(walkdir(&out).len(), total, "{:?}", audio.status);
-    assert!(
-        audio.status_text().is_some_and(|status| status
-            .starts_with(&format!("extracted {total}/{total}"))),
-        "{:?}",
-        audio.status
-    );
-    let _ = std::fs::remove_dir_all(out);
+    let status = extracted(items);
+    assert_eq!(walkdir(out.path()).len(), total, "{status:?}");
+    assert!(status.text().starts_with(&format!("extracted {total}/{total}")), "{status:?}");
 }
 
 /// Recursively collect files under `dir` (small test helper).

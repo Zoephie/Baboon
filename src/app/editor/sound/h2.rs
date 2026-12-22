@@ -16,8 +16,8 @@
 //! entries in the Halo 2 kit the estimate lands unambiguously on one of the
 //! engine's four rates, and on the same one for every entry of a tag.
 
-use super::super::audio::InlineCodec;
 use super::*;
+use blam_sim::sound::sound_definitions_halo1::{channels_for, codec_for, rate_for};
 
 /// The engine's sample rates (`sound_definitions.h`), the only ones a tag can hold.
 const H2_SAMPLE_RATES: [u32; 4] = [22_050, 32_000, 44_100, 48_000];
@@ -38,10 +38,6 @@ pub(in crate::app) struct H2Entry {
     mouth_bytes: usize,
     /// The engine's sample count (16-bit PCM bytes, per `sound_definitions.cpp`).
     stored_count: Option<i64>,
-    lpi: usize,
-    /// The entry's index in `raw info block`, or `None` for the older layout
-    /// whose `language permutation info` element is itself the entry.
-    raw: Option<usize>,
 }
 
 /// How an entry's sample rate was established.
@@ -78,67 +74,14 @@ fn language_permutation_info<'a>(root: &TagStruct<'a>) -> Option<TagBlock<'a>> {
     })
 }
 
-/// The struct holding one entry's fields: a `raw info block` element, or the
-/// `language permutation info` element itself in the older layout.
+/// The struct holding one entry's fields: element `raw` of the `raw info
+/// block`, or without one, in the older layout, the `language permutation
+/// info` element itself.
 fn entry_struct<'a>(lpi: &TagBlock<'a>, group: usize, raw: Option<usize>) -> Option<TagStruct<'a>> {
     let element = lpi.element(group)?;
     match raw {
         Some(raw) => element.block_containing("raw info block")?.element(raw),
         None => Some(element),
-    }
-}
-
-/// The codec a `compression` option name denotes, matched by the exact
-/// option name (letter case aside). Halo 2's options are `none (big endian)`,
-/// `xbox adpcm`, `ima adpcm`, `none (little endian)`, `wma`, `opus`; Halo
-/// CE's `none`, `xbox adpcm`, `ima adpcm`, `ogg`. `None` for those Baboon has
-/// no decoder for (`ima adpcm`, `wma`) and any other name: the player reports
-/// it rather than decoding the bytes as something they are not.
-pub(in crate::app) fn h2_codec_for(compression: &str) -> Option<InlineCodec> {
-    let compression = compression.trim().to_ascii_lowercase();
-    match compression.as_str() {
-        "none (big endian)" => Some(InlineCodec::Pcm { big_endian: true }),
-        // CE's plain `none` is little-endian.
-        "none (little endian)" | "none" => Some(InlineCodec::Pcm { big_endian: false }),
-        "xbox adpcm" => Some(InlineCodec::XboxAdpcm),
-        "opus" => Some(InlineCodec::Opus),
-        // Halo CE music.
-        "ogg" => Some(InlineCodec::OggVorbis),
-        _ => None,
-    }
-}
-
-/// The decoder for `codec`, or the error the player reports for a
-/// `compression` it has none for.
-pub(in crate::app) fn inline_codec_or_error(
-    codec: Option<InlineCodec>,
-    compression: &str,
-) -> Result<InlineCodec, String> {
-    codec.ok_or_else(|| format!("unsupported compression {compression}"))
-}
-
-/// Channel count for an `encoding` option name, matched by the exact name
-/// because the option order differs between games (H2: mono, stereo, codec,
-/// quad; CE: mono, stereo). `codec` plays as two channels. `None` for any
-/// other name.
-pub(in crate::app) fn h2_channels_for(encoding: &str) -> Option<u16> {
-    match encoding.trim().to_ascii_lowercase().as_str() {
-        "mono" => Some(1),
-        "stereo" | "codec" => Some(2),
-        "quad" => Some(4),
-        _ => None,
-    }
-}
-
-/// Hz for a `sample rate` option name (`22kHz`, `44kHz`, `32kHz`, `48kHz`),
-/// matched exactly; `None` for any other name.
-pub(in crate::app) fn h2_rate_for(sample_rate: &str) -> Option<u32> {
-    match sample_rate.trim().to_ascii_lowercase().as_str() {
-        "22khz" => Some(22_050),
-        "32khz" => Some(32_000),
-        "44khz" => Some(44_100),
-        "48khz" => Some(48_000),
-        _ => None,
     }
 }
 
@@ -191,7 +134,7 @@ impl H2Sound {
         let lpi = language_permutation_info(&root)?;
         let tag_compression = read_enum_clean(&root, "compression").unwrap_or_default();
         let encoding = read_enum_clean(&root, "encoding").unwrap_or_default();
-        let channels = h2_channels_for(&encoding).unwrap_or(2);
+        let channels = channels_for(&encoding).unwrap_or(2);
         let encoding_factor = match channels {
             1 => 1.0,
             4 => 0.25,
@@ -199,7 +142,7 @@ impl H2Sound {
             _ => 0.5,
         };
         let tag_rate =
-            read_enum_clean(&root, "sample rate").and_then(|name| h2_rate_for(&name)).unwrap_or(48_000);
+            read_enum_clean(&root, "sample rate").and_then(|name| rate_for(&name)).unwrap_or(48_000);
 
         let mut groups = Vec::with_capacity(lpi.len());
         let mut languages: Vec<(i64, String)> = Vec::new();
@@ -229,14 +172,12 @@ impl H2Sound {
                     languages.push((language_order(&entry), language.clone()));
                 }
                 entries.push(H2Entry {
-                    codec: h2_codec_for(&compression),
+                    codec: codec_for(&compression),
                     language,
                     compression,
                     sample_bytes,
                     mouth_bytes: first_data_len(&entry, 1),
                     stored_count: stored_count(&entry),
-                    lpi: group,
-                    raw,
                 });
             }
             groups.push(entries);
@@ -368,28 +309,6 @@ impl H2Sound {
             .iter()
             .any(|name| name.eq_ignore_ascii_case(language))
     }
-
-    /// The samples and chunk offsets of `entry`, copied out of the tag.
-    pub(in crate::app) fn samples(
-        &self,
-        tag: &TagFile,
-        entry: &H2Entry,
-    ) -> Option<(Vec<u8>, Vec<usize>)> {
-        let root = tag.root();
-        let lpi = language_permutation_info(&root)?;
-        let element = entry_struct(&lpi, entry.lpi, entry.raw)?;
-        let bytes = element
-            .fields()
-            .find_map(|field| field.as_data().filter(|data| !data.is_empty()))?
-            .to_vec();
-        Some((bytes, chunk_offsets_of(&element)))
-    }
-
-    /// `(codec, channels, sample rate)` for decoding `entry`; the codec is the
-    /// error to report when its compression has no decoder.
-    pub(in crate::app) fn decode_params(&self, entry: &H2Entry) -> (Result<InlineCodec, String>, u16, u32) {
-        (inline_codec_or_error(entry.codec, &entry.compression), self.channels, self.rate_of(entry).0)
-    }
 }
 
 /// A language's display name: `english` → `English`.
@@ -411,48 +330,14 @@ pub(in crate::app) fn format_rate(rate: u32) -> String {
     }
 }
 
-/// A byte count as `5.1 KB` / `1.2 MB`.
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::editor::sound::tests::support::{decoded, extracted, recordings_in, sound_named};
+    use blam_sim::sound::sound_media::MediaSource;
+    use blam_sim::tag_files::test_kits;
 
     // Editor unit and fixture tests.
-
-    /// Each Halo 2 / Halo CE `compression` option maps by its exact name;
-    /// `ima adpcm` and `wma`, which have no decoder, are unsupported rather
-    /// than decoded as Xbox ADPCM (they used to fall through to it).
-    #[test]
-    fn compression_options_map_by_exact_name() {
-        assert!(matches!(h2_codec_for("none (big endian)"), Some(InlineCodec::Pcm { big_endian: true })));
-        assert!(matches!(h2_codec_for("none (little endian)"), Some(InlineCodec::Pcm { big_endian: false })));
-        assert!(matches!(h2_codec_for("none"), Some(InlineCodec::Pcm { big_endian: false })));
-        assert!(matches!(h2_codec_for("Xbox ADPCM"), Some(InlineCodec::XboxAdpcm)));
-        assert!(matches!(h2_codec_for("opus"), Some(InlineCodec::Opus)));
-        assert!(matches!(h2_codec_for("ogg"), Some(InlineCodec::OggVorbis)));
-        assert!(h2_codec_for("ima adpcm").is_none());
-        assert!(h2_codec_for("wma").is_none());
-        assert!(h2_codec_for("").is_none());
-        assert_eq!(
-            inline_codec_or_error(h2_codec_for("wma"), "wma").unwrap_err(),
-            "unsupported compression wma"
-        );
-    }
-
-    /// `encoding` and `sample rate` match their option names exactly: no
-    /// `5.1` (neither game has one), and an unknown name is unknown.
-    #[test]
-    fn encoding_and_rate_options_map_by_exact_name() {
-        assert_eq!(h2_channels_for("mono"), Some(1));
-        assert_eq!(h2_channels_for("stereo"), Some(2));
-        assert_eq!(h2_channels_for("codec"), Some(2));
-        assert_eq!(h2_channels_for("quad"), Some(4));
-        assert_eq!(h2_channels_for("5.1"), None);
-        assert_eq!(h2_rate_for("22kHz"), Some(22_050));
-        assert_eq!(h2_rate_for("32kHz"), Some(32_000));
-        assert_eq!(h2_rate_for("44kHz"), Some(44_100));
-        assert_eq!(h2_rate_for("48kHz"), Some(48_000));
-        assert_eq!(h2_rate_for("11kHz"), None);
-    }
 
     /// Read a Halo 2 kit sound, or `None` (with a skip message naming the
     /// variable) when `BLAM_TEST_H2EK` isn't set.
@@ -470,37 +355,41 @@ mod tests {
         )
     }
 
+    /// The recordings of the kit sound at `rel` in `language`.
+    fn h2_recordings(kit: &TagKit, rel: &str, language: Option<&str>) -> Recordings {
+        let path = tag_path::from_input(rel.strip_suffix(".sound").unwrap_or(rel));
+        recordings_in(kit, &sound_named(&path), language)
+    }
+
+    /// Where the rows of a Halo 2 sound play from in `language`.
+    fn h2_source<'a>(h2: &'a H2Sound, recordings: &'a Recordings, language: Option<&'a str>) -> RowSource<'a> {
+        RowSource {
+            place: ClipPlace { kit: None, tags_root: None, language },
+            h2: Some(h2),
+            recordings,
+            sound_rel: None,
+            multi_pr: false,
+        }
+    }
+
     /// Whole-tag H2 extraction end-to-end (skip-if-absent): build the same rows
-    /// the player builds and run the real `AudioState::run_extract` for one
-    /// language, validating a WAV per permutation at that language's length.
+    /// the player builds and write them as the worker does for one language,
+    /// validating a WAV per permutation at that language's length.
     #[test]
     fn h2_extract_writes_one_wav_per_permutation_in_the_chosen_language() {
-        let Some(tag) = h2_kit_sound("sound/dialog/combat/elite_dogmatic/01_alert/seefoe.sound")
-        else {
+        let rel = "sound/dialog/combat/elite_dogmatic/01_alert/seefoe.sound";
+        let (Some(tag), Some(kit)) = (h2_kit_sound(rel), test_kits::kit(GameId::Halo2)) else {
             return;
         };
         let h2 = H2Sound::read(&tag).expect("H2 language entries");
         let rows = sound_permutation_rows(&tag, Some(&h2));
         let dir = crate::core::test_kits::unique_temp_dir("h2_extract_german");
-        let source = RowSource {
-            h2: Some(&h2),
-            language: Some("german"),
-            sound_rel: None,
-            multi_pr: false,
-        };
-        let items = build_extract_items(&tag, &rows, source, &dir, false);
+        let recordings = h2_recordings(&kit, rel, Some("german"));
+        let items = build_extract_items(&rows, h2_source(&h2, &recordings, Some("german")), &dir, false);
         assert_eq!(items.len(), rows.len(), "every permutation has German");
-        let mut audio = super::audio::AudioState::default();
-        audio.run_extract(
-            ExtractRequest {
-                skipped: 0,
-                items,
-                tags_root: None,
-                label: "h2".to_owned(),
-            },
-            &egui::Context::default(),
-        );
-        audio.wait_for_audio_jobs();
+        let status = extracted(items);
+        let count = rows.len();
+        assert!(status.text().starts_with(&format!("extracted {count}/{count}")), "{status:?}");
         for row in &rows {
             let RowKind::InlineH2 { lpi } = row.kind else {
                 panic!("{} should be an H2 language row", row.name);
@@ -726,14 +615,13 @@ mod tests {
             .collect();
         assert_eq!(notes.iter().filter(|note| **note).count(), 1, "{notes:?}");
 
-        let source = RowSource {
-            h2: Some(&h2),
-            language: Some("japanese"),
-            sound_rel: None,
-            multi_pr: false,
+        let Some(kit) = test_kits::kit(GameId::Halo2) else {
+            return;
         };
-        let base = std::path::Path::new("data_japanese");
-        assert_eq!(build_extract_items(&tag, &rows, source, base, false).len(), 2);
+        let recordings =
+            h2_recordings(&kit, "sound/dialog/combat/elite_loose/16_taunt/tnt_elt.sound", Some("japanese"));
+        let source = h2_source(&h2, &recordings, Some("japanese"));
+        assert_eq!(build_extract_items(&rows, source, Path::new("data_japanese"), false).len(), 2);
     }
 
     /// Portuguese is legacy Xbox ADPCM under an Opus tag. It used to go to the
@@ -741,9 +629,8 @@ mod tests {
     /// rate its mouth data implies, not the tag's 48 kHz.
     #[test]
     fn h2_legacy_language_decodes_with_its_own_codec_and_inferred_rate() {
-        use super::audio::InlineCodec;
-        let Some(tag) = h2_kit_sound("sound/dialog/combat/elite_dogmatic/01_alert/seefoe.sound")
-        else {
+        let rel = "sound/dialog/combat/elite_dogmatic/01_alert/seefoe.sound";
+        let (Some(tag), Some(kit)) = (h2_kit_sound(rel), test_kits::kit(GameId::Halo2)) else {
             return;
         };
         let h2 = H2Sound::read(&tag).expect("H2 language entries");
@@ -753,13 +640,20 @@ mod tests {
         let (english, _) = h2.entry_for(0, None).unwrap();
         assert_eq!(h2.rate_of(english), (48_000, H2RateSource::Tag));
 
-        let (bytes, offsets) = h2.samples(&tag, entry).unwrap();
-        let (codec, channels, rate) = h2.decode_params(entry);
-        let pcm = super::audio::decode_inline_chunked(codec.unwrap(), &bytes, &offsets, channels, rate)
-            .expect("portuguese decodes")
-            .pcm;
-        assert_eq!(pcm.sample_rate, 22_050);
-        let seconds = pcm.frame_count() as f64 / 22_050.0;
+        // The page's row plays that entry, as the tag has it.
+        let rows = sound_permutation_rows(&tag, Some(&h2));
+        let recordings = h2_recordings(&kit, rel, Some("portuguese"));
+        let source = row_clip(&rows[0], h2_source(&h2, &recordings, Some("portuguese"))).unwrap();
+        let ClipSource::Media(planned) = &source else {
+            panic!("the row plays a recording");
+        };
+        assert!(matches!(
+            planned.media.source,
+            MediaSource::InTag { codec: InlineCodec::XboxAdpcm, sample_rate: 22_050, .. }
+        ));
+        let clip = decoded(&source).expect("portuguese decodes");
+        assert_eq!(clip.sample_rate, 22_050);
+        let seconds = clip.frames as f64 / 22_050.0;
         assert!((seconds - h2.duration_secs(entry).unwrap()).abs() < 1e-9);
     }
 
@@ -781,7 +675,6 @@ mod tests {
     /// decoded as PCM noise.
     #[test]
     fn h2_older_layout_reads_compression_not_ce_format() {
-        use super::audio::InlineCodec;
         let Some(tag) = h2_kit_sound("sound/characters/footsteps/grunt/dirt/jump_up.sound") else {
             return;
         };
@@ -815,10 +708,9 @@ mod tests {
     #[ignore]
     fn h2_every_language_entry_decodes_to_the_engine_length() {
         let root = crate::core::test_kits::h2ek_tags();
-        if !root.exists() {
-            eprintln!("skip: set BLAM_TEST_H2EK");
+        let Some(kit) = test_kits::kit(GameId::Halo2) else {
             return;
-        }
+        };
         let mut files = Vec::new();
         let mut stack = vec![root.clone()];
         while let Some(dir) = stack.pop() {
@@ -842,31 +734,38 @@ mod tests {
             };
             tags_with_entries += 1;
             let rows = sound_permutation_rows(&tag, Some(&h2));
-            for row in &rows {
-                let RowKind::InlineH2 { lpi } = row.kind else {
-                    continue;
-                };
-                for entry in h2.entries(lpi) {
+            for language in &h2.languages {
+                let recordings = h2_recordings(&kit, &rel, Some(language));
+                let source = h2_source(&h2, &recordings, Some(language));
+                for row in &rows {
+                    let RowKind::InlineH2 { lpi } = row.kind else {
+                        continue;
+                    };
+                    let Some((entry, false)) = h2.entry_for(lpi, Some(language)) else {
+                        continue;
+                    };
                     entries += 1;
-                    let (bytes, offsets) = h2.samples(&tag, entry).unwrap();
-                    let (codec, channels, rate) = h2.decode_params(entry);
-                    let decoded = match codec.and_then(|codec| super::audio::decode_inline_chunked(
-                        codec, &bytes, &offsets, channels, rate,
-                    )) {
-                        Ok(decode) => decode.pcm.frame_count() as f64,
+                    let clip = row_clip(row, source).expect("the recordings are here");
+                    let clip = match decoded(&clip) {
+                        Ok(clip) => clip,
                         Err(error) => {
-                            failures.push(format!("{rel} {} {}: {error}", row.name, entry.language));
+                            failures.push(format!("{rel} {} {language}: {error}", row.name));
                             continue;
                         }
                     };
+                    let (rate, _) = h2.rate_of(entry);
+                    if clip.sample_rate != rate {
+                        failures.push(format!("{rel} {} {language}: {} Hz, not {rate}", row.name, clip.sample_rate));
+                    }
                     let Some(expected) = h2.duration_secs(entry).map(|s| s * f64::from(rate)) else {
                         unknown_length += 1;
                         continue;
                     };
-                    if (decoded - expected).abs() > 0.5 {
+                    let frames = clip.frames as f64;
+                    if (frames - expected).abs() > 0.5 {
                         failures.push(format!(
-                            "{rel} {} {}: decoded {decoded} frames, engine says {expected}",
-                            row.name, entry.language
+                            "{rel} {} {language}: decoded {frames} frames, engine says {expected}",
+                            row.name
                         ));
                     }
                 }
@@ -888,17 +787,15 @@ mod tests {
     /// to be as smooth as the music around it.
     #[test]
     fn cinematic_music_has_no_click_at_its_chunk_boundaries() {
-        let Some(tag) =
-            h2_kit_sound("sound/cinematics/01_spacestation/c01_outro/music/c01_outro_01_mus.sound")
-        else {
+        let rel = "sound/cinematics/01_spacestation/c01_outro/music/c01_outro_01_mus.sound";
+        let (Some(tag), Some(kit)) = (h2_kit_sound(rel), test_kits::kit(GameId::Halo2)) else {
             return;
         };
         let h2 = H2Sound::read(&tag).expect("H2 language entries");
-        let (entry, _) = h2.entry_for(0, None).unwrap();
-        let (bytes, offsets) = h2.samples(&tag, entry).unwrap();
-        assert!(offsets.len() > 1, "the entry is chunked");
-        let (codec, channels, rate) = h2.decode_params(entry);
-        let pcm = super::audio::decode_inline_chunked(codec.unwrap(), &bytes, &offsets, channels, rate).unwrap().pcm;
+        let rows = sound_permutation_rows(&tag, Some(&h2));
+        let recordings = h2_recordings(&kit, rel, None);
+        let pcm = decoded(&row_clip(&rows[0], h2_source(&h2, &recordings, None)).unwrap()).unwrap();
+        let frames = usize::try_from(pcm.frames).unwrap();
 
         let ch = usize::from(pcm.channels);
         let l = |i: usize| f64::from(pcm.samples[i * ch]);
@@ -906,7 +803,7 @@ mod tests {
         // Every chunk of this entry holds 65,520 frames.
         let mut cut = 65_520;
         let mut checked = 0;
-        while cut + 3 < pcm.frame_count() {
+        while cut + 3 < frames {
             let local: f64 = (cut - 200..cut - 3).map(d2).sum::<f64>() / 197.0;
             let jump = d2(cut) / (local + 1.0);
             assert!(jump < 8.0, "a click at frame {cut}: {jump:.1}x the music around it");

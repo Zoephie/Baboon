@@ -2,7 +2,10 @@
 //! and function popups a field opens. Each is a dialog that remembers the kit
 //! it was opened from; what they change in a document is an [`EditorCommand`].
 
+use blam_tags::TagKey;
+
 use super::*;
+use crate::core::document::LayoutStamp;
 
 /// The movable tag reference picker over a reference field, and the kit it
 /// was opened from: its catalog comes from that kit, the same kit the pick is
@@ -17,7 +20,7 @@ pub(in crate::app) struct TagReferencePickerWindow {
     /// element indices in it, and the window is not modal: once the tag's
     /// blocks change shape the path can name another element, so the pick is
     /// refused rather than written there.
-    pub(in crate::app) opened_at: Option<crate::core::document::LayoutStamp>,
+    pub(in crate::app) opened_at: Option<LayoutStamp>,
 }
 
 /// The render model slots a Material Editor's shader reference writes.
@@ -30,7 +33,7 @@ pub(in crate::app) struct ShaderSwitchTarget {
     /// The render model's layout stamp when the paths were taken: the picker
     /// stays open while its `materials` (or regions) can be reordered, and
     /// the paths then name other elements.
-    pub(in crate::app) opened_at: crate::core::document::LayoutStamp,
+    pub(in crate::app) opened_at: LayoutStamp,
 }
 
 impl Dialog for TagReferencePickerWindow {
@@ -96,27 +99,7 @@ impl Dialog for TagReferencePickerWindow {
     }
 }
 
-/// A picker opened in a Model Preview's Material Editor: what it is
-/// picking shows in that preview as it changes, before OK writes it.
-#[derive(Clone)]
-pub(in crate::app) struct LivePreviewTarget {
-    /// The previewed tag whose editor opened it.
-    pub(in crate::app) preview: String,
-    /// This picker's own, so the preview can tell its draft from another's.
-    pub(in crate::app) draft_id: u64,
-}
-
-impl LivePreviewTarget {
-    pub(in crate::app) fn new(preview: &str) -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self {
-            preview: preview.to_owned(),
-            draft_id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        }
-    }
-}
-
-/// What a live picker last sent of its draft, so it sends again only when
+/// What a live window last sent of its draft, so it sends again only when
 /// that changes.
 #[derive(Clone, Copy, PartialEq)]
 enum SentDraft {
@@ -156,17 +139,18 @@ pub(in crate::app) struct ColorPopupWindow {
     /// The tag's [`TagDocument::layout_stamp`] when the popup opened, if it
     /// writes to one: OK is refused once it moves, since the path the popup
     /// holds may point at another element by then.
-    pub(in crate::app) opened_at: Option<crate::core::document::LayoutStamp>,
-    /// Set when the Material Editor opened it: the preview shows its draft.
-    pub(in crate::app) live: Option<LivePreviewTarget>,
+    pub(in crate::app) opened_at: Option<LayoutStamp>,
+    /// This window's session ([`next_draft_session`]), under which the
+    /// previews draw what it shows before OK writes it. `None`: they don't.
+    pub(in crate::app) live: Option<u64>,
 }
 
 impl ColorPopupWindow {
-    /// Send the live preview what OK would write now, when it differs from
-    /// what was last sent; nothing once it closes.
+    /// Send the previews what OK would write now, when it differs from what
+    /// was last sent; nothing once it closes.
     fn send_draft(&self, cx: &Ctx) {
-        let Some(live) = &self.live else { return };
-        let id = egui::Id::unique(("live_color_draft", live.draft_id));
+        let Some(session) = self.live else { return };
+        let id = egui::Id::unique(("live_color_draft", session));
         let draft = self
             .popup
             .as_ref()
@@ -182,17 +166,15 @@ impl ColorPopupWindow {
         match draft {
             // A function editor's own colour: its draft, not the tag's.
             Some((ColorPopupResult::FunctionDraftColor { target, argb }, _)) => {
-                cx.send(EditorCommand::FunctionDraftColorPreview { target, argb: Some(argb), draft_id: live.draft_id });
+                cx.send(EditorCommand::FunctionDraftColorPreview { target, argb: Some(argb), session });
             }
             Some((result, _)) => {
                 let Some((tag_key, _, ops)) = color_result_ops(result) else { return };
                 cx.send(EditorCommand::DraftPreview {
                     kit: self.kit,
-                    preview: live.preview.clone(),
-                    draft_id: live.draft_id,
-                    tag_key,
+                    session,
                     opened_at: self.opened_at,
-                    ops: Some(ops),
+                    draft: Some((tag_key, Arc::new(ops))),
                 });
             }
             // Closed, or showing nothing: whichever it was showing goes. Only
@@ -202,15 +184,13 @@ impl ColorPopupWindow {
                 cx.send(EditorCommand::FunctionDraftColorPreview {
                     target: FunctionDraftColorTarget::Logical(0),
                     argb: None,
-                    draft_id: live.draft_id,
+                    session,
                 });
                 cx.send(EditorCommand::DraftPreview {
                     kit: self.kit,
-                    preview: live.preview.clone(),
-                    draft_id: live.draft_id,
-                    tag_key: String::new(),
+                    session,
                     opened_at: self.opened_at,
-                    ops: None,
+                    draft: None,
                 });
             }
         }
@@ -218,7 +198,7 @@ impl ColorPopupWindow {
 }
 
 /// The tag, undo label and edits a colour picker's result writes, when it
-/// writes the tag: what OK applies, and what the live preview draws.
+/// writes the tag: what OK applies, and what the previews draw until then.
 fn color_result_ops(result: ColorPopupResult) -> Option<(String, &'static str, DeferredOps)> {
     Some(match result {
         ColorPopupResult::FieldEdit { tag_key, edit } => {
@@ -286,17 +266,17 @@ pub(in crate::app) struct FunctionPopupWindow {
     pub(in crate::app) popup: Option<FunctionPopup>,
     pub(in crate::app) kit: KitId,
     /// As [`ColorPopupWindow::opened_at`].
-    pub(in crate::app) opened_at: Option<crate::core::document::LayoutStamp>,
+    pub(in crate::app) opened_at: Option<LayoutStamp>,
     /// As [`ColorPopupWindow::live`].
-    pub(in crate::app) live: Option<LivePreviewTarget>,
+    pub(in crate::app) live: Option<u64>,
 }
 
 impl FunctionPopupWindow {
     /// As [`ColorPopupWindow::send_draft`], with its colour picker's colour
     /// not yet picked.
     fn send_draft(&self, cx: &Ctx) {
-        let Some(live) = &self.live else { return };
-        let id = egui::Id::unique(("live_function_draft", live.draft_id));
+        let Some(session) = self.live else { return };
+        let id = egui::Id::unique(("live_function_draft", session));
         // The batch is rebuilt (the view cloned and its function encoded)
         // only when the popup says it may have changed, or it closed.
         let revision = self.popup.as_ref().map(FunctionPopup::revision);
@@ -318,14 +298,15 @@ impl FunctionPopupWindow {
         }
         cx.send(EditorCommand::DraftPreview {
             kit: self.kit,
-            preview: live.preview.clone(),
-            draft_id: live.draft_id,
-            tag_key: batch.as_ref().map(|batch| batch.tag_key.clone()).unwrap_or_default(),
+            session,
             opened_at: self.opened_at,
-            ops: batch.map(|batch| DeferredOps {
-                pending: batch.edits,
-                function_data_ops: batch.data_ops,
-                ..DeferredOps::default()
+            draft: batch.map(|batch| {
+                let ops = DeferredOps {
+                    pending: batch.edits,
+                    function_data_ops: batch.data_ops,
+                    ..DeferredOps::default()
+                };
+                (batch.tag_key, Arc::new(ops))
             }),
         });
     }
@@ -358,7 +339,7 @@ impl Dialog for FunctionPopupWindow {
                 popup: Some(popup),
                 kit: self.kit,
                 opened_at: None,
-                live: self.live.as_ref().map(|live| LivePreviewTarget::new(&live.preview)),
+                live: self.live.map(|_| next_draft_session()),
             });
         }
         self.send_draft(cx);
@@ -388,23 +369,16 @@ pub(in crate::app) enum EditorCommand {
     ApplyPopupOps {
         opened_from: Option<KitId>,
         /// The tag's layout stamp when the popup opened.
-        opened_at: Option<crate::core::document::LayoutStamp>,
+        opened_at: Option<LayoutStamp>,
         tag_key: String,
         label: &'static str,
         ops: DeferredOps,
     },
-    ApplyScenarioOps {
-        kit: KitId,
-        opened_at: crate::core::document::LayoutStamp,
-        tag_key: String,
-        label: &'static str,
-        ops: DeferredOps,
-        deleted: Vec<blam_sim::scenario::scenario_subjects::SubjectRef>,
-    },
-    /// Hold the tags `tags` (`(group name, tag path)`) open for the tab at
-    /// `holder`, reading each not yet open: the scenario tab writes into the
-    /// resource tags holding its placements.
-    HoldDocuments { kit: KitId, holder: String, tags: Vec<(String, String)> },
+    /// Apply one action over the open documents it names, as one undo step.
+    ApplyLabelledStep { kit: KitId, step: LabelledStep },
+    /// Hold `tags` open for the tab at `holder`, reading each not yet open:
+    /// the scenario tab writes into the resource tags holding its placements.
+    HoldDocuments { kit: KitId, holder: String, tags: Vec<TagKey> },
     /// The color picker a function popup opened chose `argb` for `target`:
     /// set it in that popup's draft.
     FunctionDraftColor {
@@ -419,18 +393,18 @@ pub(in crate::app) enum EditorCommand {
     FunctionDraftColorPreview {
         target: FunctionDraftColorTarget,
         argb: Option<u32>,
-        /// The live picker's own id ([`LivePreviewTarget::draft_id`]).
-        draft_id: u64,
+        /// The picker's session ([`ColorPopupWindow::live`]).
+        session: u64,
     },
-    /// What a picker the Material Editor opened would write now, for its
-    /// preview to draw (`None`: nothing, as it closed or matches the tag).
+    /// What the color or function window of `session` would write now, for
+    /// the previews to draw: the tag's key and the edits (`None`: nothing, as
+    /// it closed or matches the tag).
     DraftPreview {
         kit: KitId,
-        preview: String,
-        draft_id: u64,
-        tag_key: String,
-        opened_at: Option<crate::core::document::LayoutStamp>,
-        ops: Option<DeferredOps>,
+        session: u64,
+        /// The tag's layout stamp when the window opened.
+        opened_at: Option<LayoutStamp>,
+        draft: Option<(String, Arc<DeferredOps>)>,
     },
     /// Apply what a tag pane collected while it drew.
     PaneDrawn(Box<PaneDrawn>),
@@ -461,9 +435,11 @@ pub(in crate::app) enum EditorCommand {
         tag_key: String,
         field_path: String,
         /// The tag's layout stamp when the picker opened, if known.
-        opened_at: Option<crate::core::document::LayoutStamp>,
+        opened_at: Option<LayoutStamp>,
         input: String,
     },
+    /// Show Unsaved Edits was switched, in the preferences sent before this.
+    UnsavedEditsSwitched,
 }
 
 impl Baboon {
@@ -539,17 +515,12 @@ impl Baboon {
                 let Some(kit) = self.popup_target_kit(opened_from) else {
                     return true;
                 };
-                let _ = self.apply_labelled_ops(kit, &tag_key, opened_at, label, ops, false);
+                self.apply_labelled_ops(kit, &tag_key, opened_at, label, ops);
             }
-            EditorCommand::ApplyScenarioOps { kit, opened_at, tag_key, label, ops, deleted } => {
+            EditorCommand::ApplyLabelledStep { kit, step } => {
                 let Some(kit) = self.popup_target_kit(Some(kit)) else { return true };
-                let previous_step = self.model.kits[kit].parsed_tags.get(&tag_key).and_then(|doc| doc.journal.undo_order());
-                let Some(before) = self.apply_labelled_ops(kit, &tag_key, Some(opened_at), label, ops, !deleted.is_empty()) else { return true };
-                let doc = &self.model.kits[kit].parsed_tags[&tag_key];
-                let after = doc.content_stamp();
-                if !deleted.is_empty() && before != after {
-                    let step = doc.journal.undo_order().filter(|step| Some(*step) != previous_step);
-                    crate::app::model_preview::next::host::panel::commit_placement_deletion(ctx, &tag_key, step, before, after, deleted);
+                if let Err(error) = self.apply_labelled_step(kit, step) {
+                    self.model.warning(error);
                 }
             }
             EditorCommand::PickTagReference {
@@ -570,18 +541,25 @@ impl Baboon {
                     self.dialogs.close::<ColorPopupWindow>();
                 }
             }
-            EditorCommand::FunctionDraftColorPreview { target, argb, draft_id } => {
+            EditorCommand::FunctionDraftColorPreview { target, argb, session } => {
                 if let Some(popup) = self
                     .dialogs
                     .get_mut::<FunctionPopupWindow>()
                     .and_then(|window| window.popup.as_mut())
                 {
-                    popup.set_tentative_color_from(draft_id, argb.map(|argb| (target, argb)));
+                    popup.set_tentative_color_from(session, argb.map(|argb| (target, argb)));
                 }
             }
-            EditorCommand::DraftPreview { kit, preview, draft_id, tag_key, opened_at, ops } => {
-                self.apply_draft_preview(kit, &preview, draft_id, tag_key, opened_at, ops);
+            EditorCommand::DraftPreview { kit, session, opened_at, draft } => {
+                let Some(index) = self.model.kit_index(kit) else { return true };
+                let drafts = &mut self.views[kit].edit_buffers;
+                match draft {
+                    Some((tag_key, ops)) => drafts.set_window(session, tag_key, opened_at, ops),
+                    None => drafts.clear_window(session),
+                }
+                self.tell_drafts(index, ctx);
             }
+            EditorCommand::UnsavedEditsSwitched => self.previews_unsaved_edits_switched(ctx),
             EditorCommand::FunctionDraftColor { target, argb } => {
                 if let Some(popup) = self
                     .dialogs
@@ -595,49 +573,48 @@ impl Baboon {
         true
     }
 
-    fn apply_labelled_ops(
-        &mut self, kit: usize, tag_key: &str, opened_at: Option<crate::core::document::LayoutStamp>,
-        label: &str, ops: DeferredOps, separate_history_step: bool,
-    ) -> Option<crate::core::document::ContentStamp> {
+    fn apply_labelled_ops(&mut self, kit: usize, tag_key: &str, opened_at: Option<LayoutStamp>, label: &str, ops: DeferredOps) {
         let Some(doc) = self.model.kits[kit].parsed_tags.get(tag_key) else {
             self.model.warning(format!("{label}: the tag is no longer open; nothing was written."));
-            return None;
+            return;
         };
         // A shifted block could make a deferred path address a different row.
         if opened_at.is_some_and(|stamp| stamp != doc.layout_stamp()) {
             self.model.warning(format!(
                 "{label}: the tag's blocks changed while the editor was open, so nothing was written. Open it again."
             ));
-            return None;
+            return;
         }
-        let before = doc.content_stamp();
-        if separate_history_step {
-            // Undo must restore the exact pre-deletion revision, not an
-            // earlier state from a typing session it would otherwise join.
-            self.model.kits[kit].parsed_tags.get_mut(tag_key)?.journal.end_edit_window();
-        }
-        self.apply_doc_ops(kit, tag_key, label, ops, UndoStep::Own)
-            .filter(|applied| applied.failure.is_none()).map(|_| before)
+        self.apply_doc_ops(kit, tag_key, label, ops, UndoStep::Own);
     }
 
     /// [`EditorCommand::HoldDocuments`]: each tag held for `holder` and read
     /// unless it is open or reading. One that cannot be found is said once.
-    fn hold_documents_for(&mut self, kit: KitId, holder: &str, tags: &[(String, String)], ctx: &egui::Context) {
+    fn hold_documents_for(&mut self, kit: KitId, holder: &str, tags: &[TagKey], ctx: &egui::Context) {
         let Some(index) = self.model.kit_index(kit) else { return };
         if !self.model.kits[index].document_is_wanted(holder) {
             return;
         }
-        for (group, path) in tags {
-            let Some(group_tag) = self.model.kits[index].names.group_tag_for(group) else {
-                self.model.warning(format!("Cannot open {path}.{group}: the kit's definitions do not name the group"));
-                continue;
-            };
-            let key = match self.reference_entry_key(index, group_tag, path) {
-                Ok(key) => key,
-                Err(error) => {
-                    self.model.warning(error);
-                    continue;
-                }
+        for tag in tags {
+            // The key's name is in lower case, and some disks tell letter
+            // case apart: the browser's entry has the file's own spelling.
+            let listed = self.model.kits[index].source.as_ref().and_then(|source| {
+                source
+                    .full_entry_set()
+                    .iter()
+                    .filter(|entry| entry.group_tag == tag.group)
+                    .find(|entry| crate::core::source::store::tag_key(&source.tags, entry) == *tag)
+                    .map(|entry| entry.key.clone())
+            });
+            let key = match listed {
+                Some(key) => key,
+                None => match self.reference_entry_key(index, tag.group, tag.name.as_str()) {
+                    Ok(key) => key,
+                    Err(error) => {
+                        self.model.warning(error);
+                        continue;
+                    }
+                },
             };
             let kit = &mut self.model.kits[index];
             let held = kit.held_documents.get(&key).is_some_and(|holders| holders.contains(holder));
@@ -653,7 +630,7 @@ impl Baboon {
         kit: KitId,
         tag_key: &str,
         field_path: &str,
-        opened_at: Option<crate::core::document::LayoutStamp>,
+        opened_at: Option<LayoutStamp>,
         input: String,
     ) {
         let Some(kit) = self.model.kit_index(kit) else {
@@ -685,7 +662,6 @@ impl Baboon {
             self.views[self.model.kits[kit].id]
                 .edit_buffers
                 .insert_clean(format!("{tag_key}|{field_path}"), input);
-            self.invalidate_tag_caches_in(kit, tag_key);
         }
     }
 }
@@ -730,7 +706,7 @@ mod tests {
             kit_id,
             &key,
             "render model",
-            Some(crate::core::document::LayoutStamp { revision: opened.revision.wrapping_add(1), ..opened }),
+            Some(LayoutStamp { revision: opened.revision.wrapping_add(1), ..opened }),
             "objects\\crate.render_model".to_owned(),
         );
         assert!(app.model.status.text().contains("blocks changed"), "{}", app.model.status);

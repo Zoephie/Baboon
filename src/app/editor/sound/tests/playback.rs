@@ -1,22 +1,24 @@
 use super::*;
+use blam_sim::tag_files::test_kits::kit;
 
-/// One Halo CE permutation's inline Ogg, decoded the way the player does.
+/// The kit tag at `rel` (its path below `tags`, `/`-separated), with the kit
+/// it is read from; `None`, saying so, without that kit.
+fn kit_sound(game: GameId, rel: &str) -> Option<(TagKit, TagReference, TagFile)> {
+    let kit = kit(game)?;
+    let sound = sound_named(&tag_path::from_input(rel));
+    let tag = kit.tags().raw(&sound).unwrap_or_else(|error| panic!("{rel}: {error}")).tag.as_ref().clone();
+    Some((kit, sound, tag))
+}
+
+/// One Halo CE permutation's inline Ogg stream, decoded by itself.
 fn ce_inline_ogg_frames(rel: &str, permutation: usize) -> Option<usize> {
-    let path = crate::core::test_kits::hceek_tags().join(rel);
-    if !path.exists() {
-        eprintln!("skip: set BLAM_TEST_HCEEK to a Halo CE kit's tags ({})", path.display());
-        return None;
-    }
-    let defs = crate::core::test_kits::definitions();
-    let tag = crate::core::source::read_tag_at_path(&path, Some(GameId::HaloCe), Some(defs), u32::from_be_bytes(*b"snd!"))
-        .expect("read the CE sound");
+    let (_, _, tag) = kit_sound(GameId::HaloCe, rel)?;
     let root = tag.root();
-    let ranges = root.field_path("pitch ranges").and_then(|f| f.as_block()).unwrap();
-    let range = ranges.element(0).unwrap();
-    let permutations = range.field("permutations").and_then(|f| f.as_block()).unwrap();
-    let bytes = permutations.element(permutation).unwrap().field("samples").and_then(|f| f.as_data()).unwrap().to_vec();
-    let pcm = super::audio::decode_inline(super::audio::InlineCodec::OggVorbis, &bytes, 2, 44_100)
-        .expect("the permutation decodes");
+    let ranges = root.block_containing("pitch range").unwrap();
+    let permutations = ranges.element(0).unwrap().block_containing("permutation").unwrap();
+    let permutation = permutations.element(permutation).unwrap();
+    let bytes = permutation.field_ci("samples").and_then(|field| field.as_data()).unwrap();
+    let pcm = blam_tags::audio::decode_ogg_vorbis(bytes).expect("the permutation decodes");
     Some(pcm.frame_count())
 }
 
@@ -26,7 +28,7 @@ fn ce_inline_ogg_frames(rel: &str, permutation: usize) -> Option<usize> {
 /// lengths are ffmpeg's decode of the same bytes.
 #[test]
 fn a_ce_ogg_permutation_plays_for_its_stated_length() {
-    if let Some(frames) = ce_inline_ogg_frames("sound/music/battle1_themes/bat1_ww.sound", 6) {
+    if let Some(frames) = ce_inline_ogg_frames("sound/music/battle1_themes/bat1_ww", 6) {
         assert_eq!(frames, 232_960);
     }
 }
@@ -35,7 +37,7 @@ fn a_ce_ogg_permutation_plays_for_its_stated_length() {
 /// plays, through libvorbis, at ffmpeg's length.
 #[test]
 fn the_ce_ogg_permutation_lewton_cannot_read_still_plays() {
-    if let Some(frames) = ce_inline_ogg_frames("sound/music/spooky1/in.sound", 1) {
+    if let Some(frames) = ce_inline_ogg_frames("sound/music/spooky1/in", 1) {
         assert_eq!(frames, 232_960);
     }
 }
@@ -86,41 +88,35 @@ fn a_chained_ce_sound_is_one_row_playing_every_piece() {
     assert_eq!(rows.len(), 1, "the chained pieces are not rows of their own");
     assert_eq!(rows[0].name, "perm_0");
 
-    let (bytes, offsets) = inline_permutation_chain(&tag, 0, 0).unwrap();
+    let recordings = recordings_in(&kit_of(GameId::HaloCe, &tag), &sound_named(THING), None);
+    let clip = row_clip(&rows[0], from_tag(&recordings)).unwrap();
     let piece = SAMPLE_RATE * 2;
-    assert_eq!(offsets, vec![0, piece, 2 * piece]);
-    assert_eq!(bytes.len(), 3 * piece);
-    let RowKind::InlinePermutation { codec: Some(codec), channels, sample_rate, .. } = rows[0].kind else {
-        panic!("not an inline permutation");
-    };
-    let pcm = super::audio::decode_inline_chunked(codec, &bytes, &offsets, channels, sample_rate).unwrap().pcm;
-    assert_eq!(pcm.frame_count(), 3 * SAMPLE_RATE, "all three pieces play");
+    let read = tag_samples(&clip).0.read().unwrap();
+    assert_eq!(read.pieces, [piece, 2 * piece, 3 * piece]);
+    assert_eq!(decoded(&clip).unwrap().frames, 3 * SAMPLE_RATE as u64, "all three pieces play");
     // The length shown is the whole chain's, not the head piece's.
     assert_eq!(rows[0].inline_bytes, 3 * piece);
-    let source = RowSource { h2: None, language: None, sound_rel: None, multi_pr: false };
-    let (duration, _) = row_duration(&rows[0], source);
+    let (duration, _) = row_duration(&rows[0], from_tag(&recordings));
     assert!(duration.is_some_and(|secs| (secs - 3.0).abs() < 1e-6), "{duration:?}");
 }
 
 #[test]
 fn halo2_warthog_large_permutations_are_playable_rows() {
-    let path = crate::core::test_kits::h2ek_tags().join("sound/vehicles/warthog/new_warthog_left/track1/loop.sound");
-    if !path.exists() {
-        return crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &path);
-    }
-    let defs = crate::core::test_kits::definitions();
-    let tag = crate::core::source::read_tag_at_path(&path, Some(GameId::Halo2), Some(defs), u32::from_be_bytes(*b"snd!")).unwrap();
+    let Some((kit, sound, tag)) =
+        kit_sound(GameId::Halo2, "sound/vehicles/warthog/new_warthog_left/track1/loop")
+    else {
+        return;
+    };
     let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::Halo2));
     assert_eq!(rows.len(), 10);
+    let recordings = recordings_in(&kit, &sound, None);
     for row in &rows {
-        let (bytes, offsets) = inline_permutation_chain(&tag, row.pr_index, row.perm_index).expect("inline large sound");
+        let clip = row_clip(row, from_tag(&recordings)).unwrap();
+        let bytes = tag_samples(&clip).0.read().unwrap_or_else(|(_, why)| panic!("{}: {why}", row.name)).bytes;
         assert_eq!(bytes.len(), row.inline_bytes);
-        let RowKind::InlinePermutation { codec: Some(codec), channels, sample_rate, .. } = row.kind else {
-            panic!("missing inline codec for {}", row.name);
-        };
-        let pcm = super::audio::decode_inline_chunked(codec, &bytes, &offsets, channels, sample_rate).unwrap().pcm;
-        assert!(pcm.frame_count() > 0);
-        eprintln!("{}: {} bytes, {} frames", row.name, bytes.len(), pcm.frame_count());
+        let clip = decoded(&clip).unwrap_or_else(|why| panic!("{}: {why}", row.name));
+        assert!(clip.frames > 0);
+        eprintln!("{}: {} bytes, {} frames", row.name, bytes.len(), clip.frames);
     }
 }
 
@@ -128,28 +124,14 @@ fn halo2_warthog_large_permutations_are_playable_rows() {
 /// and was listed as 18 rows, each playing its own fragment.
 #[test]
 fn a_chained_ce_music_track_plays_whole() {
-    let path = crate::core::test_kits::hceek_tags().join("sound/music/anfast/anfast.sound");
-    if !path.exists() {
-        eprintln!("skip: set BLAM_TEST_HCEEK to a Halo CE kit's tags ({})", path.display());
+    let Some((kit, sound, tag)) = kit_sound(GameId::HaloCe, "sound/music/anfast/anfast") else {
         return;
-    }
-    let defs = crate::core::test_kits::definitions();
-    let tag = crate::core::source::read_tag_at_path(&path, Some(GameId::HaloCe), Some(defs), u32::from_be_bytes(*b"snd!"))
-        .unwrap();
+    };
     let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::HaloCe));
     assert_eq!(rows.len(), 1);
-    let (bytes, offsets) = inline_permutation_chain(&tag, rows[0].pr_index, rows[0].perm_index).unwrap();
-    assert_eq!(offsets.len(), 18, "every piece of the track");
-    let RowKind::InlinePermutation { codec: Some(codec), channels, sample_rate, .. } = rows[0].kind else {
-        panic!("not an inline permutation");
-    };
-    let whole = super::audio::decode_inline_chunked(codec, &bytes, &offsets, channels, sample_rate).unwrap().pcm;
-    let mut ends = offsets;
-    ends.push(bytes.len());
-    let pieces: usize = ends
-        .windows(2)
-        .map(|span| super::audio::decode_inline(codec, &bytes[span[0]..span[1]], channels, sample_rate).unwrap().frame_count())
-        .sum();
-    assert_eq!(whole.frame_count(), pieces);
-    assert!(whole.frame_count() > 18 * 200_000, "{} frames", whole.frame_count());
+    let recordings = recordings_in(&kit, &sound, None);
+    let clip = row_clip(&rows[0], from_tag(&recordings)).unwrap();
+    assert_eq!(tag_samples(&clip).0.pieces.len(), 18, "every piece of the track");
+    let whole = decoded(&clip).unwrap();
+    assert!(whole.frames > 18 * 200_000, "{} frames", whole.frames);
 }

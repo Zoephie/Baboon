@@ -83,30 +83,32 @@ pub(super) fn sound_looping_refs(tag: &TagFile) -> Vec<LoopingRef> {
     out
 }
 
-/// Audition/extract panel for a `sound_looping` (`lsnd`) tag: it carries no audio
-/// itself, only `.sound` refs, so we resolve each component sound and reuse the
-/// per-sound player (load-on-click, like the dialogue player).
-pub(in crate::app) fn draw_sound_looping_player(
-    ui: &mut Ui,
-    tag: &TagFile,
-    edit: &mut FieldEditContext<'_>,
-) {
-    let refs = sound_looping_refs(tag);
-    if refs.is_empty() {
-        return;
+/// What the player lists: one clip per component sound, under its track (or
+/// "detail sounds") as the part it plays.
+struct LoopingModel {
+    refs: Vec<LoopingRef>,
+    clips: Vec<PlayerClip>,
+    unique: Vec<usize>,
+}
+
+/// The tag's [`LoopingModel`] in `language`, which the clips' ids name. On the
+/// tag's own page it is kept per document revision; the level's sidebar draws
+/// the player of another tag than its page's, and reads it every time.
+fn looping_model(ui: &Ui, tag: &TagFile, edit: &FieldEditContext<'_>, language: Option<&str>) -> Arc<LoopingModel> {
+    type Cached = ((u64, u64), Option<String>, Arc<LoopingModel>);
+    let id = egui::Id::unique(("looping_model", edit.kit, edit.tag_key));
+    let cacheable = edit.document_revision != (0, 0)
+        && edit.string_editor_tag.is_some_and(|page| is_sound_looping_group(page.entry.group_tag));
+    if cacheable
+        && let Some((revision, spoken, model)) = ui.data(|data| data.get_temp::<Cached>(id))
+        && revision == edit.document_revision
+        && spoken.as_deref() == language
+    {
+        return model;
     }
-    let mut clicked = ReferencedSoundClick::default();
-    let game = edit.game;
-    let tags_root = edit.tags_root;
-    let kit_layout = edit.kit_layout;
-    let defs = edit.definitions_root;
-    let container_source = edit.sound.ce_paks_root.is_some();
-    let languages = language_choices(ui.ctx(), edit, None);
-    let language = player_language(game, edit.sound.language, &languages);
-    // One clip per component sound, listed under its track (or "detail
-    // sounds") as the part it plays.
+    let refs = sound_looping_refs(tag);
     let language_key = language.unwrap_or("");
-    let clips: Vec<PlayerClip> = refs
+    let clips = refs
         .iter()
         .enumerate()
         .map(|(index, component)| {
@@ -119,38 +121,41 @@ pub(in crate::app) fn draw_sound_looping_player(
             )
         })
         .collect();
+    let mut seen = HashSet::new();
+    let unique = refs.iter().enumerate()
+        .filter_map(|(index, component)| seen.insert(component.path.as_str()).then_some(index))
+        .collect();
+    let model = Arc::new(LoopingModel { refs, clips, unique });
+    if cacheable {
+        let spoken = language.map(str::to_owned);
+        ui.data_mut(|data| data.insert_temp::<Cached>(id, (edit.document_revision, spoken, Arc::clone(&model))));
+    }
+    model
+}
+
+/// Audition/extract panel for a `sound_looping` (`lsnd`) tag: it carries no audio
+/// itself, only `.sound` refs, each a clip of the player as in a dialogue's.
+pub(in crate::app) fn draw_sound_looping_player(
+    ui: &mut Ui,
+    tag: &TagFile,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let languages = language_choices(ui.ctx(), edit, None);
+    let language = player_language(edit.game, edit.sound.language, &languages);
+    let model = looping_model(ui, tag, edit, language);
+    let LoopingModel { refs, clips, unique } = &*model;
+    if refs.is_empty() {
+        return;
+    }
+    let mut clicked = ReferencedSoundClick::default();
+    let sounds = ReferencedSounds::of(edit, language);
     let mut play = |index: usize| {
         let LoopingRef { group, path, .. } = &refs[index];
-        referenced_clip_play(
-            *group,
-            path,
-            ReferencedSounds { game, tags_root, kit_layout, definitions_root: defs, language, container_source },
-        )
+        Some(sounds.start(*group, path))
     };
     let title = if languages.is_empty() { "Sound Looping Player" } else { "" };
-    // A referenced sound's files, extracted beside it in its data folder;
-    // `None` when the sound would not read or has no data folder.
-    let extract_items = |group: u32, path: &str| -> Option<Vec<ExtractItem>> {
-        load_referenced_sound(game, tags_root, defs, path, group)
-            .ok()
-            .and_then(|(sound, abs)| {
-                let (bank_language, folder) =
-                    referenced_sound_languages(&sound, game, language);
-                kit_layout
-                    .and_then(|layout| reimport_base_dir_lang(layout, &abs, folder))
-                    .map(|base| {
-                        referenced_sound_extract_items(
-                            &sound,
-                            game,
-                            &base,
-                            Some(path),
-                            bank_language,
-                        )
-                    })
-            })
-    };
     sound_card(ui, title, "", |ui, header| {
-        let selected = draw_clip_player(ui, header, edit, "looping", &clips, &languages, &mut play);
+        let selected = draw_clip_player(ui, header, edit, "looping", clips, &languages, &mut play);
         let LoopingRef { group, path, .. } = &refs[selected];
         let leaf = tag_path::name(path).to_owned();
         // The footer, as a sound's: About, the sounds it plays (the selected
@@ -161,14 +166,6 @@ pub(in crate::app) fn draw_sound_looping_player(
             {
                 edit.sound.help_requested = true;
             }
-            let unique: Vec<&LoopingRef> = refs
-                .iter()
-                .enumerate()
-                .filter(|(index, component)| {
-                    refs[..*index].iter().all(|earlier| earlier.path != component.path)
-                })
-                .map(|(_, entry)| entry)
-                .collect();
             let count = unique.len();
             ui.label(
                 RichText::new(format!("{count} sound{}", if count == 1 { "" } else { "s" }))
@@ -180,64 +177,35 @@ pub(in crate::app) fn draw_sound_looping_player(
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Right to left: the selected sound's own, then every one.
-                let one_hover = if container_source {
+                let one_hover = if sounds.ce.is_some() {
                     "Extract this sound's permutations to a folder"
                 } else {
                     "Extract this sound to its data\\ folder"
                 };
-                let extractable = container_source || kit_layout.is_some();
+                let extractable = sounds.ce.is_some() || sounds.kit_layout.is_some();
                 if icon_text_button(ui, ButtonIcon::Export, format!("Extract {leaf}"), extractable)
                     .on_hover_text(one_hover)
                     .clicked()
                 {
-                    if container_source {
-                        clicked.ce_ref = Some(CeSoundRefRequest {
-                            start: None,
-                            group_tag: *group,
-                            reference: path.clone(),
-                            label: leaf.clone(),
-                            extract: true,
-                            clip: None,
-                            preview: false,
-                        });
-                    } else {
-                        let items = extract_items(*group, path).unwrap_or_default();
-                        if !items.is_empty() {
-                            clicked.extract = Some(sound_extract_request(items, tags_root, leaf.clone()));
-                        }
-                    }
+                    clicked.take_extract(sounds.extract(*group, path));
                 }
                 // Campaign Evolved extracts one referenced sound at a time.
-                if !container_source
+                if sounds.ce.is_none()
                     && count > 1
-                    && icon_text_button(ui, ButtonIcon::Export, "Extract All", kit_layout.is_some())
+                    && icon_text_button(ui, ButtonIcon::Export, "Extract All", sounds.kit_layout.is_some())
                         .on_hover_text("Extract every sound this loop plays to its data\\ folder")
                         .clicked()
+                    && let Some(layout) = sounds.kit_layout
                 {
-                    // A sound that will not read is counted, so the status
-                    // line says how many were left out.
-                    let mut items: Vec<ExtractItem> = Vec::new();
-                    let mut skipped = 0;
-                    for component in &unique {
-                        match extract_items(component.group, &component.path) {
-                            Some(component_items) => items.extend(component_items),
-                            None => skipped += 1,
-                        }
-                    }
-                    if items.is_empty() {
-                        if skipped > 0 {
-                            clicked.status = Some(format!("No sound this loop plays could be read ({skipped} skipped)"));
-                        }
-                    } else {
-                        clicked.extract = Some(ExtractRequest {
-                            skipped,
-                            ..sound_extract_request(items, tags_root, tag_key_name(edit.tag_key))
-                        });
-                    }
+                    let all = unique.iter().map(|&index| {
+                        let component = &refs[index];
+                        (component.group, component.path.as_str())
+                    });
+                    clicked.extract = Some(sounds.extract_all(layout, all, tag_key_name(edit.tag_key)));
                 }
             });
         });
     });
-    clicked.apply(&ui.ctx().clone(), edit, "looping", &clips, &mut play);
+    clicked.apply(&ui.ctx().clone(), edit, "looping", clips, &mut play);
     ui.add_space(6.0);
 }

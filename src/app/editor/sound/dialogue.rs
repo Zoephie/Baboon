@@ -52,22 +52,6 @@ pub(super) fn draw_ref_cell(ui: &mut Ui, refs: &[(u32, String)]) -> Option<OpenT
     open
 }
 
-/// Load a referenced `.sound` tag (from a dialogue or looping container) so its
-/// audio can be auditioned/extracted like the primary tag. Classic-aware.
-pub(super) fn load_referenced_sound(
-    game: Option<GameId>,
-    tags_root: Option<&std::path::Path>,
-    definitions_root: Option<&std::path::Path>,
-    rel_path: &str,
-    group: u32,
-) -> Result<(TagFile, std::path::PathBuf), String> {
-    let tags_root = tags_root.ok_or("There is no tags folder to read it from.")?;
-    let abs = blam_tags::paths::resolve_tag_path(tags_root, rel_path, "sound");
-    let tag = crate::core::source::read_tag_at_path(&abs, game, definitions_root, group)
-        .map_err(|error| error.to_string())?;
-    Ok((tag, abs))
-}
-
 /// The chosen language when `h2` carries it, else the default — a referenced
 /// sound may lack the language the dialogue player was set to.
 pub(super) fn language_for<'a>(h2: Option<&H2Sound>, language: Option<&'a str>) -> Option<&'a str> {
@@ -87,60 +71,6 @@ pub(super) fn tag_key_name(key: &str) -> String {
     }
 }
 
-/// The play action for the first playable unit of a (referenced) sound tag:
-/// a Wwise event (H4) or the first pitch-range permutation. `sound_rel` is the
-/// referenced tag's rel path, used to compute the FMOD subsound id.
-pub(super) fn referenced_sound_play_action(
-    tag: &TagFile,
-    game: Option<GameId>,
-    sound_rel: Option<&str>,
-    language: Option<&str>,
-    tags_root: Option<&std::path::Path>,
-) -> Option<super::audio::SoundAction> {
-    if let Some(choice) = wwise_auditions(tag, game).first() {
-        return choice.play_action(choice.event_name(), tags_root, language);
-    }
-
-    let h2 = h2_sound_for_game(tag, game);
-    let rows = sound_permutation_rows_for_game(tag, h2.as_ref(), game);
-    let source = RowSource {
-        h2: h2.as_ref(),
-        language: language_for(h2.as_ref(), language),
-        sound_rel,
-        multi_pr: rows_span_multiple_pitch_ranges(&rows),
-    };
-    rows.first()
-        .and_then(|row| row_play_action(tag, row, source, tags_root))
-}
-
-/// Extract items for a whole (referenced) sound tag under `base` — Wwise events
-/// or pitch-range permutations, matching the primary extractor's layout.
-/// `sound_rel` is the referenced tag's rel path (for the FMOD subsound id).
-pub(super) fn referenced_sound_extract_items(
-    tag: &TagFile,
-    game: Option<GameId>,
-    base: &std::path::Path,
-    sound_rel: Option<&str>,
-    language: Option<&str>,
-) -> Vec<ExtractItem> {
-    let wwise = wwise_auditions(tag, game);
-    if !wwise.is_empty() {
-        return wwise
-            .iter()
-            .filter_map(|choice| choice.extract_item(base, language))
-            .collect();
-    }
-    let h2 = h2_sound_for_game(tag, game);
-    let rows = sound_permutation_rows_for_game(tag, h2.as_ref(), game);
-    let source = RowSource {
-        h2: h2.as_ref(),
-        language: language_for(h2.as_ref(), language),
-        sound_rel,
-        multi_pr: false,
-    };
-    build_extract_items(tag, &rows, source, base, false)
-}
-
 /// A referenced sound as a player clip: `id` names it within the player.
 pub(super) fn referenced_clip(id: String, group: Option<String>, name: String) -> PlayerClip {
     PlayerClip {
@@ -152,88 +82,123 @@ pub(super) fn referenced_clip(id: String, group: Option<String>, name: String) -
 }
 
 /// Where a player's referenced sounds are read from, copied out of `edit` so
-/// a grid closure needn't borrow it: the game, the tags folder and the kit's
-/// layout (for extracting), the definitions, the sound language, and whether
-/// the source is a Campaign Evolved mount.
-///
-/// `container_source` marks a Campaign Evolved mount, where there is no tags
-/// root to load the referenced tag from — and nothing worth loading if there
-/// were, since CE sound tags carry no samples.
-#[derive(Clone, Copy, Default)]
+/// a grid closure needn't borrow it. Nothing here reads one: a click names the
+/// sound, and a worker finds what it plays.
+#[derive(Clone, Copy)]
 pub(super) struct ReferencedSounds<'a> {
     pub(super) game: Option<GameId>,
-    pub(super) tags_root: Option<&'a std::path::Path>,
+    pub(super) tags: Option<&'a TagKit>,
+    /// Where a referenced sound's files are extracted beside it.
     pub(super) kit_layout: Option<&'a KitLayout>,
-    pub(super) definitions_root: Option<&'a std::path::Path>,
     pub(super) language: Option<&'a str>,
-    pub(super) container_source: bool,
+    /// A Campaign Evolved mount's sounds. Its sound tags carry no samples:
+    /// each leads to its Wwise media through its package.
+    pub(super) ce: Option<&'a CeSounds>,
 }
 
-/// How a referenced sound plays: its tag's first permutation (or Halo 4
-/// event), loaded from the tags folder — or, on a Campaign Evolved mount, a
-/// reference the app resolves to the tag's Wwise media.
-pub(super) fn referenced_clip_play(group: u32, path: &str, sounds: ReferencedSounds<'_>) -> Option<ClipPlay> {
-    let ReferencedSounds { game, tags_root, definitions_root, language, container_source, .. } = sounds;
-    let label = tag_path::name(path).to_owned();
-    if container_source {
-        return Some(ClipPlay::CeRef(CeSoundRefRequest {
-            start: None,
-            group_tag: group,
-            reference: path.to_owned(),
-            label,
-            extract: false,
-            clip: None,
-            preview: false,
-        }));
+impl<'a> ReferencedSounds<'a> {
+    pub(super) fn of<'page: 'a>(edit: &FieldEditContext<'page>, language: Option<&'a str>) -> Self {
+        Self {
+            game: edit.game,
+            tags: edit.tags,
+            kit_layout: edit.kit_layout,
+            language,
+            ce: edit.sound.ce_sounds,
+        }
     }
-    // Listing a clip reads nothing: the referenced tag is read from disk only
-    // when the clip is played, previewed or skipped to.
-    let tags_root = tags_root?.to_path_buf();
-    let definitions_root = definitions_root.map(std::path::Path::to_path_buf);
-    let path = path.to_owned();
-    let language = language.map(str::to_owned);
-    Some(ClipPlay::Deferred(std::sync::Arc::new(move || {
-        let (sound, _) = load_referenced_sound(
-            game,
-            Some(tags_root.as_path()),
-            definitions_root.as_deref(),
-            &path,
-            group,
-        )
-        .ok()?;
-        referenced_sound_play_action(
-            &sound,
-            game,
-            Some(&path),
-            language.as_deref(),
-            Some(tags_root.as_path()),
-        )
-    })))
+
+    /// The sound itself: what plays is its first permutation, Wwise event or
+    /// media file.
+    fn sound(self, group: u32, path: &str) -> ClipSource {
+        let sound = TagReference { group: Some(group), path: path.to_owned() };
+        match (self.ce, self.tags) {
+            (Some(sounds), _) => ClipSource::CampaignEvolved {
+                sounds: sounds.clone(),
+                tag: sound,
+                language: self.language.map(Arc::from),
+                row: 0,
+            },
+            (None, Some(kit)) => ClipSource::Named {
+                kit: kit.clone(),
+                sound,
+                params: audition_params(self.game, self.language),
+            },
+            (None, None) => ClipSource::Nothing(Arc::from(NO_SOURCE)),
+        }
+    }
+
+    /// How a referenced sound plays.
+    pub(super) fn start(self, group: u32, path: &str) -> ClipStart {
+        ClipStart { source: self.sound(group, path), label: tag_path::name(path).to_owned() }
+    }
+
+    /// The extraction of all of a referenced sound: to its data folder, or,
+    /// from a Campaign Evolved mount, which has none, to one the user picks
+    /// (`None`: no pick). The error is for the status line.
+    pub(super) fn extract(self, group: u32, path: &str) -> Result<Option<ExtractRequest>, String> {
+        let label = tag_path::name(path).to_owned();
+        let folder = match (self.ce, self.tags, self.kit_layout) {
+            (Some(_), _, _) => {
+                let title = format!("Extract {label}");
+                let Some(folder) = rfd::FileDialog::new().set_title(title).pick_folder() else {
+                    return Ok(None);
+                };
+                ExtractFolder::Chosen(folder)
+            }
+            (None, Some(_), Some(layout)) => ExtractFolder::Data(layout.clone()),
+            (None, Some(_), None) => {
+                return Err(format!("Can't extract {path}: there is no kit data folder to extract it to."));
+            }
+            (None, None, _) => return Err(format!("Can't extract {path}: {NO_SOURCE}.")),
+        };
+        let sounds = vec![ExtractSound { sound: self.sound(group, path), folder }];
+        Ok(Some(ExtractRequest { sounds, label, ..Default::default() }))
+    }
+
+    /// The extraction of several, each to its own data folder.
+    pub(super) fn extract_all<'s>(
+        self,
+        layout: &KitLayout,
+        sounds: impl IntoIterator<Item = (u32, &'s str)>,
+        label: String,
+    ) -> ExtractRequest {
+        let sounds = sounds
+            .into_iter()
+            .map(|(group, path)| ExtractSound {
+                sound: self.sound(group, path),
+                folder: ExtractFolder::Data(layout.clone()),
+            })
+            .collect();
+        ExtractRequest { sounds, label, ..Default::default() }
+    }
 }
 
-/// What a click on a referenced-sound row produced. A container source can only
-/// yield `ce_ref`: the referenced tag holds no samples, so the app resolves its
-/// Wwise binding after the frame.
+/// What a click on a referenced-sound row produced.
 #[derive(Default)]
 pub(super) struct ReferencedSoundClick {
     pub(super) open: Option<OpenTagRequest>,
     /// A row's ▶: the player clip to select and play.
     pub(super) select: Option<usize>,
     pub(super) extract: Option<ExtractRequest>,
-    pub(super) ce_ref: Option<CeSoundRefRequest>,
-    /// Why a press did nothing (the referenced tag would not read), for the
-    /// status line.
+    /// Why a press did nothing, for the status line.
     pub(super) status: Option<String>,
 }
 
 impl ReferencedSoundClick {
+    /// Take what a press on an extract button came to.
+    pub(super) fn take_extract(&mut self, answer: Result<Option<ExtractRequest>, String>) {
+        match answer {
+            Ok(request) => self.extract = request,
+            Err(why) => self.status = Some(why),
+        }
+    }
+
     /// Fold another row's click into this one. Only one button can be pressed
     /// per frame, so a later row's `Some` simply wins.
     fn take_from(&mut self, other: Self) {
         self.open = other.open.or(self.open.take());
         self.select = other.select.or(self.select.take());
         self.extract = other.extract.or(self.extract.take());
-        self.ce_ref = other.ce_ref.or(self.ce_ref.take());
         self.status = other.status.or(self.status.take());
     }
 
@@ -245,7 +210,7 @@ impl ReferencedSoundClick {
         edit: &mut FieldEditContext<'_>,
         id_salt: &str,
         clips: &[PlayerClip],
-        play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
+        play: &mut dyn FnMut(usize) -> Option<ClipStart>,
     ) {
         if self.open.is_some() {
             edit.out.open_request = self.open;
@@ -255,9 +220,6 @@ impl ReferencedSoundClick {
         }
         if self.extract.is_some() {
             edit.out.sound_extract_request = self.extract;
-        }
-        if self.ce_ref.is_some() {
-            edit.out.ce_sound_ref_request = self.ce_ref;
         }
         if let Some(status) = self.status
             && let Some(line) = edit.status.as_deref_mut()
@@ -279,7 +241,6 @@ pub(super) fn draw_referenced_sound_cell(
     clips: Option<&[Option<usize>]>,
     sounds: ReferencedSounds<'_>,
 ) -> ReferencedSoundClick {
-    let ReferencedSounds { game, tags_root, kit_layout, definitions_root, language, container_source } = sounds;
     let mut click = ReferencedSoundClick::default();
     if refs.is_empty() {
         ui.label(RichText::new("(none)").color(subtle_dark()));
@@ -289,7 +250,6 @@ pub(super) fn draw_referenced_sound_cell(
         for (index, (group, path)) in refs.iter().enumerate() {
             ui.horizontal(|ui| {
                 let is_sound = &group.to_be_bytes() == b"snd!";
-                let label = tag_path::name(path).to_owned();
                 if let Some(clip) = clips.and_then(|clips| clips.get(index).copied().flatten())
                     && ui
                         .small_button("\u{25B6}")
@@ -303,51 +263,14 @@ pub(super) fn draw_referenced_sound_cell(
                 if is_sound
                     && ui
                         .small_button("\u{2B07}")
-                        .on_hover_text(if container_source {
+                        .on_hover_text(if sounds.ce.is_some() {
                             "Extract this referenced sound's permutations to a folder"
                         } else {
                             "Extract this referenced sound to its data\\ folder"
                         })
                         .clicked()
                 {
-                    if container_source {
-                        click.ce_ref = Some(CeSoundRefRequest {
-                            start: None,
-                            group_tag: *group,
-                            reference: path.clone(),
-                            label,
-                            extract: true,
-                            clip: None,
-                            preview: false,
-                        });
-                    } else {
-                        // A press that can't extract says why, rather than
-                        // doing nothing.
-                        match load_referenced_sound(game, tags_root, definitions_root, path, *group) {
-                            Ok((sound, abs)) => {
-                                let (bank_language, folder) =
-                                    referenced_sound_languages(&sound, game, language);
-                                match kit_layout.and_then(|layout| reimport_base_dir_lang(layout, &abs, folder)) {
-                                    Some(base) => {
-                                        let items = referenced_sound_extract_items(
-                                            &sound,
-                                            game,
-                                            &base,
-                                            Some(path.as_str()),
-                                            bank_language,
-                                        );
-                                        click.extract = Some(sound_extract_request(items, tags_root, label));
-                                    }
-                                    None => {
-                                        click.status = Some(format!(
-                                            "Can't extract {path}: there is no kit data folder to extract it to."
-                                        ));
-                                    }
-                                }
-                            }
-                            Err(error) => click.status = Some(format!("Can't extract {path}: {error}")),
-                        }
-                    }
+                    click.take_extract(sounds.extract(*group, path));
                 }
                 if let Some(request) = ref_open_label(ui, *group, path) {
                     click.open = Some(request);
@@ -378,9 +301,9 @@ pub(super) struct DialogueModel {
 /// each clip is kept per document revision and language (the clips' ids name
 /// it) rather than redone every frame; a context without a revision builds
 /// it every time.
-pub(super) fn dialogue_model(ui: &Ui, tag: &TagFile, edit: &FieldEditContext<'_>, selected: Option<&str>) -> Option<std::sync::Arc<DialogueModel>> {
-    type Cached = ((u64, u64), Option<String>, Option<std::sync::Arc<DialogueModel>>);
-    let id = egui::Id::unique(("dialogue_model", edit.tag_key));
+pub(super) fn dialogue_model(ui: &Ui, tag: &TagFile, edit: &FieldEditContext<'_>, selected: Option<&str>) -> Option<Arc<DialogueModel>> {
+    type Cached = ((u64, u64), Option<String>, Option<Arc<DialogueModel>>);
+    let id = egui::Id::unique(("dialogue_model", edit.kit, edit.tag_key));
     let cacheable = edit.document_revision != (0, 0);
     if cacheable
         && let Some((revision, language, model)) = ui.data(|data| data.get_temp::<Cached>(id))
@@ -389,7 +312,7 @@ pub(super) fn dialogue_model(ui: &Ui, tag: &TagFile, edit: &FieldEditContext<'_>
     {
         return model;
     }
-    let model = build_dialogue_model(tag, selected).map(std::sync::Arc::new);
+    let model = build_dialogue_model(tag, selected).map(Arc::new);
     if cacheable {
         let language = selected.map(str::to_owned);
         ui.data_mut(|data| data.insert_temp::<Cached>(id, (edit.document_revision, language, model.clone())));
@@ -489,16 +412,10 @@ pub(in crate::app) fn draw_dialogue_summary(
     let (total, total_sounds) = (*total, *total_sounds);
 
     let mut clicked = ReferencedSoundClick::default();
-    // Copies so the grid closure needn't borrow `edit`.
-    let game = edit.game;
-    let tags_root = edit.tags_root;
-    let kit_layout = edit.kit_layout;
-    let defs = edit.definitions_root;
-    let container_source = edit.sound.ce_paks_root.is_some();
-    let sounds = ReferencedSounds { game, tags_root, kit_layout, definitions_root: defs, language, container_source };
+    let sounds = ReferencedSounds::of(edit, language);
     let mut play = |index: usize| {
         let (group, path) = &clip_refs[index];
-        referenced_clip_play(*group, path, sounds)
+        Some(sounds.start(*group, path))
     };
     egui::CollapsingHeader::new(
         RichText::new(format!(

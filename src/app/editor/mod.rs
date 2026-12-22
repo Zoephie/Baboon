@@ -16,15 +16,20 @@ use crate::app::help::{
     DefDocs, DefEntry, TagGroupTable, SectionTint, build_def_docs, bundled_group_hierarchy, documentation_path,
     group_hierarchy,
 };
-use crate::app::export::{ExportCommand, load_referenced_tag_from_source};
+use crate::app::export::ExportCommand;
 use crate::app::references::FieldNav;
 use crate::app::browser::{
     BrowserAction, BrowserCommand, CONTEXT_MENU_WIDTH, DraggedTagRef,
-    begin_bitmap_hovers, bitmap_hover_preview_ui, bitmap_hover_texture, context_menu_separator,
+    bitmap_hover_preview_ui, context_menu_separator,
     draw_tag_context_menu_contents, entry_reference_input, entry_rel_path,
-    is_bitmap_tag, paint_bitmap_hover_preview, queue_bitmap_hover_thumbnails, style_list_menu,
+    is_bitmap_tag, paint_bitmap_hover_preview, style_list_menu,
     tag_file_name,
 };
+use crate::app::model_preview::PreviewPage;
+use crate::app::model_preview::prefs::ViewportPrefs;
+use crate::app::model_preview::state::PreviewTab;
+use crate::app::ui_kit::{Pace, pace};
+use crate::core::document::ContentStamp;
 
 mod sound;
 mod disk_banner;
@@ -40,6 +45,7 @@ pub(super) use blam_tags::tag_files::tag_group_editing::block_index_value;
 pub(super) use crate::core::document::value::*;
 pub(super) use field_meta::*;
 mod bitmap;
+pub(in crate::app) mod bitmap_paint;
 pub(in crate::app) mod bitmap_sprites;
 pub(in crate::app) mod bitmap_state;
 pub(super) use bitmap::*;
@@ -64,53 +70,26 @@ use crate::app::export::sound_extract::{
     ExtractItem, ExtractRequest, ExtractSource, reimport_base_dir_lang, sanitize_component,
 };
 
-/// What a tag's drawing caches were built from, as the editor passes it: the
-/// document and its edit revision, the kit's generation and the render-method
-/// epoch. Any of them moving means the tag, or what it is read against, may
-/// have changed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a drawn page depends on: pure numbers. Any of them moving means the
+/// tag, or what other tags give its shader grid, may have changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(in crate::app) struct DrawRevision {
     /// The open document's id.
     pub(in crate::app) document: u64,
     /// Its dirty revision.
     pub(in crate::app) edit: u64,
-    pub(in crate::app) kit_generation: u64,
-    pub(in crate::app) render_method_epoch: u64,
-}
-
-impl DrawRevision {
-    /// The revision `doc`, open in `kit`, is drawn at, its shader grids read against
-    /// the kit's render-method caches at `render_method_epoch`. A template open in
-    /// another tab feeds the shader grid its unsaved values, so its edits move the
-    /// revision too.
-    pub(in crate::app) fn of(kit: &crate::app::kits::Kit, render_method_epoch: u64, doc: &TagDocument) -> Self {
-        let game = kit.source.as_ref().and_then(|source| source.game);
-        let open_render_methods = kit
-            .parsed_tags
-            .values()
-            .filter(|open| crate::app::kits::is_shader_grid_template_group(open.tag().header.group_tag, game))
-            .fold(0u64, |sum, open| {
-                sum.wrapping_add(open.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ open.dirty.revision())
-            });
-        Self {
-            document: doc.id,
-            edit: doc.dirty.revision(),
-            kit_generation: kit.generation,
-            render_method_epoch: render_method_epoch.wrapping_add(open_render_methods),
-        }
-    }
+    /// [`GridInputs::number`] of the page's grid, 0 for a page without one.
+    pub(in crate::app) inputs: u64,
 }
 
 /// The tag a page draws and what it is read against: the document, its
-/// draw revision, its browser entry, the kit's names, and the source it came
-/// from with that source's game.
+/// draw revision, its browser entry, the kit's names and its game.
 #[derive(Clone, Copy)]
 pub(in crate::app) struct DrawnTag<'a> {
     pub(in crate::app) tag: &'a TagFile,
     pub(in crate::app) revision: DrawRevision,
     pub(in crate::app) entry: &'a TagEntry,
     pub(in crate::app) names: &'a TagNameIndex,
-    pub(in crate::app) source: Option<&'a TagSource>,
     pub(in crate::app) source_game: Option<GameId>,
 }
 
@@ -131,33 +110,43 @@ pub(in crate::app) struct ShaderModelMemo {
 /// Shader grid memos by tag key, dropped with their document.
 pub(in crate::app) type ShaderModelCache = HashMap<String, ShaderModelMemo>;
 
-/// What a shader or material page keeps between frames: the render-method
-/// caches the shader grid is built from, and the grid's open colour and
-/// function popups.
+/// What a shader or material page keeps between frames: its built grids, what
+/// they are built from, and the grid's open colour and function popups.
 pub(in crate::app) struct ShaderPageState<'a> {
     pub(in crate::app) shader_models: &'a mut ShaderModelCache,
-    pub(in crate::app) render_methods: &'a mut RenderMethodCaches,
+    /// All the page's grids need of other tags.
+    pub(in crate::app) forms: &'a GridForms,
     pub(in crate::app) color_popup: &'a mut Option<MaterialColorPopup>,
     pub(in crate::app) function_popup: &'a mut Option<FunctionPopup>,
 }
 
-/// The shader pages' caches and the source they read templates and definitions from,
-/// lent to a tag page's fields so the shader a tag embeds is drawn as a shader grid.
+/// The shader pages' state, lent to a tag page's fields so the shader a tag
+/// embeds is drawn as a shader grid.
 pub(in crate::app) struct EmbeddedShaders<'a> {
     pub(in crate::app) state: ShaderPageState<'a>,
-    pub(in crate::app) source: Option<&'a TagSource>,
     pub(in crate::app) revision: DrawRevision,
     /// The tag the page draws, which the grids are built from.
     pub(in crate::app) tag: &'a TagFile,
 }
 
 /// The group pages a tag page can switch to, and what each keeps between
-/// frames: a model's preview and its setup column's width, and a scenario's
-/// AI objectives (`None` for any other tag).
+/// frames: a model's, level's or HUD's previews with the viewport settings all
+/// tabs share, and a scenario's AI objectives (`None` for any other tag).
 pub(in crate::app) struct GroupPages<'a> {
-    pub(in crate::app) model_preview: &'a mut ModelPreviewState,
-    pub(in crate::app) model_setup_width: &'a mut f32,
+    pub(in crate::app) document: PageDocument<'a>,
+    pub(in crate::app) tab: &'a mut PreviewTab,
+    pub(in crate::app) prefs: &'a mut ViewportPrefs,
     pub(in crate::app) objectives: Option<&'a mut objectives::ObjectivesViewState>,
+}
+
+/// The open document behind a page, as the page's previews take it along to
+/// their jobs: shared, never copied.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct PageDocument<'a> {
+    pub(in crate::app) kit: KitId,
+    pub(in crate::app) key: &'a str,
+    pub(in crate::app) tag: &'a Arc<TagFile>,
+    pub(in crate::app) stamp: ContentStamp,
 }
 
 /// How a tag page is drawn.
@@ -180,7 +169,7 @@ pub(super) fn draw_tag(
     edit: &mut FieldEditContext<'_>,
 ) {
     let DrawnTag { tag, revision: document_revision, entry, names, source_game, .. } = drawn;
-    let GroupPages { model_preview, model_setup_width, objectives: objectives_page } = pages;
+    let GroupPages { document, tab, prefs, objectives: objectives_page } = pages;
     let TagPageMode { expert_mode, own_pane } = mode;
     let is_object_family = is_object_family_group(entry.group_tag, source_game);
     let is_shaderish = !supports_field_search(entry, &bundled_group_hierarchy(source_game));
@@ -198,21 +187,17 @@ pub(super) fn draw_tag(
     if crate::app::model_preview::hud::has_hud_preview(entry.group_tag, source_game) {
         draw_preview_panel_toggle(
             ui,
-            &mut model_preview.hud.open,
+            &mut tab.hud.open,
             false,
             true,
             "HUD Preview",
             HeaderIcon::Tag(crate::app::ui_kit::tag_icons::tag_icon(Some(entry.group_tag), source_game)),
         );
         ui.add_space(6.0);
-        if model_preview.hud.open {
+        if tab.hud.open {
             crate::app::model_preview::hud::draw_hud_preview(
                 ui,
-                tag,
-                &entry.display_path,
-                drawn.source,
-                document_revision,
-                &mut model_preview.hud,
+                preview_page(document, entry, names, tab, prefs, edit, None),
             );
             return;
         }
@@ -220,27 +205,20 @@ pub(super) fn draw_tag(
     // A weapon, vehicle or biped previews the HUDs
     // it references.
     let has_huds = is_model
-        && matches!(source_game, Some(GameId::HaloReach | GameId::Halo3 | GameId::Halo3Odst | GameId::Halo2 | GameId::HaloCe))
         && crate::app::model_preview::hud::may_reference_huds(entry.group_tag)
-        && drawn.source.is_some_and(|source| {
-            crate::app::model_preview::hud::has_object_huds(
-                &mut model_preview.hud,
-                tag,
-                &entry.display_path,
-                entry.group_tag == u32::from_be_bytes(*b"bipd"),
-                source,
-                document_revision,
-            )
-        });
-    if !has_huds && model_preview.active_tab == ModelTagPanelTab::HudPreview {
-        model_preview.active_tab = ModelTagPanelTab::Fields;
+        && crate::app::model_preview::hud::has_object_huds(
+            ui.ctx(),
+            &mut preview_page(document, entry, names, tab, prefs, edit, None),
+        );
+    if !has_huds && tab.active_tab == ModelTagPanelTab::HudPreview {
+        tab.active_tab = ModelTagPanelTab::Fields;
     }
     // A scenario in its own pane has AI Objectives as a third tab, in the
     // same row as Tag Fields and Scenario Geometry.
     let mut objectives_page = objectives_page.filter(|_| own_pane);
     match (is_model, objectives_page.as_deref_mut()) {
-        (true, Some(page)) => draw_scenario_tabs(ui, model_preview, page, entry.group_tag),
-        (true, None) => draw_model_tag_panel_tabs(ui, model_preview, entry.group_tag, has_huds),
+        (true, Some(page)) => draw_scenario_tabs(ui, &mut tab.active_tab, page, entry.group_tag),
+        (true, None) => draw_model_tag_panel_tabs(ui, &mut tab.active_tab, entry.group_tag, has_huds),
         (false, Some(page)) => objectives::draw_objectives_tabs(ui, page),
         (false, None) => {}
     }
@@ -259,17 +237,14 @@ pub(super) fn draw_tag(
     }
     ui.add_space(6.0);
 
-    if has_huds && model_preview.active_tab == ModelTagPanelTab::HudPreview {
+    if has_huds && tab.active_tab == ModelTagPanelTab::HudPreview {
         crate::app::model_preview::hud::draw_object_hud_preview(
             ui,
-            tag,
-            drawn.source,
-            document_revision,
-            &mut model_preview.hud,
+            preview_page(document, entry, names, tab, prefs, edit, None),
         );
         // The Widgets card's Open button: the HUD (or a held weapon's) in a
         // tab of its own.
-        if let Some((rel_path, group_tag)) = model_preview.hud.take_open_request() {
+        if let Some((rel_path, group_tag)) = tab.hud.take_open_request() {
             edit.out.open_request = Some(crate::app::editor::state::OpenTagRequest {
                 group_tag,
                 rel_path,
@@ -278,31 +253,33 @@ pub(super) fn draw_tag(
         }
         return;
     }
-    if is_model && model_preview.active_tab == ModelTagPanelTab::ModelPreview {
-        draw_model_preview_panel(
-            ui,
-            crate::app::model_preview::PreviewedTag {
-                tag,
-                entry,
-                names,
-                source_game,
-            },
-            model_preview,
-            model_setup_width,
-            edit,
-            objectives_page,
-        );
+    if is_model && tab.active_tab == ModelTagPanelTab::ModelPreview {
+        draw_model_preview_panel(ui, preview_page(document, entry, names, tab, prefs, edit, objectives_page));
         return;
     }
 
     draw_tag_fields_scroll(ui, drawn, mode, edit, is_object_family, is_shaderish);
 }
 
-fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState, group_tag: u32, has_huds: bool) {
+/// What a preview page is drawn from, put together from the tag page's parts.
+fn preview_page<'a, 'e: 'a>(
+    document: PageDocument<'a>,
+    entry: &'a TagEntry,
+    names: &'a TagNameIndex,
+    tab: &'a mut PreviewTab,
+    prefs: &'a mut ViewportPrefs,
+    edit: &'a mut FieldEditContext<'e>,
+    objectives: Option<&'a mut objectives::ObjectivesViewState>,
+) -> PreviewPage<'a, 'e> {
+    let PageDocument { kit, key, tag, stamp } = document;
+    PreviewPage { kit, key, entry, names, tag, stamp, tags: edit.tags, tab, prefs, edit, objectives }
+}
+
+fn draw_model_tag_panel_tabs(ui: &mut Ui, active: &mut ModelTagPanelTab, group_tag: u32, has_huds: bool) {
     if !has_huds {
         draw_preview_panel_toggle(
             ui,
-            &mut model_preview.active_tab,
+            active,
             ModelTagPanelTab::Fields,
             ModelTagPanelTab::ModelPreview,
             preview_panel_title(group_tag),
@@ -310,7 +287,6 @@ fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState,
         );
         return;
     }
-    let active = &mut model_preview.active_tab;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let tabs = [
@@ -338,21 +314,21 @@ fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState,
 /// panel's.
 fn draw_scenario_tabs(
     ui: &mut Ui,
-    model_preview: &mut ModelPreviewState,
+    active: &mut ModelTagPanelTab,
     objectives_page: &mut objectives::ObjectivesViewState,
     group_tag: u32,
 ) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let fields = !objectives_page.active && model_preview.active_tab == ModelTagPanelTab::Fields;
+        let fields = !objectives_page.active && *active == ModelTagPanelTab::Fields;
         if view_tab_button(ui, ButtonIcon::DefaultTag, "Tag Fields", fields).clicked() {
             objectives_page.active = false;
-            model_preview.active_tab = ModelTagPanelTab::Fields;
+            *active = ModelTagPanelTab::Fields;
         }
-        let geometry = !objectives_page.active && model_preview.active_tab == ModelTagPanelTab::ModelPreview;
+        let geometry = !objectives_page.active && *active == ModelTagPanelTab::ModelPreview;
         if view_tab_button(ui, ButtonIcon::RenderModel, preview_panel_title(group_tag), geometry).clicked() {
             objectives_page.active = false;
-            model_preview.active_tab = ModelTagPanelTab::ModelPreview;
+            *active = ModelTagPanelTab::ModelPreview;
         }
         if view_tab_button(ui, ButtonIcon::Group, "AI Objectives", objectives_page.active).clicked() {
             objectives_page.active = true;
@@ -540,8 +516,8 @@ fn draw_tag_fields_scroll(
                 if !is_shader {
                     ui.set_min_width(TAG_FIELD_SCROLL_MIN_WIDTH);
                 }
-                // The pane lends its shader caches through `edit`; a view without them
-                // (a test) builds its grid without a cache.
+                // The pane lends its shader state through `edit`; a view without it
+                // (a test) builds its grid without a cache and without other tags.
                 match edit.shaders.take() {
                     Some(mut embedded) => {
                         draw_material_tag(ui, drawn, &mut embedded.state, expert_mode, edit);
@@ -550,7 +526,7 @@ fn draw_tag_fields_scroll(
                     None => {
                         let state = &mut ShaderPageState {
                             shader_models: &mut HashMap::new(),
-                            render_methods: &mut RenderMethodCaches::default(),
+                            forms: &GridForms::default(),
                             color_popup: &mut None,
                             function_popup: &mut None,
                         };
@@ -691,7 +667,7 @@ fn draw_group_summaries(ui: &mut Ui, tag: &TagFile, entry: &TagEntry, edit: &mut
     // Find matched, whatever row the last frame marked.
     crate::app::search::clear_find_render_cell(ui);
     if is_sound_classes_group(entry.group_tag) {
-        draw_sound_classes_summary(ui, tag);
+        draw_sound_classes_summary(ui, tag, edit);
     }
     if is_sound_group(entry.group_tag) {
         draw_sound_player(ui, tag, edit);
@@ -798,7 +774,7 @@ mod responsive_page_tests {
     /// or source, as `draw_tag` would.
     fn draw_test_fields_page(ui: &mut Ui, tag: &TagFile, entry: &TagEntry, edit: &mut FieldEditContext<'_>, is_shaderish: bool) {
         let names = TagNameIndex::default();
-        let drawn = DrawnTag { tag, revision: DrawRevision::default(), entry, names: &names, source: None, source_game: None };
+        let drawn = DrawnTag { tag, revision: DrawRevision::default(), entry, names: &names, source_game: None };
         let mode = TagPageMode { expert_mode: false, own_pane: true };
         draw_tag_fields_scroll(ui, drawn, mode, edit, false, is_shaderish);
     }
@@ -970,6 +946,7 @@ pub(in crate::app) mod material;
 pub(in crate::app) use material::*;
 // Explicit: `import` re-exports a different one from `blam_tags::convert`.
 use material::clean_field_key;
+use shader::grid_forms::{GridForms, GridInputs};
 pub(in crate::app) mod function_editor;
 pub(in crate::app) use function_editor::*;
 pub(in crate::app) mod state;
@@ -981,23 +958,19 @@ mod block_table;
 mod block_table_window;
 pub(in crate::app) use block_table::block_table_for;
 pub(in crate::app) mod dialogs;
-pub(in crate::app) use dialogs::{LivePreviewTarget, 
+pub(in crate::app) use dialogs::{
     ColorPopupWindow, EditorCommand, FunctionPopupWindow, TagReferencePickerWindow,
 };
 
-/// The tag editor's requests: the block clipboard, a deferred file action and
-/// a Campaign Evolved sound reference. Its windows — the colour and function
-/// popups, the reference picker, TSV paste and block confirmation — are
-/// dialogs in the host.
+/// The tag editor's requests: the block clipboard and a deferred file action.
+/// Its windows — the colour and function popups, the reference picker, TSV
+/// paste and block confirmation — are dialogs in the host.
 pub(in crate::app) struct EditorFeature {
-    pub(in crate::app) string_row_links: Vec<crate::app::documents::undo::LinkedStep>,
+    /// The steps one action made in several documents, undone and redone
+    /// together: string rows moved between tags, and a level's actions.
+    pub(in crate::app) linked_steps: Vec<crate::app::documents::undo::LinkedStep>,
     /// Clipboard for copy/paste of a block element between identical tags.
     pub(in crate::app) block_clipboard: Option<BlockClipboard>,
-    /// Pending play/extract of a `.sound` a container-source tag only refers
-    /// to, with the kit whose containers resolve it and the tab whose player
-    /// asked (which owns the playback). Resolved after rendering, since the
-    /// referenced tag's audio has to be walked out to Wwise first.
-    pub(in crate::app) pending_ce_sound_ref: Option<(KitId, String, CeSoundRefRequest)>,
     /// File-menu actions run after the editor has rendered, so an edit being
     /// committed by focus loss is applied before its save/export snapshot.
     /// Stamped with the kit that was active when it was asked for: a worker
@@ -1006,51 +979,29 @@ pub(in crate::app) struct EditorFeature {
 }
 
 /// What the editor derives from this kit's documents and keeps between frames:
-/// bitmap and model previews, render-method definitions and options with the
-/// epoch that invalidates the shader grid, Halo 2 templates, and Campaign
-/// Evolved sound bindings.
+/// bitmap pages and previews, shader grids and what they are built from, menus
+/// of the string editors, and Campaign Evolved sound bindings. Nobody empties
+/// these by hand: each keeps what it read, and the changes published after
+/// every edit, save and write on disk are compared with that.
 #[derive(Default)]
 pub(in crate::app) struct EditorCaches {
     pub(in crate::app) bitmap_previews: HashMap<String, BitmapPreviewState>,
-    pub(in crate::app) model_previews: HashMap<String, ModelPreviewState>,
+    /// The previews of each open model, level and HUD tag.
+    pub(in crate::app) model_previews: HashMap<String, PreviewTab>,
     /// Each open scenario's Objectives page: the tab showing, the objective
     /// and task picked, and the tasks folded away.
     pub(in crate::app) objectives: HashMap<String, objectives::ObjectivesViewState>,
     /// Each open shader's grid, built once per revision; forgotten with the
     /// document and carried by a rename.
     pub(in crate::app) shader_models: ShaderModelCache,
-    /// What the shader grid is built from.
-    pub(in crate::app) render_methods: RenderMethodCaches,
-    /// Moves on whenever `render_methods` drops its definitions, options or
-    /// templates, so the shader grid, which memoises its model per document
-    /// revision, rebuilds from them as they are now.
-    pub(in crate::app) render_method_epoch: u64,
+    /// What each open page's shader grid is built from: loaded on a worker,
+    /// and again when a tag it was read from changes.
+    pub(in crate::app) grids: HashMap<String, GridInputs>,
+    /// The string editors' menus, reference lists and HUD message usage.
+    pub(in crate::app) menus: fields::string_editors::MenuCache,
     /// Campaign Evolved Wwise bindings, cached per tag key because resolving
     /// one walks several packages.
     pub(in crate::app) ce_sound_bindings: HashMap<String, Arc<crate::core::source::ce_audio::CeSoundBinding>>,
-}
-
-impl EditorCaches {
-    /// Drop every cached render-method definition and option, and move the
-    /// epoch on so open shader grids rebuild.
-    ///
-    /// The caches are keyed by the referenced path and never checked against
-    /// the file again, so saving a definition or option (or creating one that
-    /// was a cached miss) left the grid showing the old parameters until the
-    /// source was reloaded. They are pure caches: dropping them costs one
-    /// re-read each and cannot be wrong.
-    pub(in crate::app) fn forget_render_methods(&mut self) {
-        self.render_methods.forget_render_methods();
-        self.render_method_epoch = self.render_method_epoch.wrapping_add(1);
-    }
-
-    /// Drop the cached Reach shader templates, and move the epoch on so open
-    /// shader grids rebuild: a render method was saved or changed on disk,
-    /// and any of them may be a template other shaders read.
-    pub(in crate::app) fn forget_shader_templates(&mut self) {
-        self.render_methods.forget_shader_templates();
-        self.render_method_epoch = self.render_method_epoch.wrapping_add(1);
-    }
 }
 
 /// Scroll the enclosing scroll area while content is dragged over it.
@@ -1083,6 +1034,6 @@ pub(in crate::app) fn scroll_during_drag(ui: &mut Ui) {
     if delta != Vec2::ZERO {
         ui.scroll_with_delta(delta);
         // Held still at an edge, nothing else would ask for the next step.
-        ctx.request_repaint();
+        pace(&ctx, Pace::Moving);
     }
 }

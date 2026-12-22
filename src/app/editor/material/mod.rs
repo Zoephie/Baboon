@@ -20,9 +20,8 @@ pub(in crate::app) fn draw_material_tag(
     expert_mode: bool,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let DrawnTag { tag, revision: document_revision, entry, names, source, .. } = drawn;
-    let ShaderPageState { shader_models, render_methods, color_popup, function_popup } =
-        shader_state;
+    let DrawnTag { tag, revision: document_revision, entry, names, .. } = drawn;
+    let ShaderPageState { shader_models, forms, color_popup, function_popup } = shader_state;
     let is_shader = uses_shader_grid(entry, &bundled_group_hierarchy(edit.game));
     let is_material = is_material_tag(entry);
     Frame::NONE
@@ -40,17 +39,17 @@ pub(in crate::app) fn draw_material_tag(
                 // with the document.
                 let build = GridBuild {
                     models: shader_models,
-                    render_methods,
+                    forms,
                     tag_key: &entry.key,
                     revision: document_revision,
                     tag,
-                    source,
-                    names,
-                    open_tags: edit.open_tags,
-                    docs: edit.docs,
                 };
                 let (model, failure) = page_grid_model(build, entry);
                 if let Some(model) = model {
+                    // A retained grid can still point at the previous
+                    // document's parameter indices.
+                    let editable = edit.editable;
+                    edit.editable &= shader_models.get(&entry.key).is_some_and(|memo| memo.revision == document_revision);
                     draw_shader_editor_model(
                         ui,
                         &model,
@@ -59,6 +58,7 @@ pub(in crate::app) fn draw_material_tag(
                         edit,
                         (expert_mode, ""),
                     );
+                    edit.editable = editable;
                     return;
                 }
                 // Shader grid couldn't be built (rmdf/rmop chain didn't
@@ -95,23 +95,26 @@ pub(in crate::app) fn draw_material_tag(
 /// every frame: building it parses the tag's render method and walks its definition and
 /// options into rows. A failed build is kept too, with why for a shader, so a definition
 /// that does not load is not retried every frame. Kept by tag key in the kit's caches, so
-/// it goes with the document.
+/// it goes with the document. While the tag names something the forms do not have yet, it
+/// is the last grid.
 pub(in crate::app) fn page_grid_model(
     build: GridBuild<'_>,
     entry: &TagEntry,
 ) -> (Option<Arc<ShaderEditorModel>>, Option<Arc<str>>) {
-    let GridBuild { models, render_methods, tag_key, revision, tag, source, names, open_tags, docs } = build;
-    if let Some(memo) = models.get(tag_key).filter(|memo| memo.revision == revision) {
+    let GridBuild { models, forms, tag_key, revision, tag } = build;
+    if let Some(memo) = models.get(tag_key)
+        && (memo.revision == revision || (memo.model.is_some() && forms.awaited_by(tag)))
+    {
         return (memo.model.clone(), memo.failure.clone());
     }
-    let model = build_material_tag_editor_model(tag, entry.group_tag, source, &mut render_methods.h2_templates, docs)
-        .or_else(|| build_h2ek_shader_editor_model(tag, entry, names, source, &mut render_methods.h2_templates))
-        .or_else(|| build_shader_editor_model(tag, entry.group_tag, source, render_methods, open_tags))
+    let model = build_material_editor_model(tag, entry.group_tag, forms)
+        .or_else(|| build_h2_shader_editor_model(tag, entry.group_tag, forms))
+        .or_else(|| build_shader_editor_model(tag, entry.group_tag, forms))
         .map(Arc::new);
     #[cfg(test)]
     SHADER_MODELS_BUILT.with(|built| built.set(built.get() + 1));
     let failure = (model.is_none() && !is_material_tag(entry))
-        .then(|| Arc::<str>::from(shader_editor_model_failure(tag, source)));
+        .then(|| Arc::<str>::from(shader_editor_model_failure(tag, forms)));
     // The grids the tag embeds stay with the page's (none, for a shader page).
     let embedded = models
         .remove(tag_key)
@@ -400,15 +403,10 @@ mod tests {
             eprintln!("skipping: {} not present", root.display());
             return;
         }
-        let definitions_root = crate::core::bundled::locate_definitions_root();
-        let source = TagSource::LooseFolder {
-            root: root.clone(),
-            game: Some(GameId::HaloReach),
-            definitions_root: definitions_root.clone(),
-        };
+        let definitions_root = crate::core::test_kits::definitions();
+        let tags = crate::core::source::store::loose_tags(&root, GameId::HaloReach, definitions_root);
         let groups = bundled_group_hierarchy(Some(GameId::HaloReach));
         let names = TagNameIndex::default();
-        let mut caches = RenderMethodCaches::default();
         let extensions = [
             "shader_screen",
             "shader_glass",
@@ -449,7 +447,7 @@ mod tests {
             let tag = match crate::core::source::read_tag_at_path(
                 item.path(),
                 Some(GameId::HaloReach),
-                Some(&definitions_root),
+                Some(definitions_root),
                 entry.group_tag,
             ) {
                 Ok(tag) => tag,
@@ -458,13 +456,8 @@ mod tests {
                     continue;
                 }
             };
-            match build_shader_editor_model(
-                &tag,
-                entry.group_tag,
-                Some(&source),
-                &mut caches,
-                None,
-            ) {
+            let forms = load_grid_forms(&tags, &tag, entry.group_tag);
+            match build_shader_editor_model(&tag, entry.group_tag, &forms) {
                 Some(_) => built += 1,
                 None => failures.push(format!("{shown}: no grid")),
             }
@@ -479,7 +472,8 @@ mod tests {
     }
 
     /// The shader grid's model is built once for a revision of the document,
-    /// not on every frame, and again when the document changes.
+    /// not on every frame, and again when the document changes. While the
+    /// document names a definition that is not loaded yet, its last grid stays.
     #[test]
     fn the_shader_grid_is_built_once_per_revision() {
         let root = crate::core::test_kits::h3ek_tags();
@@ -487,18 +481,13 @@ mod tests {
             eprintln!("skipping: {} not present", root.display());
             return;
         }
-        let definitions_root = crate::core::bundled::locate_definitions_root();
-        let source = TagSource::LooseFolder {
-            root: root.clone(),
-            game: Some(GameId::Halo3),
-            definitions_root: definitions_root.clone(),
-        };
+        let definitions_root = crate::core::test_kits::definitions();
+        let tags = crate::core::source::store::loose_tags(&root, GameId::Halo3, definitions_root);
         let names = TagNameIndex::default();
-        let mut caches = RenderMethodCaches::default();
         let mut shader_models = ShaderModelCache::default();
         // A shader whose grid actually builds, so the path measured is the
         // H3+ one rather than the raw-field fallback.
-        let (tag, entry) = walkdir::WalkDir::new(root.join("shaders"))
+        let (tag, entry, forms) = walkdir::WalkDir::new(root.join("shaders"))
             .into_iter()
             .filter_map(Result::ok)
             .filter(|item| item.path().extension().is_some_and(|ext| ext == "shader"))
@@ -507,24 +496,19 @@ mod tests {
                 let tag = crate::core::source::read_tag_at_path(
                     item.path(),
                     Some(GameId::Halo3),
-                    Some(&definitions_root),
+                    Some(definitions_root),
                     entry.group_tag,
                 )
                 .ok()?;
-                build_shader_editor_model(
-                    &tag,
-                    entry.group_tag,
-                    Some(&source),
-                    &mut caches,
-                    None,
-                )?;
-                Some((tag, entry))
+                let forms = load_grid_forms(&tags, &tag, entry.group_tag);
+                build_shader_editor_model(&tag, entry.group_tag, &forms)?;
+                Some((tag, entry, forms))
             })
             .expect("a Halo 3 shader whose grid builds");
 
         let ctx = egui::Context::default();
         ctx.set_fonts(crate::app::foundation_fonts());
-        let mut draw = |revision: DrawRevision, shader_models: &mut ShaderModelCache| {
+        let draw = |tag: &TagFile, revision: DrawRevision, shader_models: &mut ShaderModelCache| {
             let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     crate::app::editor::shader::with_test_shader_grid(
@@ -533,16 +517,15 @@ mod tests {
                             draw_material_tag(
                                 ui,
                                 DrawnTag {
-                                    tag: &tag,
+                                    tag,
                                     revision,
                                     entry: &entry,
                                     names: &names,
-                                    source: Some(&source),
                                     source_game: None,
                                 },
                                 &mut ShaderPageState {
                                     shader_models,
-                                    render_methods: &mut caches,
+                                    forms: &forms,
                                     color_popup: &mut None,
                                     function_popup: &mut None,
                                 },
@@ -556,7 +539,7 @@ mod tests {
         };
         SHADER_MODELS_BUILT.with(|built| built.set(0));
         for _ in 0..3 {
-            draw(DrawRevision { document: 7, edit: 1, ..DrawRevision::default() }, &mut shader_models);
+            draw(&tag, DrawRevision { document: 7, edit: 1, inputs: 0 }, &mut shader_models);
         }
         assert_eq!(SHADER_MODELS_BUILT.with(std::cell::Cell::get), 1);
         assert!(
@@ -564,18 +547,30 @@ mod tests {
             "the grid was drawn, and its memo is kept under the tag's key"
         );
         assert_eq!(shader_models.len(), 1, "one memo per tag, not per frame");
-        draw(DrawRevision { document: 7, edit: 2, ..DrawRevision::default() }, &mut shader_models);
+        draw(&tag, DrawRevision { document: 7, edit: 2, inputs: 0 }, &mut shader_models);
         assert_eq!(
             SHADER_MODELS_BUILT.with(std::cell::Cell::get),
             2,
             "an edit rebuilds it"
         );
-        draw(DrawRevision { document: 7, edit: 2, kit_generation: 0, render_method_epoch: 1 }, &mut shader_models);
+        draw(&tag, DrawRevision { document: 7, edit: 2, inputs: 1 }, &mut shader_models);
         assert_eq!(
             SHADER_MODELS_BUILT.with(std::cell::Cell::get),
             3,
-            "and so does a saved definition or option"
+            "and so do new forms"
         );
+
+        let mut pointed_away = tag.clone();
+        crate::core::document::apply::apply_field_edit_in_game(
+            &mut pointed_away,
+            &append_field_path(&render_method_edit_prefix(&tag), "definition"),
+            "shaders\\elsewhere.render_method_definition",
+            Some(GameId::Halo3),
+        )
+        .unwrap();
+        draw(&pointed_away, DrawRevision { document: 7, edit: 3, inputs: 1 }, &mut shader_models);
+        assert_eq!(SHADER_MODELS_BUILT.with(std::cell::Cell::get), 3, "nothing to build it from yet");
+        assert!(shader_models[&entry.key].model.is_some(), "the last grid is drawn until then");
     }
 
     #[test]

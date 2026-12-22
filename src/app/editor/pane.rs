@@ -1,7 +1,14 @@
 //! The single tag-editor pane: header, per-tag bars, the schema-driven editor, and edit application.
 //! It owns one document's presentation and deferred-op application; layout of panes and source I/O belong elsewhere.
 
+use blam_tags::render_method::Halo2ShaderParameterType;
+
 use super::*;
+use crate::app::editor::shader::grid_forms::has_shader_grid;
+use crate::app::model_preview::load::live::LiveDraft;
+use crate::app::model_preview::state::PreviewHelp;
+use crate::core::document::LayoutStamp;
+use crate::core::source::ce_audio::CeSounds;
 use crate::app::shell::frame::pane_header::PANE_HEADER_ACTION_GAP;
 use crate::app::shell::frame::pane_header::PANE_HEADER_BOTTOM_SPACE;
 use crate::app::shell::frame::pane_header::pane_header_breadcrumbs;
@@ -29,15 +36,15 @@ pub(in crate::app) struct PaneInputs<'a> {
     pub(in crate::app) def_docs: Option<std::sync::Arc<DefDocs>>,
     pub(in crate::app) ce_sound: Option<Arc<crate::core::source::ce_audio::CeSoundBinding>>,
     /// Drawn by a Model Preview's Material Editor, for the preview of this
-    /// tag: the colour and function pickers it opens show live there.
+    /// tag: the page takes the height it needs and has no tabs of its own.
     pub(in crate::app) live_preview: Option<String>,
     /// Drawn by a HUD Preview's Details card: only the picked widget's
     /// fields of this HUD definition.
     pub(in crate::app) hud_details: Option<crate::app::model_preview::hud::HudDetailsTarget>,
 }
 
-/// What a tag pane hands on once it has drawn: its edits, a jump Find's
-/// filter asked for, and the bitmap thumbnails its hovers want.
+/// What a tag pane hands on once it has drawn: its edits, and a jump Find's
+/// filter asked for.
 pub(in crate::app) struct PaneDrawn {
     kit: KitId,
     key: String,
@@ -46,7 +53,6 @@ pub(in crate::app) struct PaneDrawn {
     mutated: bool,
     ops: DeferredOps,
     find_filter_block_jump: Option<String>,
-    bitmap_hover_requests: Arc<std::sync::Mutex<Vec<TagEntry>>>,
     row_command: Option<string_row_clipboard::RowCommand>,
 }
 
@@ -62,7 +68,6 @@ impl Baboon {
             mutated,
             ops,
             find_filter_block_jump,
-            bitmap_hover_requests,
             mut row_command,
         } = drawn;
         let Some(kit_index) = self.model.kit_index(kit) else {
@@ -105,16 +110,6 @@ impl Baboon {
             // the filter produces the normal one-shot restore-defaults pass.
             self.search.find.filter_results = false;
         }
-        let kit_id = self.model.kits[kit_index].id;
-        changed |= bitmap_hover_requests
-            .lock()
-            .is_ok_and(|requests| !requests.is_empty());
-        queue_bitmap_hover_thumbnails(
-            &cx!(self, ctx),
-            kit_index,
-            &mut self.views[kit_id].bitmap_browser,
-            &bitmap_hover_requests,
-        );
         // These ops are applied *after* the pane has been drawn, so the frame
         // on screen still shows the tag as it was before the edit. egui only
         // redraws when new input arrives, so nothing here is guaranteed to be
@@ -128,20 +123,127 @@ impl Baboon {
             ctx.data_mut(|data| data.insert_temp(jump_target_id(&key), block_path));
             changed = true;
         }
-        // Model preview work starts only after the pane has drawn its shell,
-        // so switching tabs can reach the screen before a complex geometry
-        // parse begins. Follow-up texture/overlay/animation workers use the
-        // same post-draw hook once the base preview lands. Starting one puts
-        // the preview into a waiting state that has to be drawn.
-        changed |= self.maybe_request_model_preview(kit_index, &key, ctx);
-        changed |= self.maybe_request_model_textures(kit_index, &key, ctx);
-        changed |= self.maybe_request_material_resolve(kit_index, &key, ctx);
-        changed |= self.maybe_request_model_overlays(kit_index, &key, ctx);
-        changed |= self.maybe_request_unit_weapons(kit_index, &key, ctx);
-        changed |= self.maybe_request_model_animations(kit_index, &key, ctx);
-        changed |= self.maybe_request_model_animation_decode(kit_index, &key, ctx);
+        // An edit just applied may name a template or option the grid does
+        // not have yet.
+        self.ensure_grid_forms(kit_index, &key, ctx);
+        // What the rows and windows hold beyond the document as it is now.
+        self.tell_drafts(kit_index, ctx);
+        // The menus and lists its rows asked for and nobody has made yet.
+        self.make_wanted_menus(kit_index);
+        // A preview's work starts only after the pane has drawn its shell, so
+        // switching tabs can reach the screen before a load begins. Starting
+        // it puts the preview into a waiting state that has to be drawn.
+        changed |= self.request_preview_work(kit_index, &key, ctx);
         changed
     }
+
+    /// Bring what the previews draw of `kit_index`'s unfinished edits in line
+    /// with its changed rows and its open color and function windows. Asked
+    /// once per drawn pane and by those windows; says nothing while nothing
+    /// changed.
+    pub(super) fn tell_drafts(&mut self, kit_index: usize, ctx: &egui::Context) {
+        // A picker another one replaced never says that the color it showed
+        // in a function window is gone.
+        let shown_by = self
+            .dialogs
+            .get::<FunctionPopupWindow>()
+            .and_then(|window| window.popup.as_ref()?.tentative_from);
+        if let Some(from) = shown_by
+            && !self.dialogs.any::<ColorPopupWindow>(|window| window.live == Some(from))
+            && let Some(popup) = self.dialogs.get_mut::<FunctionPopupWindow>().and_then(|window| window.popup.as_mut())
+        {
+            popup.set_tentative_color(None);
+        }
+        let open: Vec<u64> = self
+            .dialogs
+            .get::<ColorPopupWindow>()
+            .and_then(|window| window.live)
+            .into_iter()
+            .chain(self.dialogs.get::<FunctionPopupWindow>().and_then(|window| window.live))
+            .collect();
+
+        // Popups are shared across workspaces. Replacing one from another
+        // workspace must withdraw its draft even if its own pane is hidden.
+        for index in 0..self.model.kits.len() {
+            let kit = &self.model.kits[index];
+            let content = |key: &str| kit.parsed_tags.get(key).map(TagDocument::content_stamp);
+            let drafts = self.views[kit.id].edit_buffers.unsent_windows(&open, content);
+            for UnsentDraft { tag_key, session, opened_at, ops } in drafts {
+                self.send_draft(index, &tag_key, session, opened_at, ops, ctx);
+            }
+        }
+        let kit = &self.model.kits[kit_index];
+        let content = |key: &str| kit.parsed_tags.get(key).map(TagDocument::content_stamp);
+        let drafts = &mut self.views[kit.id].edit_buffers;
+        let mut unsent = Vec::new();
+        for tag_key in drafts.drafted_tags() {
+            let Some((session, ops)) = drafts.unsent(&tag_key, content(&tag_key)) else {
+                continue;
+            };
+            let ops = ops.and_then(|ops| without_references(kit.parsed_tags.get(&tag_key)?.tag(), ops));
+            unsent.push(UnsentDraft { tag_key, session, opened_at: None, ops });
+        }
+        for UnsentDraft { tag_key, session, opened_at, ops } in unsent {
+            self.send_draft(kit_index, &tag_key, session, opened_at, ops, ctx);
+        }
+    }
+
+    /// Give the previews what an unfinished edit of the tag at `tag_key` would
+    /// write now, laid over the open document; `None` takes back what
+    /// `session` gave them. Edits addressed by a layout the tag no longer has
+    /// (`opened_at`) are taken back too, as OK would refuse them.
+    pub(in crate::app) fn send_draft(
+        &mut self,
+        kit_index: usize,
+        tag_key: &str,
+        session: u64,
+        opened_at: Option<LayoutStamp>,
+        ops: Option<Arc<DeferredOps>>,
+        ctx: &egui::Context,
+    ) {
+        let kit = &self.model.kits[kit_index];
+        let fits = opened_at
+            .is_none_or(|opened_at| kit.parsed_tags.get(tag_key).is_some_and(|doc| doc.layout_stamp() == opened_at));
+        let draft = ops.filter(|_| fits).and_then(|ops| {
+            let tags = &kit.source.as_ref()?.tags;
+            Some((crate::core::source::store::tag_key(tags, kit.entry_for_key(tag_key)?), ops))
+        });
+        let told = draft.as_ref().map(|(tag, _)| tag.clone());
+        // The tag it was given for: a renamed or deleted one has no entry to
+        // find it by any more.
+        let before = self.views[kit.id].edit_buffers.note_told(session, told.clone());
+        if let Some(tag) = before.filter(|before| told.as_ref() != Some(before)) {
+            self.previews_draft(&LiveDraft { tag, session, ops: None }, ctx);
+        }
+        if let Some((tag, ops)) = draft {
+            self.previews_draft(&LiveDraft { tag, session, ops: Some(ops) }, ctx);
+        }
+    }
+}
+
+/// `ops` but for the references among them, for the previews while a text is
+/// typed: half a path names no tag, and each key pressed would look for
+/// another missing one. `None` if nothing else is left.
+fn without_references(tag: &TagFile, ops: Arc<DeferredOps>) -> Option<Arc<DeferredOps>> {
+    let is_reference = |edit: &PendingFieldEdit| {
+        tag.root().field_path(&edit.path).is_some_and(|field| field.field_type() == TagFieldType::TagReference)
+    };
+    // A parameter the shader does not have yet is made with its bitmap.
+    let makes_bitmap = |op: &ShaderParamOp| op.initial_fields.iter().any(|field| field.field == "bitmap");
+    let names_bitmap = |op: &H2ShaderParamOp| {
+        matches!(op, H2ShaderParamOp::EditTemplateBackedValue { parameter_type: Halo2ShaderParameterType::Bitmap, .. })
+    };
+    if !(ops.pending.iter().any(is_reference)
+        || ops.shader_param_ops.iter().any(makes_bitmap)
+        || ops.h2_shader_param_ops.iter().any(names_bitmap))
+    {
+        return Some(ops);
+    }
+    let mut ops = Arc::unwrap_or_clone(ops);
+    ops.pending.retain(|edit| !is_reference(edit));
+    ops.shader_param_ops.retain(|op| !makes_bitmap(op));
+    ops.h2_shader_param_ops.retain(|op| !names_bitmap(op));
+    (!ops.is_empty()).then(|| Arc::new(ops))
 }
 
 /// Where a tag's undo window stands across the panes drawing it this pass.
@@ -191,7 +293,7 @@ fn pane_undo_window_id(kit: KitId, key: &str) -> egui::Id {
 /// are nothing but string text: anything else may really move a row.
 /// `text_write` says the picker writes a string list colour into a kit that
 /// accepts edits.
-pub(super) fn colour_popup_layout_stamp(stamp: crate::core::document::LayoutStamp, ops: &DeferredOps, text_write: bool) -> crate::core::document::LayoutStamp {
+pub(super) fn colour_popup_layout_stamp(stamp: LayoutStamp, ops: &DeferredOps, text_write: bool) -> LayoutStamp {
     let only_string_text = !ops.string_list_ops.is_empty()
         && ops.string_list_ops.iter().all(|op| matches!(op.edit, blam_tags::string_list::StringListEdit::SetText { .. }))
         && ops.block_ops.is_empty()
@@ -200,7 +302,7 @@ pub(super) fn colour_popup_layout_stamp(stamp: crate::core::document::LayoutStam
         && ops.h2_shader_param_ops.is_empty()
         && ops.model_variant_ops.is_empty();
     if text_write && only_string_text {
-        crate::core::document::LayoutStamp { document: stamp.document, revision: stamp.revision.wrapping_add(1) }
+        LayoutStamp { document: stamp.document, revision: stamp.revision.wrapping_add(1) }
     } else {
         stamp
     }
@@ -283,9 +385,10 @@ pub(in crate::app) fn draw_tag_body(
     let key = entry.key.clone();
     let window_inputs = inputs.clone();
     let hud_message_usage = if entry.group_tag == blam_tags::string_list::HUD_GROUP {
-        let kit = &cx.model.kits[kit_index];
-        kit.source.as_ref().map_or(hud_messages::HudMessageUsage::Unknown, |source| hud_messages::cached_usage(ctx, kit.id, kit.generation, source, &key, &kit.parsed_tags))
-    } else { hud_messages::HudMessageUsage::Unknown };
+        view.caches.menus.shown_hud_usage(ctx, &key)
+    } else {
+        hud_messages::HudMessageUsage::Unknown
+    };
     let kit_read_only = cx.model.editing_kit_is_read_only(kit_index);
 
     let supports_field_search = supports_field_search(
@@ -310,11 +413,9 @@ pub(in crate::app) fn draw_tag_body(
         hud_details,
     } = inputs;
     let bitmap_preview_view = cx.model.prefs.bitmap_preview_view;
-    let model_preview_perspective = cx.model.prefs.model_preview_perspective;
-    let model_preview_unsaved_edits = cx.model.prefs.model_preview_unsaved_edits;
-    let model_preview_background = cx.model.prefs.model_preview_background;
-    let model_preview_snapshot_scale = cx.model.prefs.model_preview_snapshot_scale;
-    let model_preview_shading = cx.model.prefs.model_preview_shading;
+    // One set of viewport settings for every pane, as the bitmap view's are:
+    // a copy goes in, and a change made in this pane is written back.
+    let mut viewport = cx.model.prefs.viewport;
 
     let Some(doc) = cx.model.kits[kit_index].parsed_tags.get(&key) else {
         if cx.model.kits[kit_index].loading_tags.contains(&key) {
@@ -324,6 +425,22 @@ pub(in crate::app) fn draw_tag_body(
         }
         return;
     };
+    let game = cx.model.kits[kit_index].source.as_ref().and_then(|source| source.game);
+    // A grid is loaded with its tag. One of a document that came another way
+    // (restored, pasted, new) is still on its way: no field tree in its place.
+    let grid = view.caches.grids.get(&key);
+    if grid.is_none() && cx.model.kits[kit_index].source.is_some() && has_shader_grid(entry.group_tag, game) {
+        ui.label("Loading tag data...");
+        cx.send(EditorCommand::PaneDrawn(Box::new(PaneDrawn {
+            kit: cx.model.kits[kit_index].id,
+            key,
+            mutated: false,
+            ops: DeferredOps::default(),
+            find_filter_block_jump: None,
+            row_command: None,
+        })));
+        return;
+    }
     // Recorded on any popup this draw opens; see `ColorPopupWindow::opened_at`.
     let layout_stamp = doc.layout_stamp();
     if let Some((report, game)) = tag_layout_diff(cx, kit_index, entry) {
@@ -432,8 +549,10 @@ pub(in crate::app) fn draw_tag_body(
         && cx.model.kits[kit_index].selected_key.as_deref() == Some(key.as_str());
     let kit = &cx.model.kits[kit_index];
     let kit_id = kit.id;
-    let bitmap_hover_requests =
-        begin_bitmap_hovers(ui, Arc::clone(&view.bitmap_browser.thumbnails));
+    // The page's reader, with the edits it shows; its previews' jobs take a
+    // copy along.
+    let drafts = view.caches.model_previews.get(&key).map(|tab| tab.changes.drafts()).unwrap_or_default();
+    let tags = cx.model.page_tags(kit_index, &key, drafts);
     let source = kit.source.as_ref();
     let names = &kit.names;
 
@@ -445,11 +564,11 @@ pub(in crate::app) fn draw_tag_body(
     // one applied to whichever kit had last opened a popup.
     let mut grid_color_popup = None;
     let mut grid_function_popup = None;
+    let no_forms = GridForms::default();
     // What the fields ask of other features, collected here and sent once
     // the pane has drawn.
     let mut status = cx.model.status.clone();
     let mut sound_queue = std::collections::VecDeque::new();
-    let mut model_setup_width = cx.model.prefs.model_setup_width;
 
     // Taken rather than read: it is a one-shot, and egui remembers the
     // state each container lands in, so forcing it for a single frame is
@@ -468,10 +587,7 @@ pub(in crate::app) fn draw_tag_body(
     let sound_looping = audio.looping();
     let sound_preview = audio.preview_for(&sound_owner).cloned();
     let expert_mode = cx.model.prefs.expert_mode;
-    let ce_paks_root = source.and_then(|s| match &s.source {
-        TagSource::IoStoreContainerSet { root, .. } => Some(root.as_path()),
-        _ => None,
-    });
+    let ce_sounds = source.and_then(|source| CeSounds::of(&source.source));
     let kit_layout = source.and_then(LoadedSourceData::kit_layout);
     // Drafts the rows below touch are stamped as drawn this pass; the sweep
     // after the UI commits the changed ones that weren't.
@@ -557,7 +673,9 @@ pub(in crate::app) fn draw_tag_body(
             .and_then(|source| tag_reference_catalog_for_source(source, expert_mode)),
         status: Some(&mut status),
         editable: !kit_read_only && !cx.model.kits[kit_index].loading_tags.contains(&key) && is_editable_tag(entry),
-        open_tags: open_documents.as_ref().map(|open| open as &dyn OpenTags),
+        open_tags: open_documents.as_ref().map(|open| open as &dyn OpenTagLookup),
+        thumbnails: cx.thumbnails,
+        tags: tags.as_ref(),
         structure_locked,
         index_targets,
         expert_mode,
@@ -573,7 +691,6 @@ pub(in crate::app) fn draw_tag_body(
         ops: &mut ops,
         out: &mut outputs,
         sound: SoundContext {
-            pose_documents: model_preview_unsaved_edits.then_some(&cx.model.kits[kit_index].parsed_tags),
             volume: sound_volume,
             speed: sound_speed,
             playback: sound_playback,
@@ -584,7 +701,7 @@ pub(in crate::app) fn draw_tag_body(
             status: audio.status.as_ref().filter(|_| sound_status_shown),
             language: audio.language.as_deref(),
             ce: ce_sound.as_deref(),
-            ce_paks_root,
+            ce_sounds: ce_sounds.as_ref(),
             help_requested: false,
         },
         docs: def_docs.as_deref(),
@@ -612,11 +729,9 @@ pub(in crate::app) fn draw_tag_body(
             reveal_task_areas: false,
         },
         hud_message_usage,
-        string_editor_tag: source.map(|source| crate::app::editor::fields::string_editors::EditedTag {
-            tag: doc.tag(),
+        string_editor_tag: source.map(|_| crate::app::editor::fields::string_editors::EditedTag {
             entry,
-            stamp: (doc.id, doc.dirty.revision()),
-            source,
+            menus: &view.caches.menus,
         }),
         lookups: crate::app::editor::state::DefinitionLookups::default(),
         shaders: None,
@@ -642,23 +757,22 @@ pub(in crate::app) fn draw_tag_body(
             cx.edit_prefs(move |prefs| prefs.bitmap_preview_view = settings);
         }
     } else {
-        let mut local_model_preview;
-        let game = source.and_then(|source| source.game);
-        // Model pages keep their preview between frames, and HUD pages their
+        let mut no_previews;
+        // Model pages keep their previews between frames, and HUD pages their
         // HUD Preview.
-        let model_preview = if is_previewable_geometry_group_for_game(entry.group_tag, names, game)
+        let tab = if is_previewable_geometry_group_for_game(entry.group_tag, names, game)
             || crate::app::model_preview::hud::has_hud_preview(entry.group_tag, game)
         {
             view.caches.model_previews.entry(key.clone()).or_default()
         } else {
-            local_model_preview = ModelPreviewState::default();
-            &mut local_model_preview
+            no_previews = PreviewTab::default();
+            &mut no_previews
         };
         // A HUD page's weapon, from the kit's reference index: looked up
         // once a page, never by walking the kit.
         if crate::app::model_preview::hud::has_hud_preview(entry.group_tag, game)
-            && model_preview.hud.open
-            && model_preview.hud.wants_page_weapon(&entry.display_path)
+            && tab.hud.open
+            && tab.hud.wants_page_weapon(&entry.display_path)
         {
             let weapons = source.and_then(|source| source.reverse_dependencies.as_ref()).map(|index| {
                 index
@@ -669,25 +783,14 @@ pub(in crate::app) fn draw_tag_body(
                     .map(|referrer| referrer.display_path.clone())
                     .collect()
             });
-            model_preview.hud.offer_page_weapons(&entry.display_path, weapons);
+            tab.hud.offer_page_weapons(&entry.display_path, weapons);
         }
-        // One projection for every pane, as the bitmap view settings are:
-        // applied going in, and a toggle in this pane written back.
-        model_preview.perspective = model_preview_perspective;
-        model_preview.background = model_preview_background;
-        model_preview.snapshot_scale = model_preview_snapshot_scale;
-        // A preview opens on the shading last picked, before its first load.
-        if !std::mem::replace(&mut model_preview.shading_from_prefs, true) {
-            model_preview.set_shading(model_preview_shading);
-        }
-        // Turned on or off (here or in another pane): draw again from the
-        // edits, or from the files.
-        if model_preview.show_unsaved_edits != model_preview_unsaved_edits {
-            model_preview.show_unsaved_edits = model_preview_unsaved_edits;
-            model_preview.reads_changed = true;
-        }
-        let document_revision =
-            DrawRevision::of(&cx.model.kits[kit_index], view.caches.render_method_epoch, doc);
+        let document_revision = DrawRevision {
+            document: doc.id,
+            edit: doc.dirty.revision(),
+            inputs: grid.map_or(0, |grid| grid.number),
+        };
+        let (shared, stamp) = doc.share();
         // The Material Editor draws a shader in the Model Preview's sidebar,
         // always Simplified, and leaves the shader pages' choice alone.
         let own_pane = live_preview.is_none();
@@ -700,11 +803,10 @@ pub(in crate::app) fn draw_tag_body(
         edit_context.shaders = Some(EmbeddedShaders {
             state: ShaderPageState {
                 shader_models: &mut view.caches.shader_models,
-                render_methods: &mut view.caches.render_methods,
+                forms: grid.map_or(&no_forms, |grid| &*grid.forms),
                 color_popup: &mut grid_color_popup,
                 function_popup: &mut grid_function_popup,
             },
-            source: source.map(|source| &source.source),
             revision: document_revision,
             tag: doc.tag(),
         });
@@ -718,10 +820,14 @@ pub(in crate::app) fn draw_tag_body(
                     revision: document_revision,
                     entry,
                     names,
-                    source: source.map(|source| &source.source),
                     source_game: source.and_then(|source| source.game),
                 },
-                GroupPages { model_preview, model_setup_width: &mut model_setup_width, objectives: objectives_page },
+                GroupPages {
+                    document: PageDocument { kit: kit_id, key: &key, tag: &shared, stamp },
+                    tab: &mut *tab,
+                    prefs: &mut viewport,
+                    objectives: objectives_page,
+                },
                 TagPageMode { expert_mode: cx.model.prefs.expert_mode, own_pane },
                 &mut edit_context,
             );
@@ -751,42 +857,27 @@ pub(in crate::app) fn draw_tag_body(
             let classic = edit_context.shader_grid_classic;
             cx.edit_prefs(move |prefs| prefs.shader_grid_classic = classic);
         }
-        if model_preview.perspective != model_preview_perspective {
-            let perspective = model_preview.perspective;
-            cx.edit_prefs(move |prefs| prefs.model_preview_perspective = perspective);
-        }
-        if model_preview.show_unsaved_edits != model_preview_unsaved_edits {
-            let unsaved_edits = model_preview.show_unsaved_edits;
-            model_preview.reads_changed = true;
-            cx.edit_prefs(move |prefs| prefs.model_preview_unsaved_edits = unsaved_edits);
-        }
         if edit_context.sound.help_requested {
             cx.send(crate::app::help::HelpCommand::ShowDocSection(
                 crate::app::help::SOUND_PLAYER_HELP_SECTION,
             ));
         }
-        if std::mem::take(&mut model_preview.hud.help_requested) {
-            cx.send(crate::app::help::HelpCommand::ShowDocSection(crate::app::help::HUD_PREVIEW_HELP_SECTION));
+        if let Some(help) = tab.asks.help.take() {
+            cx.send(crate::app::help::HelpCommand::ShowDocSection(match help {
+                PreviewHelp::ModelPreview => crate::app::help::MODEL_PREVIEW_HELP_SECTION,
+                PreviewHelp::HudPreview => crate::app::help::HUD_PREVIEW_HELP_SECTION,
+            }));
         }
-        if std::mem::take(&mut model_preview.help_requested) {
-            cx.send(crate::app::help::HelpCommand::ShowDocSection(
-                crate::app::help::MODEL_PREVIEW_HELP_SECTION,
-            ));
-        }
-        if model_preview.background != model_preview_background {
-            let background = model_preview.background;
-            cx.edit_prefs(move |prefs| prefs.model_preview_background = background);
-        }
-        if std::mem::take(&mut model_preview.shading_picked) {
-            let shading = model_preview.shading();
-            cx.edit_prefs(move |prefs| prefs.model_preview_shading = shading);
-        }
-        if model_preview.snapshot_scale != model_preview_snapshot_scale {
-            let scale = model_preview.snapshot_scale;
-            cx.edit_prefs(move |prefs| prefs.model_preview_snapshot_scale = scale);
-        }
-        if let Some(message) = model_preview.snapshot_message.take() {
+        if let Some(message) = tab.asks.status.take() {
             cx.set_status(message);
+        }
+        if viewport != cx.model.prefs.viewport {
+            let switched = viewport.unsaved_edits != cx.model.prefs.viewport.unsaved_edits;
+            cx.edit_prefs(move |prefs| prefs.viewport = viewport);
+            // After the preference it goes by.
+            if switched {
+                cx.send(EditorCommand::UnsavedEditsSwitched);
+            }
         }
     }
 
@@ -805,7 +896,6 @@ pub(in crate::app) fn draw_tag_body(
         block_confirm,
         tag_reference_picker,
         sound_extract_request,
-        ce_sound_ref_request,
         tool_import,
         color_request,
         function_request,
@@ -817,12 +907,8 @@ pub(in crate::app) fn draw_tag_body(
         string_list_help_requested: _,
         string_row_request: _,
         labelled_steps,
-        labelled_steps_elsewhere,
         hold_documents,
     } = outputs;
-    if model_setup_width != cx.model.prefs.model_setup_width {
-        cx.edit_prefs(move |prefs| prefs.model_setup_width = model_setup_width);
-    }
     if status != cx.model.status {
         cx.set_status(status);
     }
@@ -849,7 +935,7 @@ pub(in crate::app) fn draw_tag_body(
             popup: Some(popup),
             kit: kit_id,
             opened_at: Some(opened_at),
-            live: live_preview.as_deref().map(LivePreviewTarget::new),
+            live: Some(next_draft_session()),
         });
     }
     if let Some(popup) = grid_function_popup.or(function_request) {
@@ -864,14 +950,8 @@ pub(in crate::app) fn draw_tag_body(
             popup: Some(popup),
             kit: kit_id,
             opened_at: Some(layout_stamp),
-            live: live_preview.as_deref().map(LivePreviewTarget::new),
+            live: Some(next_draft_session()),
         });
-    }
-    // A referenced sound was played/extracted from a container source. It
-    // is stamped with this kit because resolving it needs that kit's
-    // containers, not whichever one happens to be active by the drain.
-    if let Some(request) = ce_sound_ref_request {
-        queue_ce_sound_ref(&mut editor.pending_ce_sound_ref, (kit_id, key.clone(), request));
     }
     // The reference picker and a block confirmation are opened from inside
     // the field renderers, which are shared by every pane and know no kit:
@@ -918,25 +998,6 @@ pub(in crate::app) fn draw_tag_body(
         && ops.string_list_ops.iter().any(|op| matches!(op.edit, blam_tags::string_list::StringListEdit::Insert { .. })) {
         cx.send(SearchCommand::FindFilter(false));
     }
-    // The scenario tab's whole actions (P3-B), each its own labelled undo
-    // step, after the pane's own ops; refused if those changed the blocks.
-    let labelled: Vec<EditorCommand> = labelled_steps
-        .into_iter()
-        .map(|(label, ops, deleted)| {
-            if deleted.is_empty() {
-                EditorCommand::ApplyPopupOps { opened_from: Some(kit_id), opened_at: Some(layout_stamp), tag_key: key.clone(), label, ops }
-            } else {
-                EditorCommand::ApplyScenarioOps { kit: kit_id, opened_at: layout_stamp, tag_key: key.clone(), label, ops, deleted }
-            }
-        })
-        .chain(labelled_steps_elsewhere.into_iter().map(|step| EditorCommand::ApplyPopupOps {
-            opened_from: Some(kit_id),
-            opened_at: Some(step.opened_at),
-            tag_key: step.tag_key,
-            label: step.label,
-            ops: step.ops,
-        }))
-        .collect();
     if !hold_documents.is_empty() {
         cx.send(EditorCommand::HoldDocuments { kit: kit_id, holder: key.clone(), tags: hold_documents });
     }
@@ -946,11 +1007,12 @@ pub(in crate::app) fn draw_tag_body(
         mutated: !kit_read_only && !ops.is_empty(),
         ops,
         find_filter_block_jump,
-        bitmap_hover_requests,
         row_command,
     })));
-    for command in labelled {
-        cx.send(command);
+    // The scenario tab's whole actions, after the pane's own ops: refused if
+    // those changed the blocks.
+    for step in labelled_steps {
+        cx.send(EditorCommand::ApplyLabelledStep { kit: kit_id, step });
     }
     // Last, with the view free again: a model's Material Editor, in the room
     // its sidebar left, which draws its shader with this same function.
@@ -1029,13 +1091,43 @@ fn tag_layout_diff(
     kit_index: usize,
     entry: &TagEntry,
 ) -> Option<(std::sync::Arc<LayoutReport>, GameId)> {
+    use crate::app::model_preview::load::job::{JobKind, LoadJob};
+
+    enum LayoutCheck {
+        Reading(LoadJob<Option<Arc<LayoutReport>>>),
+        Ready(Option<Arc<LayoutReport>>),
+    }
+
     let kit = &cx.model.kits[kit_index];
     let doc = kit.parsed_tags.get(&entry.key)?;
+    if doc.tag().classic_engine().is_some() {
+        return None;
+    }
     let game = kit.source.as_ref()?.game?;
     let definitions_root = layout_definitions_root(kit)?;
     let group_name = kit.names.name_for(entry.group_tag)?;
-    document_layout_diff(doc.layout_stamp().document, doc.tag(), definitions_root, game, group_name)
-        .map(|diff| (diff, game))
+    let document = doc.layout_stamp().document;
+    let id = egui::Id::unique(("tag_layout_diff", kit.id, kit.generation, document));
+    type SharedCheck = Arc<Mutex<Option<LayoutCheck>>>;
+    let check = cx.egui.data_mut(|data| Arc::clone(data.get_temp_mut_or_default::<SharedCheck>(id)));
+    let mut check = check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match &mut *check {
+        Some(LayoutCheck::Ready(report)) => report.as_ref().map(|report| (Arc::clone(report), game)),
+        Some(LayoutCheck::Reading(job)) => {
+            let report = job.poll()?.ok().flatten();
+            *check = Some(LayoutCheck::Ready(report.clone()));
+            report.map(|report| (report, game))
+        }
+        None => {
+            let (tag, _) = doc.share();
+            let definitions_root = definitions_root.to_owned();
+            let group_name = group_name.to_owned();
+            *check = Some(LayoutCheck::Reading(LoadJob::start(cx.egui, JobKind::Small, true, move |_| {
+                Ok(document_layout_diff(document, &tag, &definitions_root, game, &group_name))
+            })));
+            None
+        }
+    }
 }
 
 fn draw_responsive_tag_header(
@@ -1372,21 +1464,6 @@ fn draw_tag_header_common_actions(
     }
 }
 
-/// Put a pane's referenced-sound request in the one slot drained after every
-/// pane has drawn. Panes draw in turn, so a later pane's waveform preview
-/// must not replace an earlier pane's click (a play or an extract): a click
-/// is kept over a preview, and anything else is replaced by the newer one.
-fn queue_ce_sound_ref(
-    slot: &mut Option<(KitId, String, CeSoundRefRequest)>,
-    request: (KitId, String, CeSoundRefRequest),
-) {
-    let held_click = slot.as_ref().is_some_and(|(_, _, held)| !held.preview);
-    if held_click && request.2.preview {
-        return;
-    }
-    *slot = Some(request);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1436,29 +1513,18 @@ mod tests {
         assert!(!take_find_filter_restore(&mut applied, "other", "kit1_tile1"));
     }
 
-    /// One pane's play and a later pane's preview in the same frame: the
-    /// play is the one processed, and a play replaces a preview.
+    /// A preview is told of a typed number at once, and of a reference only
+    /// when its row settles: half a path names no tag.
     #[test]
-    fn a_later_panes_preview_does_not_replace_an_earlier_panes_play() {
-        let request = |reference: &str, preview: bool| {
-            (KitId(1), "tab".to_owned(), CeSoundRefRequest {
-                start: None,
-                group_tag: u32::from_be_bytes(*b"snd!"),
-                reference: reference.to_owned(),
-                label: String::new(),
-                extract: false,
-                clip: None,
-                preview,
-            })
-        };
-        let mut slot = None;
-        queue_ce_sound_ref(&mut slot, request(r"sound\play", false));
-        queue_ce_sound_ref(&mut slot, request(r"sound\preview", true));
-        assert_eq!(slot.as_ref().map(|(_, _, held)| held.reference.as_str()), Some(r"sound\play"));
-        let mut slot = None;
-        queue_ce_sound_ref(&mut slot, request(r"sound\preview", true));
-        queue_ce_sound_ref(&mut slot, request(r"sound\play", false));
-        assert_eq!(slot.as_ref().map(|(_, _, held)| held.reference.as_str()), Some(r"sound\play"));
+    fn a_reference_being_typed_is_kept_from_the_previews() {
+        let tag = TagFile::new(locate_definitions_root().join("halo3_mcc/model.json")).unwrap();
+        let edit = |path: &str, input: &str| PendingFieldEdit { path: path.to_owned(), input: input.to_owned() };
+        let ops = |pending: Vec<PendingFieldEdit>| Arc::new(DeferredOps { pending, ..DeferredOps::default() });
+        let reference = edit("render model", "objects\\cra");
+        let number = edit("disappear distance", "3");
+        assert!(without_references(&tag, ops(vec![reference.clone()])).is_none());
+        let left = without_references(&tag, ops(vec![reference, number])).expect("the number is left");
+        assert_eq!(left.pending.iter().map(|edit| edit.path.as_str()).collect::<Vec<_>>(), ["disappear distance"]);
     }
 
     /// Two panes drawing one tag each pass, one dragging (edits every pass)

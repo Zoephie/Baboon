@@ -1,7 +1,16 @@
 //! editing application state.
 //! It owns state types only; drawing them and acting on them belong to the feature's other modules.
 
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
+use blam_sim::tag_files::TagKit;
+use blam_tags::TagKey;
+
 use super::*;
+use crate::app::browser::thumbnails::Thumbnails;
+use crate::core::document::{ContentStamp, LayoutStamp};
+use crate::core::source::ce_audio::CeSounds;
 
 pub(in crate::app) enum DeferredFileAction {
     SaveCurrentTag,
@@ -191,6 +200,54 @@ pub(in crate::app) enum DraftFlush {
     NotDrawnOn(u64),
 }
 
+/// A number for one editing session whose state the previews draw before it
+/// is in the document: the text being typed in a tag, or a color or function
+/// window held open. Never given twice, so one session cannot take back
+/// another's.
+pub(in crate::app) fn next_draft_session() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// What a tag's changed rows would write, as last built.
+struct LiveTexts {
+    /// Every text the rows' commits read, by draft key, in the order the
+    /// commits run in.
+    texts: Vec<(String, String)>,
+    number: u64,
+    /// `None`: one of the rows does not parse.
+    ops: Option<Arc<DeferredOps>>,
+}
+
+/// What the previews were last told of a tag's changed rows.
+struct SentTexts {
+    session: u64,
+    number: u64,
+    /// The content of the tag the rows stood on.
+    document: ContentStamp,
+}
+
+/// What a color or function window held open over a tag would write now.
+struct WindowDraft {
+    tag_key: String,
+    /// The tag's layout when the window opened.
+    opened_at: Option<LayoutStamp>,
+    /// `None`: it shows what the tag holds, or it closed.
+    ops: Option<Arc<DeferredOps>>,
+    /// The content of the tag the previews last laid it over; `None` until
+    /// they were told.
+    told: Option<ContentStamp>,
+}
+
+/// One thing to tell the previews of a tag's unwritten edits: `ops` lie over
+/// its document, or with `None` the session's are taken back.
+pub(in crate::app) struct UnsentDraft {
+    pub(in crate::app) tag_key: String,
+    pub(in crate::app) session: u64,
+    pub(in crate::app) opened_at: Option<LayoutStamp>,
+    pub(in crate::app) ops: Option<Arc<DeferredOps>>,
+}
+
 #[derive(Default)]
 pub(in crate::app) struct EditDrafts {
     entries: HashMap<String, EditDraft>,
@@ -199,6 +256,16 @@ pub(in crate::app) struct EditDrafts {
     /// The buffer [`Self::row_key`] writes a row's key into, given back by
     /// the last row that used it.
     row_key: String,
+    /// By tag, only while it has changed rows (see [`Self::live`]).
+    live: RefCell<HashMap<String, LiveTexts>>,
+    /// By tag, only while the previews draw its changed rows (see
+    /// [`Self::unsent`]).
+    sent: HashMap<String, SentTexts>,
+    /// The color and function windows over this kit's tags whose state the
+    /// previews draw, by session.
+    windows: BTreeMap<u64, WindowDraft>,
+    /// The tag each session's draft lies over in the previews.
+    told: BTreeMap<u64, TagKey>,
 }
 
 impl EditDrafts {
@@ -310,6 +377,150 @@ impl EditDrafts {
             }
         }
         out
+    }
+
+    /// What the changed rows of this tag would write now, without committing
+    /// them. `None`: no changed row, or one of them does not parse. The number
+    /// grows with each change of a text.
+    pub(in crate::app) fn live(&self, tag_key: &str) -> Option<(u64, Arc<DeferredOps>)> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mut changed: Vec<(&String, &DraftCommit)> = self
+            .entries
+            .iter()
+            .filter(|(_, draft)| draft.changed)
+            .filter_map(|(key, draft)| Some((key, draft.commit.as_ref()?)))
+            .filter(|(_, commit)| commit.tag_key == tag_key)
+            .collect();
+        if changed.is_empty() {
+            self.live.borrow_mut().remove(tag_key);
+            return None;
+        }
+        // The table holds the rows in no order of its own.
+        changed.sort_by(|a, b| a.0.cmp(b.0));
+        let mut commits: Vec<&DraftCommit> = Vec::with_capacity(changed.len());
+        for (_, commit) in changed {
+            if !commits.iter().any(|seen| Rc::ptr_eq(&seen.members, &commit.members)) {
+                commits.push(commit);
+            }
+        }
+        let texts: Vec<(&str, &str)> = commits
+            .iter()
+            .flat_map(|commit| commit.members.iter())
+            .map(|key| (key.as_str(), self.entries.get(key).map_or("", |draft| draft.text.as_str())))
+            .collect();
+        let mut live = self.live.borrow_mut();
+        let same = live.get(tag_key).is_some_and(|built| {
+            built.texts.iter().map(|(key, text)| (key.as_str(), text.as_str())).eq(texts.iter().copied())
+        });
+        if !same {
+            let ops = commits
+                .iter()
+                .try_fold(DeferredOps::default(), |mut ops, commit| {
+                    append_ops(&mut ops, (commit.build)(self)?);
+                    Ok::<_, String>(ops)
+                })
+                .ok()
+                .map(Arc::new);
+            let built = LiveTexts {
+                texts: texts.iter().map(|(key, text)| ((*key).to_owned(), (*text).to_owned())).collect(),
+                number: NEXT.fetch_add(1, Ordering::Relaxed),
+                ops,
+            };
+            live.insert(tag_key.to_owned(), built);
+        }
+        let built = live.get(tag_key)?;
+        Some((built.number, built.ops.clone()?))
+    }
+
+    /// The tags [`Self::unsent`] may have something for: those with changed
+    /// rows, and those whose rows the previews still draw. Empty at rest.
+    pub(in crate::app) fn drafted_tags(&self) -> BTreeSet<String> {
+        self.entries
+            .values()
+            .filter(|draft| draft.changed)
+            .filter_map(|draft| Some(draft.commit.as_ref()?.tag_key.clone()))
+            .chain(self.sent.keys().cloned())
+            .collect()
+    }
+
+    /// What the previews still have to be told of `tag_key`'s changed rows:
+    /// the session's number, and what the rows would write now or `None` to
+    /// take it back. `None` while they were told exactly that last.
+    ///
+    /// `document` is the content the rows stand on, `None` once the tag is
+    /// closed. The previews lay the rows over that content, so another edit
+    /// of the tag has them told again although no text changed.
+    pub(in crate::app) fn unsent(
+        &mut self,
+        tag_key: &str,
+        document: Option<ContentStamp>,
+    ) -> Option<(u64, Option<Arc<DeferredOps>>)> {
+        let live = document.and_then(|document| Some((document, self.live(tag_key)?)));
+        let Some((document, (number, ops))) = live else {
+            return self.sent.remove(tag_key).map(|sent| (sent.session, None));
+        };
+        let session = match self.sent.get(tag_key) {
+            Some(sent) if (sent.number, sent.document) == (number, document) => return None,
+            Some(sent) => sent.session,
+            None => next_draft_session(),
+        };
+        self.sent.insert(tag_key.to_owned(), SentTexts { session, number, document });
+        Some((session, Some(ops)))
+    }
+
+    /// Keep what the window of `session` would write now over the tag at
+    /// `tag_key`, for [`Self::unsent_windows`] to tell the previews of.
+    pub(in crate::app) fn set_window(
+        &mut self,
+        session: u64,
+        tag_key: String,
+        opened_at: Option<LayoutStamp>,
+        ops: Arc<DeferredOps>,
+    ) {
+        self.windows.insert(session, WindowDraft { tag_key, opened_at, ops: Some(ops), told: None });
+    }
+
+    /// The window of `session` would write nothing now: it shows what the tag
+    /// holds, or it closed.
+    pub(in crate::app) fn clear_window(&mut self, session: u64) {
+        if let Some(window) = self.windows.get_mut(&session) {
+            window.ops = None;
+        }
+    }
+
+    /// The previews are being given `session`'s draft of `tag`, or with
+    /// `None` it is taken back; the tag it lay over until now.
+    pub(in crate::app) fn note_told(&mut self, session: u64, tag: Option<TagKey>) -> Option<TagKey> {
+        match tag {
+            Some(tag) => self.told.insert(session, tag),
+            None => self.told.remove(&session),
+        }
+    }
+
+    /// What the previews still have to be told of the windows: a changed
+    /// draft, one whose tag was edited since, and the end of each window
+    /// that shows nothing now or is not in `open` any more, however it closed.
+    /// `document` gives an open tag's content by its key.
+    pub(in crate::app) fn unsent_windows(
+        &mut self,
+        open: &[u64],
+        document: impl Fn(&str) -> Option<ContentStamp>,
+    ) -> Vec<UnsentDraft> {
+        let mut unsent = Vec::new();
+        self.windows.retain(|&session, window| {
+            let now = document(&window.tag_key).filter(|_| window.ops.is_some() && open.contains(&session));
+            if now.is_none() || window.told != now {
+                unsent.push(UnsentDraft {
+                    tag_key: window.tag_key.clone(),
+                    session,
+                    opened_at: window.opened_at,
+                    ops: window.ops.clone().filter(|_| now.is_some()),
+                });
+            }
+            window.told = now;
+            now.is_some()
+        });
+        unsent
     }
 
     /// Drop every draft belonging to one tag. Drafts are keyed `tag|path`, so
@@ -482,33 +693,6 @@ pub(in crate::app) struct OpenTagRequest {
     pub(in crate::app) float: bool,
 }
 
-/// A request to play or extract a `.sound` a container-source tag only *refers*
-/// to (`sound_looping` tracks, dialogue vocalizations).
-///
-/// On a loose folder the player loads the referenced tag and reads its samples
-/// on the spot. A Campaign Evolved tag has no samples to read: the audio is
-/// reached by walking the referenced tag's own package imports out to Wwise,
-/// which is the app's job, not the field renderer's. So the click is recorded
-/// here and resolved after the frame.
-#[derive(Clone)]
-pub(in crate::app) struct CeSoundRefRequest {
-    pub(in crate::app) group_tag: u32,
-    /// The reference as stored in the tag (Halo-relative, `\`-separated).
-    pub(in crate::app) reference: String,
-    /// Label for the player's status line.
-    pub(in crate::app) label: String,
-    /// Extract every permutation to a chosen folder instead of playing one.
-    pub(in crate::app) extract: bool,
-    /// The player clip a play is for, carried to the play it becomes.
-    pub(in crate::app) clip: Option<String>,
-    /// Decode it for the clip's waveform rather than play it.
-    pub(in crate::app) preview: bool,
-    /// Where a play starts, in seconds: a click on a previewed timeline.
-    /// Carried with the play, as a separate seek would reach the audio queue
-    /// before the play this request becomes, and be lost.
-    pub(in crate::app) start: Option<f64>,
-}
-
 /// Read-only tag catalog exposed to reference pickers for sources whose tags do
 /// not exist as ordinary files. The group tree's indices address `entries`.
 #[derive(Clone, Copy)]
@@ -677,10 +861,6 @@ pub(in crate::app) fn field_widget_id(
 /// it stands (read once a pane), the language and Campaign Evolved media they
 /// play from, and where their Play/Stop requests go. Only the players read it.
 pub(in crate::app) struct SoundContext<'a> {
-    /// The kit's open documents while Show Unsaved Edits is on. A level reads
-    /// the lighting tags among them in place of their files, and its sound
-    /// plan the tags that pose what sounds hang on.
-    pub(in crate::app) pose_documents: Option<&'a std::collections::HashMap<String, crate::core::document::TagDocument>>,
     /// Current playback volume (linear: 1.0 is as recorded, up to the audio
     /// layer's limit of 10), for the sound-player slider.
     pub(in crate::app) volume: f32,
@@ -710,9 +890,10 @@ pub(in crate::app) struct SoundContext<'a> {
     /// already walked out through its package imports. `None` for every other
     /// game; `Some` but empty for a tag that binds to no event.
     pub(in crate::app) ce: Option<&'a crate::core::source::ce_audio::CeSoundBinding>,
-    /// The container source's `Paks` directory, where the legacy `.pak`
-    /// containers holding Campaign Evolved's Wwise media live.
-    pub(in crate::app) ce_paks_root: Option<&'a Path>,
+    /// The Campaign Evolved source's containers and package index, by which a
+    /// row finds and plays a sound it only refers to. `None` for every other
+    /// game.
+    pub(in crate::app) ce_sounds: Option<&'a CeSounds>,
     /// The Sound Player's About was pressed.
     pub(in crate::app) help_requested: bool,
 }
@@ -723,7 +904,6 @@ impl<'a> SoundContext<'a> {
     /// requests go to `requests`.
     pub(in crate::app) fn idle(requests: super::audio::SoundRequests<'a>) -> Self {
         Self {
-            pose_documents: None,
             volume: 1.0,
             speed: 1.0,
             playback: None,
@@ -734,7 +914,7 @@ impl<'a> SoundContext<'a> {
             status: None,
             language: None,
             ce: None,
-            ce_paks_root: None,
+            ce_sounds: None,
             help_requested: false,
         }
     }
@@ -756,11 +936,6 @@ pub(in crate::app) struct EditOutputs {
     /// Set when the user extracts sound audio to disk (per-perm or whole-tag);
     /// the app drains it to decode + write the files.
     pub(in crate::app) sound_extract_request: Option<crate::app::export::sound_extract::ExtractRequest>,
-    /// Set when a player that only holds a `.sound` *reference* (sound_looping,
-    /// dialogue) is asked to play or extract one on a container source. The
-    /// referenced tag carries no audio itself, so the app resolves the
-    /// reference's own Wwise binding after rendering rather than here.
-    pub(in crate::app) ce_sound_ref_request: Option<CeSoundRefRequest>,
     /// Set when the user clicks "Import" on a geometry tag-reference row.
     pub(in crate::app) tool_import: Option<ToolImportRequest>,
     /// Set when the user clicks a color swatch on a value row; the caller hoists
@@ -786,30 +961,21 @@ pub(in crate::app) struct EditOutputs {
     /// A string-list row copy or paste, which the pane turns into a command
     /// against its document after the draw.
     pub(in crate::app) string_row_request: Option<super::string_row_clipboard::RowRequest>,
-    /// Edits the scenario tab built as whole actions (P3-B): each is one
-    /// undo step with its label, applied after the pane's own ops.
-    pub(in crate::app) labelled_steps: Vec<(
-        &'static str,
-        DeferredOps,
-        Vec<blam_sim::scenario::scenario_subjects::SubjectRef>,
-    )>,
-    /// The scenario tab's steps in other open documents (a resource tag
-    /// holding the moved placement): each one undo step in that document,
-    /// refused if its blocks changed shape since `opened_at`.
-    pub(in crate::app) labelled_steps_elsewhere: Vec<ElsewhereStep>,
-    /// Tags the scenario tab needs open to write into, `(group name, tag
-    /// path)`: held for the tab (and read) after the draw, as a Material
-    /// Editor holds its shader.
-    pub(in crate::app) hold_documents: Vec<(String, String)>,
+    /// Edits the scenario tab built as whole actions, each applied after the
+    /// pane's own ops (see [`LabelledStep`]).
+    pub(in crate::app) labelled_steps: Vec<LabelledStep>,
+    /// Tags the page needs open to write into (the scenario, and the resource
+    /// tags holding its placements): read and held for it after the draw, as
+    /// a Material Editor holds its shader.
+    pub(in crate::app) hold_documents: Vec<TagKey>,
 }
 
-/// One labelled step for another open document (see
-/// [`EditOutputs::labelled_steps_elsewhere`]).
-pub(in crate::app) struct ElsewhereStep {
-    pub(in crate::app) tag_key: String,
-    pub(in crate::app) opened_at: crate::core::document::LayoutStamp,
+/// One undo step with one label over all its documents, applied after the
+/// pane's own ops. A document is refused if its blocks changed shape since
+/// its [`LayoutStamp`], and then none of them is changed.
+pub(in crate::app) struct LabelledStep {
     pub(in crate::app) label: &'static str,
-    pub(in crate::app) ops: DeferredOps,
+    pub(in crate::app) documents: Vec<(TagKey, LayoutStamp, DeferredOps)>,
 }
 
 /// What a [`FieldEditContext`]'s string-list editor reads and sets. The
@@ -912,10 +1078,16 @@ pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) tag_reference_catalog: Option<TagReferenceCatalog<'a>>,
     pub(in crate::app) status: Option<&'a mut Status>,
     pub(in crate::app) editable: bool,
-    /// The kit's open tags, by reference: the shader grid reads a template
-    /// open in another tab with its unsaved edits. `None` where there are
-    /// none to look in.
-    pub(in crate::app) open_tags: Option<&'a dyn OpenTags>,
+    /// The kit's open tags, by reference: a row or a level that writes into
+    /// another tag finds its open document here. `None` where there are none
+    /// to look in.
+    pub(in crate::app) open_tags: Option<&'a dyn OpenTagLookup>,
+    /// The app's thumbnails: bitmap hovers, reference boxes and shader rows
+    /// take their pictures here.
+    pub(in crate::app) thumbnails: &'a Thumbnails,
+    /// The page's reader, with the unsaved edits it shows. `None` for a view
+    /// without a kit, which reads no other tag.
+    pub(in crate::app) tags: Option<&'a TagKit>,
     /// The tag's writer can only patch values in place: its string_ids,
     /// references and block counts are fixed, even in expert mode.
     pub(in crate::app) structure_locked: bool,
@@ -948,10 +1120,9 @@ pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) block_clipboard: Option<&'a BlockClipboard>,
     /// Which rows show, open and are marked (see [`RowsView`]).
     pub(in crate::app) rows: RowsView<'a>,
-    /// The tag being drawn, for string editors' menus: the tag itself, its
-    /// path in the kit's tags folder (`\`-separated, no extension), a stamp
-    /// that changes with every edit to it, and the kit it came from (to open
-    /// the other tags a menu reads). `None` outside a tag pane.
+    /// The tag being drawn, for string editors' menus: its entry, and the
+    /// menus made for its fields. `None` outside a tag pane and in a view
+    /// without a kit.
     pub(in crate::app) string_editor_tag: Option<super::fields::string_editors::EditedTag<'a>>,
     /// The definitions lookups the rows share, resolved once per context
     /// rather than once per row (see [`DefinitionLookups`]).
@@ -1364,12 +1535,15 @@ impl<'a> FieldEditContext<'a> {
     /// A context that edits nothing: `editable` off, every optional input
     /// absent, and every request written into `sinks`, which the caller drops.
     /// Callers set what their view does have (a root, names, a filter) on the
-    /// result.
+    /// result; one that sets `tags` sets the app's `thumbnails` with them.
     pub(in crate::app) fn read_only(
         sinks: &'a mut EditSinks,
         view_scope: &'a str,
         tag_key: &'a str,
     ) -> Self {
+        // Without a kit's reader nothing can be asked of it.
+        static NO_THUMBNAILS: std::sync::LazyLock<Thumbnails> =
+            std::sync::LazyLock::new(|| Thumbnails::new(&egui::Context::default()));
         Self {
             view_scope,
             kit: None,
@@ -1386,6 +1560,8 @@ impl<'a> FieldEditContext<'a> {
             status: None,
             editable: false,
             open_tags: None,
+            thumbnails: &NO_THUMBNAILS,
+            tags: None,
             structure_locked: false,
             index_targets: Some(Arc::new(Default::default())),
             expert_mode: false,
@@ -1489,6 +1665,32 @@ impl<'a> FieldEditContext<'a> {
     }
 }
 
+/// Add `ops` to `into`, after what it holds. The block-index targets are not
+/// taken: whoever applies the edits loads them.
+fn append_ops(into: &mut DeferredOps, ops: DeferredOps) {
+    let DeferredOps {
+        pending,
+        block_ops,
+        shader_ops,
+        shader_param_ops,
+        h2_shader_param_ops,
+        model_variant_ops,
+        function_data_ops,
+        string_list_ops,
+        objective_ops,
+        index_targets: _,
+    } = ops;
+    into.pending.extend(pending);
+    into.block_ops.extend(block_ops);
+    into.shader_ops.extend(shader_ops);
+    into.shader_param_ops.extend(shader_param_ops);
+    into.h2_shader_param_ops.extend(h2_shader_param_ops);
+    into.model_variant_ops.extend(model_variant_ops);
+    into.function_data_ops.extend(function_data_ops);
+    into.string_list_ops.extend(string_list_ops);
+    into.objective_ops.extend(objective_ops);
+}
+
 impl FieldEditContext<'_> {
     /// Whether `meta`'s field can be changed here: the tag must be editable,
     /// and a field the definitions mark read-only needs expert mode.
@@ -1499,29 +1701,10 @@ impl FieldEditContext<'_> {
     /// Queue `ops`, as a row's own commit does: the same ops a
     /// [`DraftCommit`] builds when the row cannot commit itself.
     pub(in crate::app) fn push_ops(&mut self, ops: DeferredOps) {
-        let DeferredOps {
-            pending,
-            block_ops,
-            shader_ops,
-            shader_param_ops,
-            h2_shader_param_ops,
-            model_variant_ops,
-            function_data_ops,
-            string_list_ops,
-            objective_ops,
-            index_targets: _,
-        } = ops;
         // Function-data writes come only from the function popup, never from
         // a text row.
-        debug_assert!(function_data_ops.is_empty());
-        self.ops.pending.extend(pending);
-        self.ops.block_ops.extend(block_ops);
-        self.ops.shader_ops.extend(shader_ops);
-        self.ops.shader_param_ops.extend(shader_param_ops);
-        self.ops.h2_shader_param_ops.extend(h2_shader_param_ops);
-        self.ops.model_variant_ops.extend(model_variant_ops);
-        self.ops.string_list_ops.extend(string_list_ops);
-        self.ops.objective_ops.extend(objective_ops);
+        debug_assert!(ops.function_data_ops.is_empty());
+        append_ops(self.ops, ops);
     }
 
     /// The key a field's text buffers and drafts are kept under: this tag's
@@ -1833,6 +2016,70 @@ mod tests {
         drafts.forget_commit("tag|path");
         assert!(drafts.take_uncommitted(DraftFlush::All).is_empty());
         assert!(drafts.draft_mut("tag|path", "old").changed, "the change waits for its row");
+    }
+
+    /// The previews are told what a changed row would write once per text and
+    /// per content of its tag, and once more when it is taken back; the row
+    /// itself stays uncommitted throughout.
+    #[test]
+    fn changed_rows_are_told_once_and_taken_back() {
+        let mut drafts = EditDrafts::default();
+        let stamp = |revision| Some(ContentStamp { document: 1, revision });
+        let type_text = |drafts: &mut EditDrafts, text: &str| {
+            let draft = drafts.draft_mut("tag|path", "old");
+            draft.text = text.to_owned();
+            draft.changed = true;
+            draft.keep_commit(|| {
+                DraftCommit::new("tag", vec!["tag|path".to_owned()], |texts| {
+                    if texts[0].is_empty() {
+                        return Err("empty".to_owned());
+                    }
+                    let edit = PendingFieldEdit { path: "path".to_owned(), input: texts[0].to_owned() };
+                    Ok(DeferredOps { pending: vec![edit], ..DeferredOps::default() })
+                })
+            });
+        };
+        assert!(drafts.live("tag").is_none() && drafts.unsent("tag", stamp(1)).is_none());
+
+        type_text(&mut drafts, "1");
+        let (first, ops) = drafts.live("tag").expect("a changed row");
+        assert_eq!(ops.pending[0].input, "1");
+        let (session, sent) = drafts.unsent("tag", stamp(1)).expect("not told yet");
+        assert!(sent.is_some());
+        assert!(drafts.unsent("tag", stamp(1)).is_none(), "told already");
+        assert!(drafts.unsent("tag", stamp(2)).is_some_and(|(again, ops)| again == session && ops.is_some()));
+
+        type_text(&mut drafts, "12");
+        assert!(drafts.live("tag").is_some_and(|(number, _)| number > first));
+        assert!(drafts.unsent("tag", stamp(2)).is_some_and(|(again, ops)| again == session && ops.is_some()));
+
+        type_text(&mut drafts, "");
+        assert!(drafts.live("tag").is_none(), "it does not parse");
+        assert!(drafts.unsent("tag", stamp(2)).is_some_and(|(again, ops)| again == session && ops.is_none()));
+        assert!(drafts.unsent("tag", stamp(2)).is_none());
+        assert!(drafts.draft_mut("tag|path", "old").changed);
+    }
+
+    /// A window's draft is told once per content of its tag, and taken back
+    /// once the window is gone, however it went.
+    #[test]
+    fn a_closed_windows_draft_is_taken_back() {
+        let mut drafts = EditDrafts::default();
+        let content = |revision| move |_: &str| Some(ContentStamp { document: 1, revision });
+        drafts.set_window(7, "tag".to_owned(), None, Arc::new(DeferredOps::default()));
+        let told = |unsent: Vec<UnsentDraft>| unsent.iter().map(|draft| (draft.session, draft.ops.is_some())).collect::<Vec<_>>();
+        assert_eq!(told(drafts.unsent_windows(&[7], content(1))), [(7, true)]);
+        assert!(drafts.unsent_windows(&[7], content(1)).is_empty());
+        assert_eq!(told(drafts.unsent_windows(&[7], content(2))), [(7, true)], "the tag was edited");
+        assert_eq!(told(drafts.unsent_windows(&[8], content(2))), [(7, false)], "another took its place");
+        assert!(drafts.unsent_windows(&[8], content(2)).is_empty());
+
+        // Back at the tag's own color while still open.
+        drafts.set_window(8, "tag".to_owned(), None, Arc::new(DeferredOps::default()));
+        assert_eq!(told(drafts.unsent_windows(&[8], content(2))), [(8, true)]);
+        drafts.clear_window(8);
+        assert_eq!(told(drafts.unsent_windows(&[8], content(2))), [(8, false)]);
+        assert!(drafts.unsent_windows(&[8], content(2)).is_empty());
     }
 
     /// Rows keep their places below the content's top through scrolling and

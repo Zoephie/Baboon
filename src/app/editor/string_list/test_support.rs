@@ -65,8 +65,8 @@ pub(super) struct Panel {
     /// A reload replaces the document but keeps the pane's scope.
     pub(super) document_revision: u64,
     pub(super) content_revision: u64,
-    pub(super) kit_generation: u64,
-    pub(super) render_method_epoch: u64,
+    /// What another tag's page is built from ([`DrawRevision::inputs`]).
+    pub(super) inputs: u64,
     pub(super) scope: &'static str,
     /// The id of string 0's English text box.
     pub(super) text_id: Option<egui::Id>,
@@ -113,8 +113,7 @@ impl Panel {
             time: 0.0,
             document_revision: 1,
             content_revision: 1,
-            kit_generation: 1,
-            render_method_epoch: 1,
+            inputs: 1,
             scope: "test",
             text_id: None,
             find_marks: None,
@@ -132,7 +131,7 @@ impl Panel {
         let mut selected = BTreeSet::new();
         let mut row_request = None;
         let document_revision=self.document_revision;
-        let revision=DrawRevision{document:document_revision,edit:self.content_revision,kit_generation:self.kit_generation,render_method_epoch:self.render_method_epoch};
+        let revision=DrawRevision{document:document_revision,edit:self.content_revision,inputs:self.inputs};
         let scope=self.scope;
         let (tag, sinks, editable, checkboxes, wrap_text) = (&self.tag, &mut self.sinks, self.editable, &mut self.checkboxes, &mut self.wrap_text);
         let find_marks = &self.find_marks;

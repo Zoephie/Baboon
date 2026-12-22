@@ -4,7 +4,7 @@ use blam_tags::render_method::{
 BitmapAddressMode, BitmapComparisonFunction, BitmapFilterMode, RenderMethodDefinitionCategory,
 RenderMethodDefinitionCategoryOption, RenderMethodParameterType,
 };
-use blam_tags::{Enum, TagFieldData, TagReferenceData};
+use blam_tags::{Enum, TagFieldData, TagLoadError, TagName, TagReferenceData};
 
 // The Halo 3 shader grid, drawn headless over a synthetic shader.
 //
@@ -12,7 +12,7 @@ use blam_tags::{Enum, TagFieldData, TagReferenceData};
 // with one row the way a user would, and checks the deferred op the row
 // raised and what applying it does to the tag. Nothing is read off disk:
 // the shader comes from the definitions, and its render method definition
-// and options are put straight into the caches the grid reads them from.
+// and options are put straight into the forms the grid is built from.
 
 const GAME: &str = "halo3_mcc";
 
@@ -59,12 +59,11 @@ fn synthetic_shader(game: &str, categories: usize) -> TagFile {
     tag
 }
 
-/// The definition and option caches a shader grid reads, by tag path:
-/// `categories` categories of two options each; every option declares one
-/// parameter of each kind in [`KINDS`], named `p{category}_{kind index}`.
-fn render_method_caches(categories: usize) -> RenderMethodCaches {
-    let mut rmdf = HashMap::new();
-    let mut rmop = HashMap::new();
+/// The definition and options a shader grid is built from: `categories`
+/// categories of two options each; every option declares one parameter of
+/// each kind in [`KINDS`], named `p{category}_{kind index}`.
+fn grid_forms(categories: usize) -> GridForms {
+    let mut forms = GridForms::default();
     let mut definition_categories = Vec::new();
     for category in 0..categories {
         let mut options = Vec::new();
@@ -100,9 +99,9 @@ fn render_method_caches(categories: usize) -> RenderMethodCaches {
                     help_text: String::new(),
                 })
                 .collect();
-            rmop.insert(
-                format!("rmop:{option_path}"),
-                Some(Arc::new(RenderMethodOption {
+            forms.options.insert(
+                TagName::new(&option_path),
+                Ok(Arc::new(RenderMethodOption {
                     parameters,
                     filter_mode_names: Vec::new(),
                     address_mode_names: Vec::new(),
@@ -116,9 +115,9 @@ fn render_method_caches(categories: usize) -> RenderMethodCaches {
             options,
         });
     }
-    rmdf.insert(
-        "rmdf:shaders\\grid".to_owned(),
-        Some(Arc::new(RenderMethodDefinition {
+    forms.definitions.insert(
+        TagName::new("shaders\\grid"),
+        Ok(Arc::new(RenderMethodDefinition {
             global_options_path: String::new(),
             categories: definition_categories,
             shared_pixel_shaders_path: String::new(),
@@ -128,7 +127,13 @@ fn render_method_caches(categories: usize) -> RenderMethodCaches {
             ..Default::default()
         })),
     );
-    RenderMethodCaches { rmdf, rmop, ..RenderMethodCaches::default() }
+    forms
+}
+
+/// What the grid of `tag` needs of `game`'s kit at `root`.
+fn kit_forms(root: &Path, game: GameId, tag: &TagFile, group: u32) -> GridForms {
+    let tags = crate::core::source::store::loose_tags(root, game, crate::core::test_kits::definitions());
+    load_grid_forms(&tags, tag, group)
 }
 
 /// What one frame painted: each text with its screen rectangle.
@@ -137,7 +142,7 @@ type Painted = Vec<(String, egui::Rect)>;
 /// The channels the grid records its controls' rects under.
 const TEST_RECT_CHANNELS: [&str; 3] = ["shader_clear_test_rects", "shader_options_test_rects", "shader_lock_test_rects"];
 
-/// The shader pane, without the rest of the app: the document, the caches,
+/// The shader pane, without the rest of the app: the document, its forms,
 /// the popups the grid opens, and the ops it raised since the last apply.
 struct Grid {
     /// Draws the frames: a 1400×2400 focused screen at 60 frames a second.
@@ -146,8 +151,7 @@ struct Grid {
     revision: u64,
     entry: TagEntry,
     names: TagNameIndex,
-    source: TagSource,
-    caches: RenderMethodCaches,
+    forms: GridForms,
     shader_models: ShaderModelCache,
     buffers: EditDrafts,
     ops: DeferredOps,
@@ -179,12 +183,8 @@ impl Grid {
             group_name: None,
             location: TagEntryLocation::LooseFile(path),
         };
+        grid.forms = kit_forms(&root, game_id, &tag, grid.entry.group_tag);
         grid.doc = TagDocument::clean(tag);
-        grid.source = TagSource::LooseFolder {
-            root,
-            game: Some(game_id),
-            definitions_root: locate_definitions_root(),
-        };
         grid.game = game;
         Some(grid)
     }
@@ -195,7 +195,6 @@ impl Grid {
 
     /// [`Grid::new`] over a shader from `game`'s definitions.
     fn new_in(game: &'static str, categories: usize) -> Self {
-        let caches = render_method_caches(categories);
         let shader = synthetic_shader(game, categories);
         let ctx = egui::Context::default();
         ctx.set_fonts(foundation_fonts());
@@ -215,10 +214,7 @@ impl Grid {
             doc: TagDocument::clean(shader),
             revision: 1,
             names: TagNameIndex::load_from_definitions(&locate_definitions_root()),
-            source: TagSource::SingleFile {
-                path: PathBuf::from("grid-synthetic"),
-            },
-            caches,
+            forms: grid_forms(categories),
             shader_models: ShaderModelCache::default(),
             buffers: EditDrafts::default(),
             ops: DeferredOps::default(),
@@ -247,8 +243,7 @@ impl Grid {
             revision,
             entry,
             names,
-            source,
-            caches,
+            forms,
             shader_models,
             buffers,
             ops,
@@ -285,12 +280,11 @@ impl Grid {
                         revision: DrawRevision { document: *revision, ..DrawRevision::default() },
                         entry,
                         names,
-                        source: Some(source),
                         source_game: None,
                     },
                     &mut ShaderPageState {
                         shader_models,
-                        render_methods: caches,
+                        forms,
                         color_popup,
                         function_popup,
                     },
@@ -900,6 +894,33 @@ fn bitmap_optional_arguments_can_be_added_from_the_row_options_button() {
 }
 
 #[test]
+fn a_grid_retained_while_it_waits_for_forms_cannot_edit_old_rows() {
+    let mut grid = Grid::new(1);
+    grid.idle(2);
+    let override_button = grid.find("Override Default", 0);
+    grid.doc.test_edit(|tag| {
+        tag.root_mut()
+            .field_path_mut("render_method/definition")
+            .unwrap()
+            .set(TagFieldData::TagReference(TagReferenceData {
+                group_tag_and_name: Some((u32::from_be_bytes(*b"rmdf"), "shaders\\replacement".to_owned())),
+            }))
+            .unwrap();
+    });
+    grid.revision += 1;
+    grid.idle(2);
+    assert!(grid.count("p0_0") > 0, "the old rows are still visible");
+    grid.click_at(override_button.center());
+    assert!(grid.ops.is_empty(), "the retained grid must not write to the changed tag");
+
+    let definition = grid.forms.definitions[&TagName::new("shaders\\grid")].as_ref().unwrap().clone();
+    grid.forms.definitions.insert(TagName::new("shaders\\replacement"), Ok(definition));
+    grid.idle(2);
+    grid.click("Override Default", 0);
+    assert!(!grid.ops.is_empty(), "the current grid is editable when its forms arrive");
+}
+
+#[test]
 fn removing_a_custom_bitmap_argument_can_be_cancelled_and_preserves_other_arguments() {
     let mut grid = Grid::new(1);
     grid.idle(2);
@@ -1052,7 +1073,7 @@ fn option_switch_keeps_unused_function_values_until_clear_removes_the_parameter(
     grid.click_at(rightmost_on_row(&grid, "p0_2", "range:").center());
     grid.apply();
     let saved = RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters[0].animated_parameters[0].function.as_ref().unwrap().to_bytes();
-    let option = grid.caches.rmop.get_mut("rmop:shaders\\grid_options\\cat0_opt1").unwrap().as_mut().unwrap();
+    let option = grid.forms.options.get_mut("shaders\\grid_options\\cat0_opt1").unwrap().as_mut().unwrap();
     Arc::make_mut(option).parameters.retain(|parameter| parameter.parameter_name != "p0_2");
     grid.ops.pending.push(PendingFieldEdit { path: "render_method/options[0]/short".to_owned(), input: "1".to_owned() });
     grid.apply();
@@ -1178,8 +1199,8 @@ fn known_unused_fields_resolve_to_categories_in_h3_and_reach_kits() {
         let path = root.join(relative);
         if !path.exists() { eprintln!("skipping: {} not found", path.display()); continue; }
         let tag = TagFile::read(&path).unwrap();
-        let source = TagSource::LooseFolder { root, game: Some(game), definitions_root: locate_definitions_root() };
-        let model = build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut RenderMethodCaches::default(), None).unwrap();
+        let forms = kit_forms(&root, game, &tag, tag.header.group_tag);
+        let model = build_shader_editor_model(&tag, tag.header.group_tag, &forms).unwrap();
         let unused = model.unused_parameters.iter().find(|parameter| parameter.name == name).unwrap();
         assert_eq!(unused.category.as_deref(), Some(category), "{relative}: {name}");
         assert!(model.sections.iter().any(|section| section.title == category));
@@ -1192,10 +1213,10 @@ fn ambiguous_unused_parameter_keeps_the_fallback_section() {
     grid.idle(2);
     grid.click_at(rightmost_on_row(&grid, "p0_2", "Override Default").center());
     grid.apply();
-    let copied = grid.caches.rmop.get("rmop:shaders\\grid_options\\cat0_opt0").unwrap().as_ref().unwrap().parameters.iter().find(|parameter| parameter.parameter_name == "p0_2").unwrap().clone();
-    let other_category = grid.caches.rmop.get_mut("rmop:shaders\\grid_options\\cat1_opt1").unwrap().as_mut().unwrap();
+    let copied = grid.forms.options.get("shaders\\grid_options\\cat0_opt0").unwrap().as_ref().unwrap().parameters.iter().find(|parameter| parameter.parameter_name == "p0_2").unwrap().clone();
+    let other_category = grid.forms.options.get_mut("shaders\\grid_options\\cat1_opt1").unwrap().as_mut().unwrap();
     Arc::make_mut(other_category).parameters.push(copied);
-    let selected = grid.caches.rmop.get_mut("rmop:shaders\\grid_options\\cat0_opt1").unwrap().as_mut().unwrap();
+    let selected = grid.forms.options.get_mut("shaders\\grid_options\\cat0_opt1").unwrap().as_mut().unwrap();
     Arc::make_mut(selected).parameters.retain(|parameter| parameter.parameter_name != "p0_2");
     grid.ops.pending.push(PendingFieldEdit { path: "render_method/options[0]/short".to_owned(), input: "1".to_owned() });
     grid.apply();
@@ -1210,11 +1231,13 @@ fn missing_option_definitions_do_not_mark_parameters_unused() {
     grid.idle(2);
     grid.click_at(rightmost_on_row(&grid, "p0_2", "Override Default").center());
     grid.apply();
-    grid.caches.rmop.insert("rmop:shaders\\grid_options\\cat0_opt0".to_owned(), None);
+    let missing = TagLoadError::NotFound { file: "shaders\\grid_options\\cat0_opt0.render_method_option".to_owned() };
+    grid.forms.options.insert(TagName::new("shaders\\grid_options\\cat0_opt0"), Err(missing));
     grid.revision += 1;
     grid.idle(2);
     assert_eq!(grid.count("UNUSED PARAMETERS"), 0);
     assert_eq!(grid.parameters().len(), 1);
+    assert!(grid.texts().iter().any(|text| text.contains("cat0_opt0")), "the grid says what is missing");
 }
 
 #[test]
@@ -1633,10 +1656,12 @@ fn a_halo_4_material_lists_its_shaders_parameters() {
     assert_eq!(grid.count("UNUSED PARAMETERS"), 1);
     assert_eq!(grid.count("diffuse_alpha"), 1);
     assert_eq!(grid.count("MATERIAL PROPERTIES"), 1);
-    // The material's own fields, as its layout has them.
-    for label in ["physics material name", "alpha blend mode", "sort layer", "flags"] {
+    // The material's own fields. Its definition marks `flags!` for expert
+    // mode, which this grid is not in.
+    for label in ["physics material name", "alpha blend mode", "sort layer"] {
         assert_eq!(grid.count(label), 1, "{label}: {:?}", grid.texts());
     }
+    assert_eq!(grid.count("flags"), 0, "{:?}", grid.texts());
     // The three the material doesn't override offer to.
     assert_eq!(grid.count("Override Default"), 3, "{:?}", grid.texts());
 }
@@ -1734,8 +1759,7 @@ fn every_halo_4_kit_material_builds_a_grid_whose_edits_resolve() {
         eprintln!("skipping: set BLAM_TEST_H4EK");
         return;
     }
-    let source = TagSource::LooseFolder { root: root.clone(), game: Some(GameId::Halo4), definitions_root: locate_definitions_root() };
-    let mut templates = H2TemplateCache::default();
+    let tags = crate::core::source::store::loose_tags(&root, GameId::Halo4, crate::core::test_kits::definitions());
     let (mut built, mut unread, mut paths) = (0, 0, 0);
     let mut failures = Vec::new();
     let mut stack = vec![root];
@@ -1753,7 +1777,8 @@ fn every_halo_4_kit_material_builds_a_grid_whose_edits_resolve() {
                 unread += 1;
                 continue;
             };
-            let Some(model) = build_material_tag_editor_model(&tag, tag.header.group_tag, Some(&source), &mut templates, None) else {
+            let forms = load_grid_forms(&tags, &tag, tag.header.group_tag);
+            let Some(model) = build_material_editor_model(&tag, tag.header.group_tag, &forms) else {
                 failures.push(format!("{}: no grid", path.display()));
                 continue;
             };
@@ -1787,7 +1812,7 @@ fn every_halo_4_kit_material_builds_a_grid_whose_edits_resolve() {
 fn halo_2_anniversary_materials_take_the_grid() {
     use crate::app::loose_fixture::{definition, group_tag, set_reference};
     {
-        let (game, game_id) = ("halo2amp_mcc", Some(GameId::Halo2Amp));
+        let game = "halo2amp_mcc";
         let root = crate::core::test_kits::unique_temp_dir(&format!("material-grid-{game}"));
         let write = |rel: &str, group: &str, edit: &dyn Fn(&mut TagFile)| {
             let mut tag = TagFile::new(definition(game, group)).unwrap_or_else(|error| panic!("{game} {group}: {error}"));
@@ -1815,9 +1840,9 @@ fn halo_2_anniversary_materials_take_the_grid() {
         let material = write("objects/thing", "material", &|tag| {
             set_reference(tag, "material shader", group_tag(game, "material_shader"), "shaders\\tint");
         });
-        let source = TagSource::LooseFolder { root: root.clone(), game: game_id, definitions_root: locate_definitions_root() };
         let tag = TagFile::read(&material).unwrap();
-        let model = build_material_tag_editor_model(&tag, u32::from_be_bytes(*b"mat "), Some(&source), &mut H2TemplateCache::default(), None)
+        let group = u32::from_be_bytes(*b"mat ");
+        let model = build_material_editor_model(&tag, group, &kit_forms(&root, GameId::Halo2Amp, &tag, group))
             .unwrap_or_else(|| panic!("{game}: a grid"));
         let row = model
             .sections
@@ -1833,7 +1858,7 @@ fn halo_2_anniversary_materials_take_the_grid() {
             &mut document,
             shader_context_action_ops(&shader_function_action(target, constant_color_function_data(1.0, 0.0, 0.0, 1.0))),
             "test",
-            game_id,
+            Some(GameId::Halo2Amp),
         );
         let root_struct = document.tag().root();
         let parameters = root_struct.field("material parameters").and_then(|field| field.as_block()).unwrap();

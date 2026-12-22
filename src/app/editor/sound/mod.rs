@@ -2,6 +2,13 @@
 //! It owns tag-editor presentation and deferred edit construction; source loading and application lifecycle coordination belong elsewhere.
 
 use super::*;
+use crate::app::audio::ClipSource;
+use crate::app::export::sound_extract::{ExtractFolder, ExtractSound};
+use crate::core::source::ce_audio::{CeSounds, tag_package_for_rel_path};
+use blam_sim::sound::sound_definitions::SoundDefinition;
+use blam_sim::sound::sound_media::InlineCodec;
+use blam_sim::tag_files::TagKit;
+use blam_tags_definitions::runtime::TagReference;
 
 mod h2;
 pub(in crate::app) use h2::*;
@@ -14,7 +21,7 @@ pub(in crate::app) use mini_player::{
 };
 #[cfg(test)]
 pub(super) use player::clip_selection_id;
-pub(in crate::app) use player::{forget_closed_players, forget_unplayable_previews};
+pub(in crate::app) use player::forget_unplayable_previews;
 use player::*;
 use std::fmt::Write as _;
 mod classes;
@@ -37,5 +44,13 @@ mod looping;
 pub(in crate::app) use looping::*;
 mod material_effects;
 pub(in crate::app) use material_effects::*;
+
+/// Forget what each closed tab's page and player kept, once `is_open` says
+/// the tab is gone. Run every frame, so every way a tab closes counts.
+pub(in crate::app) fn forget_closed_players(ctx: &egui::Context, is_open: impl Fn(&str) -> bool) {
+    forget_closed_pages(ctx, &is_open);
+    player::forget_closed_players(ctx, is_open);
+}
+
 #[cfg(test)]
 mod tests;

@@ -19,6 +19,8 @@ use super::*;
 use crate::app::ui_kit::wheel::{combo_scroll_next_index, dropdown_wheel_step};
 use crate::app::editor::dialogs::ShaderSwitchTarget;
 use crate::app::model_preview::material_editor::{EditorMaterial, MaterialKey, editor_materials_of};
+use blam_render::main::preview_load::LoadedPreview;
+use blam_sim::objects::object_placement::ObjectIndex;
 use super::held_card::{self, HeldCard, lookup_generation_moved};
 
 /// What the Material Editor asks the app for.
@@ -59,28 +61,20 @@ impl Baboon {
                         .caches
                         .model_previews
                         .get(&preview)
-                        .and_then(|state| state.material_live.render_model.as_ref()?.key.clone().ok());
+                        .and_then(|tab| tab.object.material_live.render_model.as_ref()?.key.clone().ok());
                     let keep: Vec<&str> = std::iter::once(key.as_str()).chain(render_model.as_deref()).collect();
-                    self.release_documents_held_by_preview(index, kit, &preview, &keep);
+                    self.release_for_card(index, HeldCard::Materials, &preview, &keep);
                     self.hold_for_card(index, key, &preview, ctx);
                 }
                 // The card draws the shader with its own group's docs; the
                 // pane's are the previewed model's.
                 let docs = result.as_ref().ok().and_then(|key| self.docs_for_card(index, key));
-                let file = result.as_ref().ok().and_then(|key| match &self.model.entry_for_key_in(index, key)?.location {
-                    TagEntryLocation::LooseFile(path) => Some(path.clone()),
-                    _ => None,
-                });
-                if let Some(state) = self.views[kit].caches.model_previews.get_mut(&preview) {
-                    // The preview keeps it up to date itself from now on:
-                    // saving it, or editing it, needs no load.
-                    if let Some(file) = &file {
-                        state.reads.mark_live(file);
-                    }
+                if let Some(tab) = self.views[kit].caches.model_previews.get_mut(&preview) {
+                    let live = &mut tab.object.material_live;
                     if let Some((key, docs)) = docs {
-                        state.material_live.docs.insert(key, docs);
+                        live.docs.insert(key, docs);
                     }
-                    state.material_live.documents.insert(material, result);
+                    live.documents.insert(material, result);
                 }
             }
             MaterialEditorCommand::HoldRenderModel { kit, preview, group, path } => {
@@ -108,12 +102,11 @@ impl Baboon {
                             .unwrap_or_default();
                     }
                 }
-                if let Some(state) = self.views[kit].caches.model_previews.get_mut(&preview) {
-                    state.material_live.render_model = Some(crate::app::model_preview::material_editor::EditorRenderModel {
+                if let Some(tab) = self.views[kit].caches.model_previews.get_mut(&preview) {
+                    tab.object.material_live.render_model = Some(crate::app::model_preview::material_editor::EditorRenderModel {
                         path,
                         key,
                         allowed,
-                        drawn: crate::app::model_preview::material_editor::DrawnStamp::Unseen,
                     });
                 }
             }
@@ -131,96 +124,31 @@ impl Baboon {
                     pending: paths.iter().map(|path| PendingFieldEdit { path: path.clone(), input: input.clone() }).collect(),
                     ..DeferredOps::default()
                 };
-                // The load drawn now: editing the previewed tag itself starts
-                // the next one as the edit lands.
-                let geometry = self.views[kit].caches.model_previews.get(&preview).and_then(|state| match &state.data {
-                    Some(Ok(data)) => Some(data.geometry_id),
-                    _ => None,
-                });
-                if self.apply_doc_ops(index, &render_model, "Change shader", ops, UndoStep::Own).is_some() {
-                    self.invalidate_tag_caches_in(index, &render_model);
-                    if let Some(state) = self.views[kit].caches.model_previews.get_mut(&preview)
-                        && let (Some(editor), Some(geometry)) = (state.material_editor.as_mut(), geometry)
-                    {
-                        editor.follow_slot = Some((slot, geometry));
-                    }
+                // The world drawn now: editing the previewed tag itself
+                // starts the next load as the edit lands.
+                let world = self.views[kit].caches.model_previews.get(&preview).and_then(shown_world);
+                if self.apply_doc_ops(index, &render_model, "Change shader", ops, UndoStep::Own).is_some()
+                    && let Some(tab) = self.views[kit].caches.model_previews.get_mut(&preview)
+                    && let (Some(editor), Some(world)) = (tab.object.material_editor.as_mut(), world)
+                {
+                    editor.follow_slot = Some((slot, world));
                 }
             }
             MaterialEditorCommand::Release { kit, preview } => {
                 let Some(index) = self.model.kit_index(kit) else {
                     return;
                 };
-                self.release_documents_held_by_preview(index, kit, &preview, &[]);
+                self.release_for_card(index, HeldCard::Materials, &preview, &[]);
                 let render_model_held = |key: &str| {
                     self.model.kits[index].held_documents.get(key).is_some_and(|holders| holders.contains(&preview))
                 };
-                if let Some(state) = self.views[kit].caches.model_previews.get_mut(&preview) {
-                    // A render model left with a switched shader stays held,
-                    // and its changes still load the preview again.
-                    if state.material_live.render_model.as_ref().is_some_and(|model| model.key.as_deref().is_ok_and(|key| !render_model_held(key))) {
-                        state.material_live.render_model = None;
+                if let Some(tab) = self.views[kit].caches.model_previews.get_mut(&preview) {
+                    // A render model left with a switched shader stays held.
+                    let live = &mut tab.object.material_live;
+                    if live.render_model.as_ref().is_some_and(|model| model.key.as_deref().is_ok_and(|key| !render_model_held(key))) {
+                        live.render_model = None;
                     }
                 }
-            }
-        }
-    }
-}
-
-impl Baboon {
-    /// Keep (or, with no `ops`, drop) what a picker the Material Editor of
-    /// `preview` opened would write now: its preview draws it. A draft for a
-    /// document whose layout has moved since the picker opened is dropped,
-    /// as OK would refuse it.
-    pub(in crate::app) fn apply_draft_preview(
-        &mut self,
-        kit: KitId,
-        preview: &str,
-        draft_id: u64,
-        tag_key: String,
-        opened_at: Option<crate::core::document::LayoutStamp>,
-        ops: Option<DeferredOps>,
-    ) {
-        let Some(index) = self.model.kit_index(kit) else { return };
-        let layout = self.model.kits[index].parsed_tags.get(&tag_key).map(TagDocument::layout_stamp);
-        let Some(state) = self.views[kit].caches.model_previews.get_mut(preview) else { return };
-        let live = &mut state.material_live;
-        let seq = live.draft.as_ref().map_or(0, |draft| draft.seq) + 1;
-        live.draft = match ops {
-            Some(ops) if opened_at.is_none_or(|stamp| Some(stamp) == layout) => Some(
-                crate::app::model_preview::material_editor::DraftPreview {
-                    draft_id,
-                    document: tag_key,
-                    ops,
-                    layout_stamp: opened_at,
-                    seq,
-                },
-            ),
-            // Gone, or another picker's: only its own picker clears a draft.
-            None if live.draft.as_ref().is_some_and(|draft| draft.draft_id != draft_id) => live.draft.take(),
-            _ => None,
-        };
-    }
-}
-
-impl Baboon {
-    /// Let go of the clean documents `preview` holds, other than `keep`, and
-    /// have the preview watch the files of those it let go of again: a
-    /// document it no longer holds is no longer kept up to date for it, so
-    /// its file being `Live` left a change on disk unseen. Picking another
-    /// material and closing the card both come here.
-    fn release_documents_held_by_preview(&mut self, index: usize, kit: KitId, preview: &str, keep: &[&str]) {
-        let released = self.release_for_card(index, HeldCard::Materials, preview, keep);
-        let kit_state = &self.model.kits[index];
-        let released: Vec<PathBuf> = released
-            .iter()
-            .filter_map(|key| match &kit_state.entry_for_key(key)?.location {
-                TagEntryLocation::LooseFile(path) => Some(path.clone()),
-                _ => None,
-            })
-            .collect();
-        if let Some(state) = self.views[kit].caches.model_previews.get_mut(preview) {
-            for path in &released {
-                state.reads.unmark_live(path);
             }
         }
     }
@@ -248,10 +176,11 @@ pub(in crate::app) fn draw_material_editor_section(
     let ctx = cx.egui;
     let kit = &cx.model.kits[kit_index];
     let kit_id = kit.id;
-    let Some(state) = view.caches.model_previews.get_mut(&model.key) else {
+    let Some(tab) = view.caches.model_previews.get_mut(&model.key) else {
         return;
     };
-    let slot = state.material_slot.take();
+    let slot = tab.object.material_slot.take();
+    let state = &tab.object;
     let documents = state.material_live.documents.clone();
     let shader_docs = state.material_live.docs.clone();
     let Some(mut editor_state) = state.material_editor.clone() else {
@@ -269,20 +198,15 @@ pub(in crate::app) fn draw_material_editor_section(
     let Some(slot) = slot else {
         return;
     };
-    // The model as drawn: while it loads again, the page before it.
-    let shown = match (&state.data, &state.reloading) {
-        (Some(Ok(data)), _) => Some(data),
-        (_, Some(reloading)) => Some(&reloading.data),
-        _ => None,
-    };
-    let Some(shown) = shown else {
+    // The model as drawn: while it loads again, the one before.
+    let Some(shown) = tab.shown() else {
         return;
     };
     let materials = editor_materials_of(shown);
     let shows_textures = state.render_mode.uses_textures();
-    follow_switched_slot(&mut editor_state, shown, &materials);
+    follow_switched_slot(&mut editor_state, shown.world.id.get(), &materials);
     let render_model = state.material_live.render_model.clone();
-    let render_model_path = shown.render_model_path.clone();
+    let reference = render_model_reference(kit, model, shown);
     // "None" until one is picked, and once the picked one is gone.
     if editor_state.selected.as_ref().is_some_and(|key| !materials.iter().any(|material| &material.key == key)) {
         editor_state.selected = None;
@@ -298,7 +222,7 @@ pub(in crate::app) fn draw_material_editor_section(
         });
         draw_reset_confirmation(cx, ui, kit_id, &modified, &mut editor_state);
         if let Some(material) = &picked {
-            draw_shader_reference_row(cx, ui, pane, view, material, &render_model_path, render_model.as_ref());
+            draw_shader_reference_row(cx, ui, pane, view, material, reference.as_ref(), render_model.as_ref());
         }
         // "None": the dropdown alone, and the shaders it held and left
         // clean let go.
@@ -334,12 +258,17 @@ pub(in crate::app) fn draw_material_editor_section(
         // The viewport drew before the card: draw again, lit as it is now.
         ctx.request_repaint();
     }
-    if let Some(state) = view.caches.model_previews.get_mut(&model.key) {
-        if state.material_editor.is_some() {
-            state.material_editor = Some(editor_state);
+    if let Some(tab) = view.caches.model_previews.get_mut(&model.key) {
+        if tab.object.material_editor.is_some() {
+            tab.object.material_editor = Some(editor_state);
         }
-        slot.measure(&child, &mut state.material_content_height, "the Materials card changed height");
+        slot.measure(&child, &mut tab.object.material_content_height, "the Materials card changed height");
     }
+}
+
+/// The number of the world `tab` shows, another one after each load.
+fn shown_world(tab: &PreviewTab) -> Option<u64> {
+    tab.shown().map(|shown| shown.world.id.get())
 }
 
 /// The dropdown of materials, "None" first, with arrows stepping through
@@ -527,15 +456,15 @@ fn unswitchable_reason(
     }
 }
 
-/// Once the preview has loaded again after a shader switch, show the
-/// material now in the switched slot.
+/// Once the preview has loaded again after a shader switch, and shows
+/// `world`, show the material now in the switched slot.
 fn follow_switched_slot(
     state: &mut crate::app::model_preview::material_editor::MaterialEditorState,
-    shown: &crate::app::model_preview::ModelPreviewData,
+    world: u64,
     materials: &[EditorMaterial],
 ) {
-    let Some((slot, geometry)) = state.follow_slot else { return };
-    if shown.geometry_id == geometry {
+    let Some((slot, switched_on)) = state.follow_slot else { return };
+    if world == switched_on {
         return;
     }
     state.follow_slot = None;
@@ -544,19 +473,18 @@ fn follow_switched_slot(
     }
 }
 
-/// The render model a preview names, as `(group, path)`: Halo CE's names
-/// its `gbxmodel` with the extension, the later games' their `render_model`
-/// without one.
-pub(in crate::app) fn render_model_reference(render_model_path: &str) -> Option<(u32, String)> {
-    let path = render_model_path.replace('/', "\\");
-    if path.is_empty() {
-        return None;
+/// The render model whose slots name the shaders `shown` draws with, as
+/// `(group, path)`: the opened tag itself when it is one, else the opened
+/// object's. `None` for a page of anything else.
+fn render_model_reference(kit: &crate::app::kits::Kit, opened: &TagEntry, shown: &LoadedPreview) -> Option<(u32, String)> {
+    const RENDER_MODEL: u32 = u32::from_be_bytes(*b"mode");
+    const GBXMODEL: u32 = u32::from_be_bytes(*b"mod2");
+    if matches!(opened.group_tag, RENDER_MODEL | GBXMODEL) {
+        let key = crate::core::source::store::tag_key(&kit.source.as_ref()?.tags, opened);
+        return Some((key.group, key.name.as_str().to_owned()));
     }
-    Some(match crate::core::tag_path::split_extension(&path) {
-        Some((stem, "gbxmodel")) => (u32::from_be_bytes(*b"mod2"), stem.to_owned()),
-        Some((stem, "render_model")) => (u32::from_be_bytes(*b"mode"), stem.to_owned()),
-        _ => (u32::from_be_bytes(*b"mode"), path),
-    })
+    let named = &shown.object.as_ref()?.objects.model_of(ObjectIndex(0))?.render_model;
+    Some((named.group?, named.path.replace('/', "\\"))).filter(|(_, path)| !path.is_empty())
 }
 
 /// The picked material's shader reference, as the render model's own field
@@ -570,19 +498,19 @@ fn draw_shader_reference_row(
     pane: PaneTag<'_>,
     view: &mut KitView,
     material: &EditorMaterial,
-    render_model_path: &str,
+    render_model_reference: Option<&(u32, String)>,
     render_model: Option<&crate::app::model_preview::material_editor::EditorRenderModel>,
 ) {
     let PaneTag { kit_index, entry: model, scope } = pane;
     let kit = &cx.model.kits[kit_index];
-    if let Some((group, path)) = render_model_reference(render_model_path)
-        && render_model.is_none_or(|held| held.path != path)
+    if let Some((group, path)) = render_model_reference
+        && render_model.is_none_or(|held| held.path != *path)
     {
         cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::HoldRenderModel {
             kit: kit.id,
             preview: model.key.clone(),
-            group,
-            path,
+            group: *group,
+            path: path.clone(),
         }));
     }
     // A render model whose load failed is neither open nor opening: ask for
@@ -590,14 +518,14 @@ fn draw_shader_reference_row(
     if let Some(key) = render_model.and_then(|held| held.key.as_ref().ok())
         && !kit.parsed_tags.contains_key(key)
         && !kit.loading_tags.contains(key)
-        && let Some((group, path)) = render_model_reference(render_model_path)
-        && lookup_generation_moved(ui.ctx(), &model.key, MaterialKey::new(group, &path), kit.generation) == Some(false)
+        && let Some((group, path)) = render_model_reference
+        && lookup_generation_moved(ui.ctx(), &model.key, MaterialKey::new(*group, path), kit.generation) == Some(false)
     {
         cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::HoldRenderModel {
             kit: kit.id,
             preview: model.key.clone(),
-            group,
-            path,
+            group: *group,
+            path: path.clone(),
         }));
     }
     let document = render_model
@@ -629,6 +557,8 @@ fn draw_shader_reference_row(
                     edit.tag_reference_catalog = source
                         .and_then(|source| tag_reference_catalog_for_source(source, cx.model.prefs.expert_mode));
                     edit.bitmap_hover_entries = source.map(LoadedSourceData::full_entry_set);
+                    edit.thumbnails = cx.thumbnails;
+                    edit.tags = source.map(|source| &source.tags);
                     edit.editable = !cx.model.editing_kit_is_read_only(kit_index) && !kit.loading_tags.contains(key);
                     let mut meta = field_display_meta("");
                     meta.label = std::sync::Arc::from("");
@@ -839,7 +769,6 @@ fn draw_reset_confirmation(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::material_editor::editor_materials;
     use super::*;
 
     /// A render model whose load failed says so, rather than saying it is
@@ -857,29 +786,19 @@ mod tests {
     /// once the preview has loaded again, and not before.
     #[test]
     fn a_switched_slots_material_is_shown_once_loaded_again() {
-        let state = crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test(
-            "model",
-            &[(b"rmsh", "shaders\\a"), (b"rmsh", "shaders\\b")],
-        );
-        let Some(Ok(shown)) = state.data.as_ref() else { unreachable!() };
-        let materials = editor_materials(&shown.model);
+        let mut tab = PreviewTab::default();
+        let shaders: [(&[u8; 4], &str); 2] = [(b"rmsh", "shaders\\a"), (b"rmsh", "shaders\\b")];
+        tab.object = crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test("model", &shaders);
+        let materials = editor_materials_of(tab.shown().expect("a loaded page"));
         let mut editor = crate::app::model_preview::material_editor::MaterialEditorState {
             selected: Some(materials[0].key.clone()),
-            follow_slot: Some((1, shown.geometry_id)),
+            follow_slot: Some((1, 7)),
             ..Default::default()
         };
-        follow_switched_slot(&mut editor, shown, &materials);
+        follow_switched_slot(&mut editor, 7, &materials);
         assert_eq!(editor.selected, Some(materials[0].key.clone()), "still the page it switched on");
-        editor.follow_slot = Some((1, shown.geometry_id + 1000));
-        follow_switched_slot(&mut editor, shown, &materials);
+        follow_switched_slot(&mut editor, 8, &materials);
         assert_eq!(editor.selected, Some(materials[1].key.clone()), "slot 1's, once loaded again");
         assert_eq!(editor.follow_slot, None);
-    }
-
-    #[test]
-    fn a_preview_names_its_render_model_by_group_and_path() {
-        assert_eq!(render_model_reference("objects/thing/thing.gbxmodel"), Some((u32::from_be_bytes(*b"mod2"), "objects\\thing\\thing".to_owned())));
-        assert_eq!(render_model_reference("objects\\thing\\thing"), Some((u32::from_be_bytes(*b"mode"), "objects\\thing\\thing".to_owned())));
-        assert_eq!(render_model_reference(""), None);
     }
 }

@@ -1,10 +1,10 @@
 use super::*;
 use crate::app::editor::{
-    H2TemplateCache, build_h2ek_shader_editor_model, extract_constant_color,
-    h2_constant_color_function_data, h2_constant_scalar_function_data, h2_tag_function,
+    extract_constant_color, h2_constant_color_function_data, h2_constant_scalar_function_data, h2_tag_function,
     halo2_function_bytes_from_struct,
 };
 use crate::core::document::apply::{apply_field_edit, apply_one_block_op, apply_one_h2_shader_param_op};
+use blam_sim::render_methods::render_method_definitions_halo2::H2TemplateCategory;
 use blam_tags::tag_function::editing_halo2::test_support::{
     assert_h2_write_atomic_verifies, h2_classic_shader_tag, h2_shader_with_animation, seed_halo2_function_byte_block,
     seed_halo2_raw_function_byte_block,
@@ -12,36 +12,78 @@ use blam_tags::tag_function::editing_halo2::test_support::{
 
 fn h2_template_parameter_rows(
     shader_root: TagStruct<'_>,
-    template_root: TagStruct<'_>,
+    template: &H2ShaderTemplate,
     names: &TagNameIndex,
 ) -> Vec<ShaderGridRow> {
-    h2_template_parameter_sections(H2ShaderFields::SHADER, shader_root, template_root, names)
+    h2_template_parameter_sections(H2ShaderFields::SHADER, shader_root, template, names)
         .into_iter()
         .flat_map(|section| section.rows)
         .collect()
 }
 
-/// A Halo 2 shader template with one category named `category` holding one
-/// parameter per entry, each given its `name` and then its `(field, value)`
-/// edits in order.
-fn h2_template(category: &str, parameters: &[(&str, &[(&str, &str)])]) -> TagFile {
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    let add = |template: &mut TagFile, path: &str| {
-        apply_one_block_op(template, &BlockOp { path: path.to_owned(), kind: BlockEdit::Add })
-            .unwrap();
+const SHAD: u32 = u32::from_be_bytes(*b"shad");
+
+/// A parameter of a Halo 2 shader template with `fields` set, by the tag's
+/// names for them; the others are as in a fresh element.
+fn h2_template_parameter(name: &str, fields: &[(&str, &str)]) -> H2TemplateParameter {
+    let mut parameter = H2TemplateParameter {
+        name: name.into(),
+        explanation: Box::default(),
+        kind: Some(ParameterKind::Bitmap),
+        flags: 0,
+        default_bitmap: None,
+        default_value: 0.0,
+        default_color: [0.0; 3],
+        bitmap_type: "2D".into(),
+        animation_flags: 0,
+        bitmap_scale: 0.0,
     };
-    add(&mut template, "categories");
-    apply_field_edit(&mut template, "categories[0]/name", category).unwrap();
-    for (index, (name, fields)) in parameters.iter().enumerate() {
-        add(&mut template, "categories[0]/parameters");
-        let parameter = format!("categories[0]/parameters[{index}]");
-        apply_field_edit(&mut template, &format!("{parameter}/name"), name).unwrap();
-        for (field, value) in *fields {
-            apply_field_edit(&mut template, &format!("{parameter}/{field}"), value).unwrap();
+    for (field, value) in fields {
+        match *field {
+            "type" => {
+                parameter.kind = Some(match *value {
+                    "0" => ParameterKind::Bitmap,
+                    "1" => ParameterKind::Value,
+                    "2" => ParameterKind::Color,
+                    "3" => ParameterKind::Switch,
+                    other => panic!("no parameter type {other}"),
+                });
+            }
+            "flags" => parameter.flags = value.parse().unwrap(),
+            "bitmap type" => parameter.bitmap_type = (*value).into(),
+            "bitmap animation flags" => parameter.animation_flags = value.parse().unwrap(),
+            "bitmap scale" => parameter.bitmap_scale = value.parse().unwrap(),
+            "default const value" => parameter.default_value = value.parse().unwrap(),
+            "default const color" => {
+                for (channel, text) in parameter.default_color.iter_mut().zip(value.split(", ")) {
+                    *channel = text.parse().unwrap();
+                }
+            }
+            other => panic!("no field {other} here"),
         }
     }
-    template
+    parameter
+}
+
+/// A Halo 2 shader template with these categories.
+fn h2_template_of(categories: impl IntoIterator<Item = H2TemplateCategory>) -> H2ShaderTemplate {
+    H2ShaderTemplate {
+        documentation: Box::default(),
+        default_material_name: Box::default(),
+        flags: 0,
+        categories: categories.into_iter().collect(),
+        light_response: None,
+        levels: Box::default(),
+    }
+}
+
+/// A Halo 2 shader template with one category named `category` holding one
+/// parameter per entry, each with its name and its `(field, value)` pairs.
+fn h2_template(category: &str, parameters: &[(&str, &[(&str, &str)])]) -> H2ShaderTemplate {
+    h2_template_of([H2TemplateCategory {
+        name: category.into(),
+        parameters: parameters.iter().map(|(name, fields)| h2_template_parameter(name, fields)).collect(),
+    }])
 }
 
 fn first_halo2_byte_block_function_row(
@@ -121,9 +163,9 @@ fn shader_row_edit_kind_name(kind: &ShaderRowEditKind) -> &'static str {
 
 fn h2_template_row_labels_for_test(
     shader: &TagFile,
-    template: &TagFile,
+    template: &H2ShaderTemplate,
 ) -> Vec<String> {
-    h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default())
+    h2_template_parameter_rows(shader.root(), template, &TagNameIndex::default())
         .into_iter()
         .map(|row| row.label)
         .collect()
@@ -131,20 +173,20 @@ fn h2_template_row_labels_for_test(
 
 fn h2_template_row_edit_kind_for_test(
     shader: &TagFile,
-    template: &TagFile,
+    template: &H2ShaderTemplate,
     label: &str,
 ) -> Option<&'static str> {
-    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let rows = h2_template_parameter_rows(shader.root(), template, &TagNameIndex::default());
     let edit = rows.iter().find(|row| row.label == label)?.edit.as_ref()?;
     Some(shader_row_edit_kind_name(&edit.kind))
 }
 
 fn h2_template_row_value_text_for_test(
     shader: &TagFile,
-    template: &TagFile,
+    template: &H2ShaderTemplate,
     label: &str,
 ) -> Option<String> {
-    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let rows = h2_template_parameter_rows(shader.root(), template, &TagNameIndex::default());
     rows.into_iter()
         .find(|row| row.label == label)
         .map(|row| row.value_cell.text)
@@ -154,10 +196,10 @@ fn h2_template_row_value_text_for_test(
 /// `push_shader_override_create` reads for a template colour or value.
 fn h2_template_row_edit_current_for_test(
     shader: &TagFile,
-    template: &TagFile,
+    template: &H2ShaderTemplate,
     label: &str,
 ) -> Option<String> {
-    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let rows = h2_template_parameter_rows(shader.root(), template, &TagNameIndex::default());
     rows.into_iter()
         .find(|row| row.label == label)?
         .edit
@@ -166,10 +208,10 @@ fn h2_template_row_edit_current_for_test(
 
 fn h2_template_row_value_color_for_test(
     shader: &TagFile,
-    template: &TagFile,
+    template: &H2ShaderTemplate,
     label: &str,
 ) -> Option<(u8, u8, u8, u8)> {
-    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let rows = h2_template_parameter_rows(shader.root(), template, &TagNameIndex::default());
     rows.into_iter()
         .find(|row| row.label == label)
         .and_then(|row| row.value_cell.color)
@@ -181,10 +223,10 @@ fn h2_template_row_value_color_for_test(
 
 fn h2_template_row_function_data_path_for_test(
     shader: &TagFile,
-    template: &TagFile,
+    template: &H2ShaderTemplate,
     label: &str,
 ) -> Option<String> {
-    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let rows = h2_template_parameter_rows(shader.root(), template, &TagNameIndex::default());
     let row = rows.into_iter().find(|row| row.label == label)?;
     let view = row
         .function
@@ -256,11 +298,11 @@ fn h2_shader_gauge_color_uses_primary_charged_as_range_input() {
         eprintln!("skipping: {} not found", path.display());
         return;
     }
-    let definitions = locate_definitions_root();
+    let definitions = crate::core::test_kits::definitions();
     let mut tag = crate::core::source::read_tag_at_path(
         &path,
         Some(GameId::Halo2),
-        Some(&definitions),
+        Some(definitions),
         u32::from_be_bytes(*b"shad"),
     )
     .unwrap();
@@ -274,19 +316,8 @@ fn h2_shader_gauge_color_uses_primary_charged_as_range_input() {
         &format!("parameters[{parameter}]/animation properties[0]/range name"),
         "primary_charged",
     ).unwrap();
-    let source = TagSource::LooseFolder {
-        root,
-        game: Some(GameId::Halo2),
-        definitions_root: definitions,
-    };
-    let model = build_h2ek_shader_editor_model(
-        &tag,
-        &h2_shader_entry(u32::from_be_bytes(*b"shad")),
-        &TagNameIndex::default(),
-        Some(&source),
-        &mut H2TemplateCache::default(),
-    )
-    .unwrap();
+    let forms = load_grid_forms(&crate::core::source::store::loose_tags(root, GameId::Halo2, definitions), &tag, SHAD);
+    let model = build_h2_shader_editor_model(&tag, SHAD, &forms).unwrap();
     let row = model
         .sections
         .iter()
@@ -390,15 +421,7 @@ fn classic_halo2_shader_model_exposes_byte_block_function_row() {
         &bytes,
     );
 
-    let entry = h2_shader_entry(u32::from_be_bytes(*b"shad"));
-    let model = build_h2ek_shader_editor_model(
-        &tag,
-        &entry,
-        &TagNameIndex::default(),
-        None,
-        &mut H2TemplateCache::default(),
-    )
-    .unwrap();
+    let model = build_h2_shader_editor_model(&tag, SHAD, &GridForms::default()).unwrap();
     let (function_bytes, path) = first_halo2_byte_block_function_row(&model).unwrap();
 
     assert_eq!(function_bytes, bytes);
@@ -407,47 +430,31 @@ fn classic_halo2_shader_model_exposes_byte_block_function_row() {
 
 #[test]
 fn h2ek_shader_model_routes_only_classic_halo2_shader_family() {
-    let entry = h2_shader_entry(u32::from_be_bytes(*b"shad"));
+    let builds = |tag: &TagFile, group: u32| build_h2_shader_editor_model(tag, group, &GridForms::default()).is_some();
     let mut classic = TagFile::new(test_definition_path("halo2_mcc/shader.json")).unwrap();
     classic.container = blam_tags::tag_files::single_tag_file::TagContainer::Classic {
         engine: blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4,
         header: vec![0; 64],
     };
-    assert!(
-        build_h2ek_shader_editor_model(
-            &classic,
-            &entry,
-            &TagNameIndex::default(),
-            None,
-            &mut H2TemplateCache::default()
-        )
-        .is_some()
-    );
-
+    assert!(builds(&classic, SHAD));
     let mcc = TagFile::new(test_definition_path("halo2_mcc/shader.json")).unwrap();
-    assert!(
-        build_h2ek_shader_editor_model(
-            &mcc,
-            &entry,
-            &TagNameIndex::default(),
-            None,
-            &mut H2TemplateCache::default()
-        )
-        .is_none()
-    );
+    assert!(!builds(&mcc, SHAD));
+    assert!(!builds(&classic, u32::from_be_bytes(*b"bitm")));
+}
 
-    let non_shader = classic;
-    let non_shader_entry = h2_shader_entry(u32::from_be_bytes(*b"bitm"));
-    assert!(
-        build_h2ek_shader_editor_model(
-            &non_shader,
-            &non_shader_entry,
-            &TagNameIndex::default(),
-            None,
-            &mut H2TemplateCache::default(),
-        )
-        .is_none()
-    );
+/// A template that is not there leaves the shader's own parameters to show,
+/// under a row that says why the template's are missing.
+#[test]
+fn a_missing_h2_template_is_named_above_the_grid() {
+    let mut tag = h2_classic_shader_tag();
+    apply_field_edit(&mut tag, "template", "stem:shaders\\missing").unwrap();
+    let root = crate::core::test_kits::unique_temp_path("h2-missing-template");
+    let tags = crate::core::source::store::loose_tags(root, GameId::Halo2, crate::core::test_kits::definitions());
+    let forms = load_grid_forms(&tags, &tag, SHAD);
+    assert!(forms.cover(&tag), "asked for once");
+    let model = build_h2_shader_editor_model(&tag, SHAD, &forms).unwrap();
+    assert_eq!(model.top_rows[0].label, "template");
+    assert!(model.top_rows[1].value_cell.text.contains("shaders\\missing"), "{}", model.top_rows[1].value_cell.text);
 }
 
 #[test]
@@ -472,14 +479,7 @@ fn h2ek_shader_model_exposes_schema_backed_value_rows() {
     apply_field_edit(&mut tag, "parameters[0]/type", "1").unwrap();
     apply_field_edit(&mut tag, "parameters[0]/const value", "0.5").unwrap();
 
-    let model = build_h2ek_shader_editor_model(
-        &tag,
-        &h2_shader_entry(u32::from_be_bytes(*b"shad")),
-        &TagNameIndex::default(),
-        None,
-        &mut H2TemplateCache::default(),
-    )
-    .unwrap();
+    let model = build_h2_shader_editor_model(&tag, SHAD, &GridForms::default()).unwrap();
 
     let material_name = shader_row_edit_path_and_kind(&model, "material_name").unwrap();
     assert_eq!(material_name, ("material name".to_owned(), "string_id"));
@@ -509,14 +509,13 @@ fn h2ek_shader_standard_rows_use_guerilla_widgets() {
     apply_field_edit(&mut tag, "lightmap type", "2").unwrap();
     apply_field_edit(&mut tag, "shader LOD bias", "1").unwrap();
 
-    let model = build_h2ek_shader_editor_model(
-        &tag,
-        &h2_shader_entry(u32::from_be_bytes(*b"shad")),
-        &TagNameIndex::default(),
-        None,
-        &mut H2TemplateCache::default(),
-    )
-    .unwrap();
+    let tags = crate::core::source::store::loose_tags(
+        crate::core::test_kits::unique_temp_path("h2-standard-parameters"),
+        GameId::Halo2,
+        crate::core::test_kits::definitions(),
+    );
+    let forms = load_grid_forms(&tags, &tag, SHAD);
+    let model = build_h2_shader_editor_model(&tag, SHAD, &forms).unwrap();
 
     assert_eq!(
         shader_row_edit_path_and_kind(&model, "flags"),
@@ -564,14 +563,7 @@ fn h2ek_shader_standard_rows_use_guerilla_widgets() {
 fn h2ek_shader_standard_enums_offer_every_schema_option() {
     let mut tag = h2_classic_shader_tag();
     apply_field_edit(&mut tag, "specular type", "3").unwrap();
-    let model = build_h2ek_shader_editor_model(
-        &tag,
-        &h2_shader_entry(u32::from_be_bytes(*b"shad")),
-        &TagNameIndex::default(),
-        None,
-        &mut H2TemplateCache::default(),
-    )
-    .unwrap();
+    let model = build_h2_shader_editor_model(&tag, SHAD, &GridForms::default()).unwrap();
     assert_eq!(
         shader_row_value_text_for_test(&model, "dynamic_light_specular_type").as_deref(),
         Some("shiny")
@@ -618,8 +610,6 @@ fn h2ek_shader_keeps_template_categories_and_leaves_lightmap_properties_alone() 
         },
     )
     .unwrap();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
     let categories = [
         "bump_mapping",
         "texture",
@@ -628,40 +618,15 @@ fn h2ek_shader_keeps_template_categories_and_leaves_lightmap_properties_alone() 
         "light_response",
         "ambient_occlusion",
     ];
-    for (index, category) in categories.iter().enumerate() {
-        for (tag, path) in [
-            (&mut template, "categories".to_owned()),
-            (
-                &mut shader,
-                "postprocess definition[0]/value properties".to_owned(),
-            ),
-        ] {
-            apply_one_block_op(
-                tag,
-                &BlockOp {
-                    path,
-                    kind: BlockEdit::Add,
-                },
-            )
-            .unwrap();
-        }
-        apply_field_edit(
-            &mut template,
-            &format!("categories[{index}]/name"),
-            category,
-        )
-        .unwrap();
-        let parameters = format!("categories[{index}]/parameters");
+    for index in 0..categories.len() {
         apply_one_block_op(
-            &mut template,
+            &mut shader,
             &BlockOp {
-                path: parameters.clone(),
+                path: "postprocess definition[0]/value properties".to_owned(),
                 kind: BlockEdit::Add,
             },
         )
         .unwrap();
-        apply_field_edit(&mut template, &format!("{parameters}[0]/name"), category).unwrap();
-        apply_field_edit(&mut template, &format!("{parameters}[0]/type"), "1").unwrap();
         apply_field_edit(
             &mut shader,
             &format!("postprocess definition[0]/value properties[{index}]/value"),
@@ -669,9 +634,13 @@ fn h2ek_shader_keeps_template_categories_and_leaves_lightmap_properties_alone() 
         )
         .unwrap();
     }
+    let template = h2_template_of(categories.map(|category| H2TemplateCategory {
+        name: category.into(),
+        parameters: [h2_template_parameter(category, &[("type", "1")])].into(),
+    }));
     let sections = h2_parameter_sections(H2ShaderFields::SHADER, 
         shader.root(),
-        Some(template.root()),
+        Some(&template),
         &TagNameIndex::default(),
     );
     assert_eq!(sections.len(), categories.len());
@@ -708,7 +677,7 @@ fn a_second_h2_parameter_of_a_template_name_is_listed_as_unused() {
         apply_field_edit(&mut shader, &format!("parameters[{index}]/name"), "keep_me").unwrap();
     }
     let template = h2_template("", &[("keep_me", &[])]);
-    let unused = h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), template.root(), &TagNameIndex::default());
+    let unused = h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), &template, &TagNameIndex::default());
     assert_eq!(unused.len(), 1);
     assert!(matches!(unused[0].delete.kind, BlockEdit::Delete(1)));
 }
@@ -719,7 +688,8 @@ fn a_second_h2_parameter_of_a_template_name_is_listed_as_unused() {
 fn h2_runtime_property_rows_are_read_only() {
     let mut shader = h2_classic_shader_tag();
     apply_one_block_op(&mut shader, &BlockOp { path: "runtime properties".to_owned(), kind: BlockEdit::Add }).unwrap();
-    let rows = h2_standard_parameter_rows(shader.root(), None, &TagNameIndex::default());
+    let definitions = h2_read_definitions();
+    let rows = h2_standard_parameter_rows(shader.root(), None, &definitions.names, Some(definitions));
     let runtime: Vec<&ShaderGridRow> = rows
         .iter()
         .filter(|row| row.label.contains("emissive") || row.label.contains("half life"))
@@ -756,7 +726,7 @@ fn h2_unused_parameter_preserves_its_value_until_explicitly_cleared() {
         .unwrap();
     }
     let template = h2_template("", &[("keep_me", &[])]);
-    let unused = h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), template.root(), &TagNameIndex::default());
+    let unused = h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), &template, &TagNameIndex::default());
     assert_eq!(unused.len(), 1);
     assert_eq!(unused[0].rows[0].label, "unused_value");
     assert_eq!(
@@ -772,7 +742,7 @@ fn h2_unused_parameter_preserves_its_value_until_explicitly_cleared() {
     assert_h2_write_atomic_verifies(&shader, "h2_unused_parameter");
     apply_one_block_op(&mut shader, &unused[0].delete).unwrap();
     assert!(
-        h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), template.root(), &TagNameIndex::default())
+        h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), &template, &TagNameIndex::default())
             .is_empty()
     );
     let parameters = shader
@@ -805,21 +775,20 @@ fn h2ek_shader_missing_template_falls_back_but_empty_template_marks_parameters_u
     .unwrap();
     apply_field_edit(&mut shader, "parameters[0]/name", "brightness").unwrap();
     apply_field_edit(&mut shader, "parameters[0]/type", "1").unwrap();
-    let template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
+    let template = h2_template_of([]);
     let sections = h2_parameter_sections(H2ShaderFields::SHADER, shader.root(), None, &TagNameIndex::default());
     assert_eq!(sections.len(), 1);
     assert_eq!(sections[0].rows[0].label, "brightness");
     assert!(
         h2_parameter_sections(H2ShaderFields::SHADER, 
             shader.root(),
-            Some(template.root()),
+            Some(&template),
             &TagNameIndex::default()
         )
         .is_empty()
     );
     assert_eq!(
-        h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), template.root(), &TagNameIndex::default()).len(),
+        h2_unused_parameters(H2ShaderFields::SHADER, shader.root(), &template, &TagNameIndex::default()).len(),
         1
     );
 }
@@ -976,14 +945,9 @@ fn h2ek_shader_existing_constant_function_rows_stay_numeric() {
         h2_template_row_value_text_for_test(&shader, &template, "noyze0_scale").as_deref(),
         Some("value: 7.5")
     );
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/bitmap scale",
-        "2.25",
-    )
-    .unwrap();
+    template.categories[0].parameters[0].bitmap_scale = 2.25;
     let rows =
-        h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+        h2_template_parameter_rows(shader.root(), &template, &TagNameIndex::default());
     let row = rows.iter().find(|row| row.label == "noyze0_scale").unwrap();
     assert_eq!(row.default_cell.as_ref().unwrap().text, "value: 2.25");
     let ShaderFunctionReset::Halo2(reset) = shader_function_default_edit(row).unwrap() else {
@@ -1054,7 +1018,7 @@ fn an_uninstanced_h2_template_bitmap_keeps_its_browse_button() {
     let shader = h2_classic_shader_tag();
     let template = h2_template("", &[("bump_map", &[("type", "0"), ("flags", "0")])]);
     assert_eq!(h2_template_row_edit_kind_for_test(&shader, &template, "bump_map"), Some("h2_create_template_value"));
-    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let rows = h2_template_parameter_rows(shader.root(), &template, &TagNameIndex::default());
     let row = rows.into_iter().find(|row| row.label == "bump_map").expect("the template bitmap has a row");
 
     for classic in [true, false] {
@@ -1097,7 +1061,7 @@ fn an_uninstanced_h2_template_colour_is_picked_straight_away_in_simplified() {
         "",
         &[("tint_test", &[("type", "2"), ("flags", "0"), ("default const color", "0.25, 0.5, 0.75")])],
     );
-    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let rows = h2_template_parameter_rows(shader.root(), &template, &TagNameIndex::default());
     let row = rows.into_iter().find(|row| row.label == "tint_test").expect("the template colour has a row");
 
     for classic in [true, false] {
@@ -1165,7 +1129,7 @@ fn h2ek_shader_color_parameters_use_one_row_with_color_animation_type() {
         Some((255, 255, 255, 255))
     );
     let rows =
-        h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+        h2_template_parameter_rows(shader.root(), &template, &TagNameIndex::default());
     assert_eq!(rows.iter().filter(|row| row.label == "color_wide").count(), 1);
     assert!(!rows.iter().any(|row| row.label == "color_wide_tint"));
     {
@@ -1201,7 +1165,7 @@ fn h2ek_shader_scalar_parameters_use_one_row_with_the_effective_value() {
             field: "const value".to_owned(), input: "7".to_owned(),
         }, Some(crate::core::game::GameId::Halo2)).unwrap();
         let template = h2_template("", &[("example", &[("type", kind), ("flags", "1"), ("default const value", "0.35")])]);
-        let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+        let rows = h2_template_parameter_rows(shader.root(), &template, &TagNameIndex::default());
         assert_eq!(rows.iter().filter(|row| row.label == "example").count(), 1);
         assert!(!rows.iter().any(|row| row.label == "example_value"));
         let row = rows.iter().find(|row| row.label == "example").unwrap();
@@ -1225,7 +1189,7 @@ fn h2_animated_scalar_with_only_a_const_value_shows_the_instance_value() {
             field: "const value".to_owned(), input: "7".to_owned(),
         }, Some(crate::core::game::GameId::Halo2)).unwrap();
         let template = h2_template("", &[("example", &[("type", kind), ("flags", "1"), ("default const value", "0.35")])]);
-        let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+        let rows = h2_template_parameter_rows(shader.root(), &template, &TagNameIndex::default());
         let row = rows.iter().find(|row| row.label == "example").unwrap();
         assert_eq!(row.edit.as_ref().unwrap().current.trim().parse::<f32>(), Ok(7.0), "the instance's own value, not the template's 0.35");
         assert!(row.is_overridden, "the instance value can be cleared");
@@ -1259,7 +1223,7 @@ fn h2ek_shader_existing_constant_color_functions_render_swatch() {
         Some((255, 0, 0, 255))
     );
     assert_h2_write_atomic_verifies(&shader, "h2_color_function_existing");
-    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let rows = h2_template_parameter_rows(shader.root(), &template, &TagNameIndex::default());
     assert_eq!(rows.iter().filter(|row| row.label == "color_sharp").count(), 1);
     assert!(!rows.iter().any(|row| row.label == "color_sharp_tint"));
     let function = rows.iter().find(|row| row.label == "color_sharp").unwrap()
@@ -1272,7 +1236,7 @@ fn h2ek_shader_existing_constant_color_functions_render_swatch() {
     apply_one_h2_shader_param_op(&mut shader, &H2ShaderParamOp::EditFunctionData {
         block_path: path.clone(), data: editor.to_bytes(),
     }, Some(crate::core::game::GameId::Halo2)).unwrap();
-    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let rows = h2_template_parameter_rows(shader.root(), &template, &TagNameIndex::default());
     let color = rows.iter().find(|row| row.label == "color_sharp").unwrap();
     assert!(color.function.is_some(), "the single color row retains an active graph");
     assert_eq!(rows.iter().filter(|row| row.label == "color_sharp").count(), 1);
@@ -1349,7 +1313,7 @@ fn h2ek_shader_lightmap_properties_do_not_initialize_template_rows() {
         Some((255, 0, 0, 255)),
         "the colour row shows a lightmap colour"
     );
-    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let rows = h2_template_parameter_rows(shader.root(), &template, &TagNameIndex::default());
     for row in &rows {
         if let Some(edit) = row.edit.as_ref() {
             assert!(
@@ -1390,7 +1354,7 @@ fn clearing_a_value_with_both_an_instance_and_a_postprocess_slot_deletes_the_ins
 
     let template = h2_template("illumination", &[("glow", &[("type", "1")])]);
 
-    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let rows = h2_template_parameter_rows(shader.root(), &template, &TagNameIndex::default());
     let glow = rows.iter().find(|row| row.label == "glow").unwrap();
     assert!(glow.is_overridden);
     // Template rows never bind to the postprocess `value properties`: those
@@ -1412,14 +1376,7 @@ fn a_cleared_bitmap_or_template_keeps_its_reference_cell() {
     // What the grid's Clear commits: a reference with no group at all.
     apply_field_edit(&mut tag, "parameters[0]/bitmap", "NONE").unwrap();
     apply_field_edit(&mut tag, "template", "NONE").unwrap();
-    let model = build_h2ek_shader_editor_model(
-        &tag,
-        &h2_shader_entry(u32::from_be_bytes(*b"shad")),
-        &TagNameIndex::default(),
-        None,
-        &mut H2TemplateCache::default(),
-    )
-    .unwrap();
+    let model = build_h2_shader_editor_model(&tag, SHAD, &GridForms::default()).unwrap();
     assert_eq!(
         shader_row_edit_path_and_kind(&model, "base_map"),
         Some(("parameters[0]/bitmap".to_owned(), "bitmap_ref"))
@@ -1681,7 +1638,7 @@ fn h2ek_shader_postprocess_color_overlay_is_not_read_or_edited() {
         h2_template_row_value_color_for_test(&shader, &template, "center_line"),
         Some((255, 255, 0, 255))
     );
-    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let rows = h2_template_parameter_rows(shader.root(), &template, &TagNameIndex::default());
     let row = rows.iter().find(|row| row.label == "center_line").unwrap();
     let Some(ShaderRowEditKind::H2CreateFunctionColor {
         create_op: H2ShaderParamOp::EnsureAnimationProperty { parameters_block_path, parameter_name, .. },
@@ -1861,14 +1818,7 @@ fn h2ek_shader_function_row_exposes_byte_block_and_wrapper_paths() {
     let bytes = h2_constant_scalar_function_data(0.75, None);
     seed_halo2_function_byte_block(&mut tag, &data_path, &bytes);
 
-    let model = build_h2ek_shader_editor_model(
-        &tag,
-        &h2_shader_entry(u32::from_be_bytes(*b"shad")),
-        &TagNameIndex::default(),
-        None,
-        &mut H2TemplateCache::default(),
-    )
-    .unwrap();
+    let model = build_h2_shader_editor_model(&tag, SHAD, &GridForms::default()).unwrap();
     let summary = first_h2_function_edit_summary(&model).expect("function row");
 
     assert_eq!(summary.bytes, bytes);
@@ -1957,58 +1907,6 @@ fn seed_halo2_wrapped_function_byte_block_for_test(
         wrote = true;
     });
     assert!(wrote, "failed to seed wrapped H2 function bytes");
-}
-
-/// Each rebuild of the H2 shader grid used to read and parse its
-/// `.shader_template` off disk. Now the template is read once, and again
-/// only when the file changes.
-#[test]
-fn the_h2_shader_grid_reads_its_template_once_per_change() {
-    let root = crate::core::test_kits::unique_temp_path("h2-template");
-    std::fs::create_dir_all(root.join("shaders")).unwrap();
-    let template_path = root.join("shaders/test.shader_template");
-    std::fs::write(&template_path, b"not a template").unwrap();
-
-    let mut tag = h2_classic_shader_tag();
-    crate::core::document::apply::apply_field_edit(&mut tag, "template", "stem:shaders/test")
-        .unwrap();
-    let entry = h2_shader_entry(u32::from_be_bytes(*b"shad"));
-    let source = TagSource::LooseFolder {
-        root: root.clone(),
-        game: None,
-        definitions_root: PathBuf::new(),
-    };
-    let mut templates = H2TemplateCache::default();
-    let frames = |templates: &mut H2TemplateCache| {
-        for _ in 0..3 {
-            build_h2ek_shader_editor_model(
-                &tag,
-                &entry,
-                &TagNameIndex::default(),
-                Some(&source),
-                templates,
-            );
-        }
-    };
-
-    frames(&mut templates);
-    assert_eq!(templates.loads, 1, "three frames, one read");
-    // A different size is a different file, whatever the clock says.
-    std::fs::write(&template_path, b"still not a template, but longer").unwrap();
-    frames(&mut templates);
-
-    std::fs::remove_dir_all(&root).unwrap();
-    assert_eq!(templates.loads, 2, "a changed file is read again, once");
-}
-
-fn h2_shader_entry(group_tag: u32) -> TagEntry {
-    TagEntry {
-        key: "objects/test/example.shader".into(),
-        display_path: "objects/test/example.shader".into(),
-        group_tag,
-        group_name: Some("shader".into()),
-        location: TagEntryLocation::LooseFile(PathBuf::from("example.shader")),
-    }
 }
 
 /// A Halo 2 parameter's `type` and its animation property's are written by

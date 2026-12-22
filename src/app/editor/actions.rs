@@ -4,244 +4,62 @@
 use super::*;
 use std::fmt::Write as _;
 
-impl Baboon {
-    /// Resolve (and cache) the Wwise media a Campaign Evolved `sound` tag binds
-    /// to. Returns `None` for every other game and source kind.
-    ///
-    /// Resolution walks package imports and parses several cooked packages, so
-    /// the result is memoized per tag key — the sound panel asks for it every
-    /// frame. An unbound tag caches an empty binding, so stubs are not re-walked.
-    pub(in crate::app) fn ce_sound_binding(
-        &mut self,
-        kit_index: usize,
-        tag_key: &str,
-        entry: &TagEntry,
-    ) -> Option<std::sync::Arc<crate::core::source::ce_audio::CeSoundBinding>> {
-        match self.ce_sound_package(kit_index, tag_key, entry) {
-            std::ops::ControlFlow::Break(answer) => answer,
-            std::ops::ControlFlow::Continue(package) => self.ce_binding_for_package(kit_index, tag_key, &package),
-        }
-    }
+use crate::app::kits::KitStamp;
+use crate::app::shell::WorkerMessage;
+use crate::core::source::ce_audio::{self, CeSoundBinding, CeSounds};
 
-    /// [`Self::ce_sound_binding`] for the kit's own entry with `tag_key`,
-    /// borrowed rather than copied out of the kit first (a tag pane asks every
-    /// frame). `None` when the kit has no such entry.
+impl Baboon {
+    /// The Wwise media the Campaign Evolved `sound` tag at `tag_key` binds to,
+    /// as its page lists them. `None` until a worker has found them, and for
+    /// every other game and kind of tag.
+    ///
+    /// The page asks every frame; one job runs per tag, since it walks package
+    /// imports and parses several cooked packages. An unbound tag gets an empty
+    /// binding, so stubs are not walked again.
     pub(in crate::app) fn ce_sound_binding_for_key(
         &mut self,
         kit_index: usize,
         tag_key: &str,
-    ) -> Option<std::sync::Arc<crate::core::source::ce_audio::CeSoundBinding>> {
-        let flow = {
-            let entry = self.model.kits[kit_index].entry_for_key(tag_key)?;
-            self.ce_sound_package(kit_index, tag_key, entry)
-        };
-        match flow {
-            std::ops::ControlFlow::Break(answer) => answer,
-            std::ops::ControlFlow::Continue(package) => self.ce_binding_for_package(kit_index, tag_key, &package),
+        ctx: &egui::Context,
+    ) -> Option<Arc<CeSoundBinding>> {
+        let kit = &self.model.kits[kit_index];
+        let entry = kit.entry_for_key(tag_key)?;
+        if !is_sound_group(entry.group_tag) {
+            return None;
         }
-    }
-
-    /// What [`Self::ce_sound_binding`] can answer without walking anything:
-    /// `Break` with the answer (not a sound, a cached binding, not in a
-    /// container), or `Continue` with the cooked package to walk.
-    fn ce_sound_package(
-        &self,
-        kit_index: usize,
-        tag_key: &str,
-        entry: &TagEntry,
-    ) -> std::ops::ControlFlow<Option<std::sync::Arc<crate::core::source::ce_audio::CeSoundBinding>>, String> {
-        use crate::core::source::ce_audio;
-        use std::ops::ControlFlow;
-
-        if !crate::app::editor::is_sound_group(entry.group_tag) {
-            return ControlFlow::Break(None);
+        let walk = egui::Id::unique(("ce_sound_walk", kit.id, kit.generation, tag_key));
+        if let Some(bound) = self.views[kit.id].caches.ce_sound_bindings.get(tag_key) {
+            ctx.data_mut(|data| data.remove::<bool>(walk));
+            return Some(bound.clone());
         }
-        if let Some(hit) = self.views[self.model.kits[kit_index].id].caches.ce_sound_bindings.get(tag_key) {
-            return ControlFlow::Break(Some(hit.clone()));
-        }
-
         let TagEntryLocation::Container { rel_path, .. } = &entry.location else {
-            return ControlFlow::Break(None);
-        };
-        match ce_audio::tag_package_for_rel_path(rel_path) {
-            Some(package) => ControlFlow::Continue(package),
-            None => ControlFlow::Break(None),
-        }
-    }
-
-    /// The Wwise binding of a `sound` tag reached by *reference* rather than by
-    /// browser entry — a `sound_looping` track's component, a dialogue
-    /// vocalization. Resolves the reference against the mounted containers and
-    /// then follows the same walk, memoized under the same per-kit cache.
-    pub(in crate::app) fn ce_sound_binding_for_ref(
-        &mut self,
-        kit_index: usize,
-        group_tag: u32,
-        reference: &str,
-    ) -> Option<std::sync::Arc<crate::core::source::ce_audio::CeSoundBinding>> {
-        use crate::core::source::ce_audio;
-
-        let Some(TagSource::IoStoreContainerSet { index, .. }) =
-            self.model.kits[kit_index].source.as_ref().map(|s| &s.source)
-        else {
             return None;
         };
-        let (_, rel_path) = index.lookup(group_tag, reference)?;
         let package = ce_audio::tag_package_for_rel_path(rel_path)?;
-        let cache_key = format!("ref:{package}");
-        self.ce_binding_for_package(kit_index, &cache_key, &package)
-    }
+        let sounds = CeSounds::of(&kit.source.as_ref()?.source)?;
 
-    /// Walk one cooked package out to its Wwise media, memoized under
-    /// `cache_key` in this kit. Shared by both entry points above.
-    pub(in crate::app) fn ce_binding_for_package(
-        &mut self,
-        kit_index: usize,
-        cache_key: &str,
-        package: &str,
-    ) -> Option<std::sync::Arc<crate::core::source::ce_audio::CeSoundBinding>> {
-        use crate::core::source::ce_audio;
-
-        if let Some(hit) = self.views[self.model.kits[kit_index].id].caches.ce_sound_bindings.get(cache_key) {
-            return Some(hit.clone());
-        }
-
-        // Checked before the usmap is parsed, as it always has been: a non-CE
-        // source must bail out without paying for the bundled reflection data.
-        // The `matches!` ends its borrow immediately, which the destructure
-        // below could not do across the `ce_usmap` assignment.
-        if !matches!(
-            self.model.kits[kit_index].source.as_ref().map(|s| &s.source),
-            Some(TagSource::IoStoreContainerSet { .. })
-        ) {
+        // Keep the mark until dispatch has installed the answer, including
+        // the interval between the worker sending it and the next frame.
+        if ctx.data_mut(|data| std::mem::replace(data.get_temp_mut_or_default::<bool>(walk), true)) {
             return None;
         }
-        if self.ce_usmap.is_none() {
-            match blam_tags::iostore::object::usmap::Usmap::meteorite() {
-                Ok(u) => self.ce_usmap = Some(std::sync::Arc::new(u)),
-                Err(err) => {
-                    eprintln!("campaign evolved: could not parse bundled usmap: {err}");
-                    return None;
-                }
-            }
-        }
-        let usmap = self.ce_usmap.clone()?;
 
-        let Some(TagSource::IoStoreContainerSet {
-            root,
-            containers,
-            packages,
-            ..
-        }) = self.model.kits[kit_index].source.as_ref().map(|s| &s.source)
-        else {
-            return None;
-        };
-
-        // The pak set is needed for events whose media is cooked inside a
-        // SoundBank. The resolve locks the shared store only for each bank
-        // it reads, so a decode worker is not held up by the package walk.
-        let store = self.audio.ce_media.clone();
-        let binding = std::sync::Arc::new(ce_audio::resolve_sound_binding(
-            containers,
-            packages,
-            &usmap,
-            package,
-            Some((root.as_path(), &*store)),
-        ));
-        self.views[self.model.kits[kit_index].id]
-            .caches.ce_sound_bindings
-            .insert(cache_key.to_owned(), binding.clone());
-        Some(binding)
-    }
-
-    /// Drain a queued referenced-sound click from a container source: resolve
-    /// the reference's own Wwise binding, then queue the same playback or
-    /// extraction the primary sound player would.
-    pub(in crate::app) fn process_ce_sound_ref(&mut self) {
-        let Some((kit_id, tab_key, request)) = self.editor.pending_ce_sound_ref.take() else {
-            return;
-        };
-        let Some(kit_index) = self.model.kit_index(kit_id) else {
-            return;
-        };
-        let paks_root = match self.model.kits[kit_index].source.as_ref().map(|s| &s.source) {
-            Some(TagSource::IoStoreContainerSet { root, .. }) => root.clone(),
-            _ => return,
-        };
-        // A preview that cannot resolve is recorded as failed for its clip,
-        // and leaves the status line alone: an idle player asks for its
-        // preview by itself, and would otherwise ask (and overwrite the
-        // status) every frame for as long as the tab is open.
-        let fail = |app: &mut Self, tab_key: String, reason: String| {
-            match (request.preview, request.clip.clone()) {
-                (true, Some(clip)) => app.audio.fail_preview(
-                    crate::app::audio::SoundOwner { kit: kit_id, key: tab_key },
-                    clip,
-                    reason,
-                ),
-                _ => app.model.warning(reason),
-            }
-        };
-        let Some(binding) =
-            self.ce_sound_binding_for_ref(kit_index, request.group_tag, &request.reference)
-        else {
-            fail(self, tab_key, format!("{} not found in mounted containers", request.label));
-            return;
-        };
-        if binding.is_empty() {
-            fail(self, tab_key, format!("{} has no audio bound", request.label));
-            return;
-        }
-
-        let language = binding.language_to_show(self.audio.language.as_deref());
-        let media: Vec<crate::core::source::ce_audio::CeSoundMedia> = binding
-            .media_for_language(&language)
-            .into_iter()
-            .cloned()
-            .collect();
-        if !request.extract {
-            // Play the first permutation, matching the loose-folder player.
-            let Some(first) = media.into_iter().next() else {
-                fail(self, tab_key, format!("{} has no audio for {language}", request.label));
-                return;
-            };
-            self.audio.pending.push_back(crate::app::audio::SoundRequest {
-                owner: Some(crate::app::audio::SoundOwner {
-                    kit: kit_id,
-                    key: tab_key.clone(),
-                }),
-                clip: request.clip.clone(),
-                preview: request.preview,
-                action: crate::app::audio::SoundAction::PlayCeMedia {
-                    paks_root,
-                    label: format!("{} \u{00B7} {}", request.label, first.display_name()),
-                    media: Box::new(first),
-                },
-            });
-            // After the play, so it seeks the voice the play starts.
-            if let Some(seconds) = request.start.filter(|_| !request.preview) {
-                self.audio.pending.push_back(crate::app::audio::SoundRequest {
-                    owner: Some(crate::app::audio::SoundOwner { kit: kit_id, key: tab_key }),
-                    clip: None,
-                    preview: false,
-                    action: crate::app::audio::SoundAction::Seek(seconds),
-                });
-            }
-            return;
-        }
-        let Some(base) = rfd::FileDialog::new()
-            .set_title(format!("Extract {}", request.label))
-            .pick_folder()
-        else {
-            return;
-        };
-        let items = crate::app::export::sound_extract::ce_media_extract_items(&base, &paks_root, media);
-        self.export.pending_sound_extract = Some(crate::app::export::sound_extract::ExtractRequest {
-            skipped: 0,
-            items,
-            tags_root: None,
-            label: request.label,
-        });
+        let stamp = KitStamp { kit: kit.id, generation: kit.generation };
+        let key = tag_key.to_owned();
+        let failed_key = key.clone();
+        spawn_worker(
+            &self.tx,
+            ctx,
+            move || {
+                let binding = ce_audio::resolve_sound_binding(&sounds, &package);
+                WorkerMessage::CeSoundBound { stamp, key, binding }
+            },
+            move |panic| {
+                eprintln!("campaign evolved: finding the audio of {failed_key} stopped: {panic}");
+                WorkerMessage::CeSoundBound { stamp, key: failed_key, binding: Arc::default() }
+            },
+        );
+        None
     }
 
     /// Apply pasted TSV (header row = field names, one data row per element) to
@@ -351,7 +169,6 @@ impl Baboon {
         else {
             return;
         };
-        self.invalidate_tag_caches_in(active, &tag_key);
 
         let summary =
             tsv_paste_summary(&applied.outcomes, applied_rows, skipped_rows, element_count);
@@ -464,18 +281,17 @@ impl Baboon {
             let active = self.model.active;
             let applied =
                 self.apply_doc_ops(active, &confirm.tag_key, "Block edit", ops, UndoStep::Own);
-            let refresh_model_preview = deletes_model_variant
+            let variant_deleted = deletes_model_variant
                 && applied.is_some_and(|applied| applied.status.is_some());
-            if refresh_model_preview
+            if variant_deleted
                 && let Some(preview) = self.views[self.model.kits[self.model.active].id]
                     .caches.model_previews
                     .get_mut(&confirm.tag_key)
             {
-                preview.selected_variant = None;
-                preview.invalidate_load();
-                // A deleted variant's picks are not the user's: start at the
-                // default, as before.
-                preview.regions_after_load = None;
+                // The edit loads the object again. A deleted variant's picks
+                // are not the user's: start at the default.
+                preview.object.selected_variant = None;
+                preview.object.next_picks = Default::default();
             }
         }
     }

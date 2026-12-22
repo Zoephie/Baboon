@@ -1,42 +1,7 @@
-//! Render-method lookup, cache access, and edit-target construction.
+//! A render method's fields, edit targets, and why its grid did not build.
 
 use super::*;
-
-/// Parsed render-method definitions by cache key, `None` for one that could
-/// not be read.
-pub(in crate::app) type RenderMethodDefinitionCache = HashMap<String, Option<Arc<RenderMethodDefinition>>>;
-/// Parsed render-method options by cache key, `None` for one that could not
-/// be read.
-pub(in crate::app) type RenderMethodOptionCache = HashMap<String, Option<Arc<RenderMethodOption>>>;
-
-/// What the shader grid is built from, kept between frames: render-method
-/// definitions and options, Reach shader templates, and Halo 2 shader
-/// templates.
-#[derive(Default)]
-pub(in crate::app) struct RenderMethodCaches {
-    /// Source-local render-method definitions; `None` is a cached miss.
-    pub(in crate::app) rmdf: RenderMethodDefinitionCache,
-    /// Source-local render-method options; `None` is a cached miss.
-    pub(in crate::app) rmop: RenderMethodOptionCache,
-    /// Reach shader templates the grid reads.
-    pub(in crate::app) templates: ShaderTemplateCache,
-    pub(in crate::app) h2_templates: H2TemplateCache,
-}
-
-impl RenderMethodCaches {
-    /// Drop every render-method definition, option and Reach shader
-    /// template; Halo 2's templates check their files themselves.
-    pub(in crate::app) fn forget_render_methods(&mut self) {
-        self.rmdf.clear();
-        self.rmop.clear();
-        self.forget_shader_templates();
-    }
-
-    /// Drop the Reach shader templates.
-    pub(in crate::app) fn forget_shader_templates(&mut self) {
-        self.templates.clear();
-    }
-}
+use blam_tags::TagLoadError;
 
 pub(in crate::app) fn render_method_flags_mask(render_method: &RenderMethod) -> u64 {
     let mut mask = 0u64;
@@ -113,68 +78,12 @@ pub(in crate::app) fn render_method_sort_layer_schema(tag: &TagFile, path: &str)
     Some((index, names))
 }
 
-pub(in crate::app) fn cached_render_method_definition(
-    source: &TagSource,
-    reference: &str,
-    cache: &mut RenderMethodDefinitionCache,
-) -> Option<Arc<RenderMethodDefinition>> {
-    // A definition that cannot be read degrades to `None`, which is the
-    // raw-field fallback. It no longer needs a panic to get there: an
-    // `rmop`/`rmdf` from a custom kit naming an option this build has no
-    // variant for used to be caught here, because blam-tags' enum resolver
-    // panicked on the name (engine E01c-02); the resolver returns `None`
-    // and the reader defaults now.
-    cached_render_method_tag(source, reference, "render_method_definition", *b"rmdf", cache, |tag| {
-        RenderMethodDefinition::from_tag(tag).ok()
-    })
-}
-
-pub(in crate::app) fn cached_render_method_option(
-    source: &TagSource,
-    reference: &str,
-    cache: &mut RenderMethodOptionCache,
-) -> Option<Arc<RenderMethodOption>> {
-    // As for the definition above: an rmop naming an option this build has
-    // no variant for reads with that field defaulted, so "section omitted"
-    // comes from `ok()`, not from a caught panic.
-    cached_render_method_tag(source, reference, "render_method_option", *b"rmop", cache, |tag| {
-        RenderMethodOption::from_tag(tag).ok()
-    })
-}
-
-/// The tag `reference` names in `group`, parsed once by `parse` and cached
-/// under `"{fourcc}:{reference}"`; a tag that cannot be read or parsed is
-/// cached as `None`.
-fn cached_render_method_tag<T>(
-    source: &TagSource,
-    reference: &str,
-    group: &str,
-    fourcc: [u8; 4],
-    cache: &mut HashMap<String, Option<Arc<T>>>,
-    parse: impl FnOnce(&TagFile) -> Option<T>,
-) -> Option<Arc<T>> {
-    if reference.is_empty() {
-        return None;
-    }
-    let key = format!("{}:{reference}", String::from_utf8_lossy(&fourcc));
-    if let Some(cached) = cache.get(&key) {
-        return cached.clone();
-    }
-    let parsed = load_referenced_tag_from_source(source, reference, group, fourcc)
-        .ok()
-        .and_then(|tag| parse(&tag).map(Arc::new));
-    cache.insert(key, parsed.clone());
-    parsed
-}
-
 /// Why the shader grid built nothing for `tag`, for the raw-field fallback's
-/// note. The grid's loaders keep only "it did not load", so this reads the
-/// chain again, once, to name the step that failed and its error: the
-/// shader's own render method, the definition it names, or neither.
-pub(in crate::app) fn shader_editor_model_failure(tag: &TagFile, source: Option<&TagSource>) -> String {
-    let Some(source) = source else {
-        return "there is no editing kit to read its render method definition from".to_owned();
-    };
+/// note: the shader's own render method, or the definition it names.
+pub(in crate::app) fn shader_editor_model_failure(tag: &TagFile, forms: &GridForms) -> String {
+    if let Some(why) = forms.failure() {
+        return format!("reading what the grid is built from failed ({why})");
+    }
     let method = match RenderMethod::from_tag(tag) {
         Ok(method) => method,
         Err(error) => return format!("the shader's own render method did not read ({error})"),
@@ -183,12 +92,13 @@ pub(in crate::app) fn shader_editor_model_failure(tag: &TagFile, source: Option<
     if path.is_empty() {
         return "the shader names no render method definition".to_owned();
     }
-    match load_referenced_tag_from_source(source, path, "render_method_definition", *b"rmdf") {
-        Err(error) => format!("its render method definition {path} did not load ({error})"),
-        Ok(definition) => match RenderMethodDefinition::from_tag(&definition) {
-            Err(error) => format!("its render method definition {path} did not parse ({error})"),
-            Ok(_) => format!("the shader grid could not be built from {path}"),
-        },
+    match forms.definition(path) {
+        None => format!("its render method definition {path} was not read"),
+        Some(Err(TagLoadError::NotUsable { why, .. })) => {
+            format!("its render method definition {path} did not parse ({why})")
+        }
+        Some(Err(error)) => format!("its render method definition {path} did not load ({error})"),
+        Some(Ok(_)) => format!("the shader grid could not be built from {path}"),
     }
 }
 
@@ -404,25 +314,11 @@ pub(in crate::app) fn shader_context_action_ops(action: &ShaderContextAction) ->
 mod tests {
     use super::*;
 
-    /// Forgetting the render methods drops the definitions, options and
-    /// Reach templates; forgetting the templates drops only those.
-    #[test]
-    fn forgetting_render_methods_drops_what_the_grid_was_built_from() {
-        let mut caches = RenderMethodCaches::default();
-        let fill = |caches: &mut RenderMethodCaches| {
-            caches.rmdf.insert("rmdf".to_owned(), None);
-            caches.rmop.insert("rmop".to_owned(), None);
-            caches.templates.insert("template".to_owned(), None);
-        };
-        fill(&mut caches);
-        caches.forget_shader_templates();
-        assert!(caches.templates.is_empty());
-        assert_eq!((caches.rmdf.len(), caches.rmop.len()), (1, 1));
-        fill(&mut caches);
-        caches.forget_render_methods();
-        assert!(caches.rmdf.is_empty() && caches.rmop.is_empty() && caches.templates.is_empty());
+    /// What the grid of the shader `tag` needs of the kit at `root`.
+    fn forms_at(root: &std::path::Path, game: GameId, tag: &TagFile) -> GridForms {
+        let tags = crate::core::source::store::loose_tags(root, game, crate::core::test_kits::definitions());
+        load_grid_forms(&tags, tag, tag.header.group_tag)
     }
-
 
     /// Reach's flags row offers its shield bits, and toggling a bit keeps one
     /// no option names.
@@ -473,14 +369,9 @@ mod tests {
     fn the_fallback_note_names_why_the_grid_did_not_build() {
         let defs = crate::core::test_kits::definitions();
         let mut tag = TagFile::new(defs.join("haloreach_mcc/shader.json")).unwrap();
-        assert!(shader_editor_model_failure(&tag, None).contains("no editing kit"));
         let root = crate::core::test_kits::unique_temp_path("shader-fallback");
-        let source = TagSource::LooseFolder {
-            root,
-            game: Some(crate::core::game::GameId::HaloReach),
-            definitions_root: crate::core::bundled::locate_definitions_root(),
-        };
-        assert!(shader_editor_model_failure(&tag, Some(&source)).contains("names no render method definition"));
+        let failure = |tag: &TagFile| shader_editor_model_failure(tag, &forms_at(&root, GameId::HaloReach, tag));
+        assert!(failure(&tag).contains("names no render method definition"));
         let path = append_field_path(&render_method_edit_prefix(&tag), "definition");
         crate::core::document::apply::apply_field_edit_in_game(
             &mut tag,
@@ -489,7 +380,7 @@ mod tests {
             Some(crate::core::game::GameId::HaloReach),
         )
         .unwrap();
-        let why = shader_editor_model_failure(&tag, Some(&source));
+        let why = failure(&tag);
         assert!(why.contains("shaders\\missing") && why.contains("did not load"), "{why}");
     }
 
@@ -597,27 +488,15 @@ mod tests {
             eprintln!("skipping: set BLAM_TEST_H3EK to a Halo 3 kit's tags ({})", root.display());
             return;
         }
-        let source = crate::core::source::TagSource::LooseFolder {
-            root: root.clone(),
-            game: Some(GameId::Halo3),
-            definitions_root: crate::core::bundled::locate_definitions_root(),
-        };
-
         // Any shader that resolves its render-method chain will do; walk until one
         // builds a grid, so this does not hinge on one hand-picked tag.
-        let mut caches = RenderMethodCaches::default();
         let mut checked = 0usize;
         for entry in walkdir_shaders(&root) {
             let Ok(tag) = blam_tags::TagFile::read(&entry) else {
                 continue;
             };
-            let Some(model) = super::build_shader_editor_model(
-                &tag,
-                u32::from_be_bytes(*b"rmsh"),
-                Some(&source),
-                &mut caches,
-                None,
-            ) else {
+            let forms = forms_at(&root, GameId::Halo3, &tag);
+            let Some(model) = build_shader_editor_model(&tag, u32::from_be_bytes(*b"rmsh"), &forms) else {
                 continue;
             };
 
@@ -719,24 +598,12 @@ mod tests {
             eprintln!("skipping: set BLAM_TEST_H3EK to a Halo 3 kit's tags ({})", root.display());
             return;
         }
-        let source = crate::core::source::TagSource::LooseFolder {
-            root: root.clone(),
-            game: Some(GameId::Halo3),
-            definitions_root: crate::core::bundled::locate_definitions_root(),
-        };
-        let mut caches = RenderMethodCaches::default();
-
         for entry in walkdir_shaders(&root) {
             let Ok(mut tag) = blam_tags::TagFile::read(&entry) else {
                 continue;
             };
-            let Some(model) = super::build_shader_editor_model(
-                &tag,
-                u32::from_be_bytes(*b"rmsh"),
-                Some(&source),
-                &mut caches,
-                None,
-            ) else {
+            let forms = forms_at(&root, GameId::Halo3, &tag);
+            let Some(model) = build_shader_editor_model(&tag, u32::from_be_bytes(*b"rmsh"), &forms) else {
                 continue;
             };
             if model.definition_edit_path.is_empty() {
@@ -758,7 +625,7 @@ mod tests {
                 // `render_method_definition` is in no hand-written table: only
                 // this game's own definitions answer it, and this commit is what
                 // used to be refused as an unknown tag group.
-                source.game(),
+                Some(GameId::Halo3),
             );
             assert!(
                 applied

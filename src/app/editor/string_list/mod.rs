@@ -111,7 +111,7 @@ struct StringListView {
 struct GroupRename {
     prefix: String,
     text: String,
-    /// Only tag contents can invalidate the draft; index/render epochs cannot.
+    /// Only tag contents can invalidate the draft.
     content_stamp: crate::core::document::ContentStamp,
     focus: bool,
     error: Option<String>,
@@ -371,14 +371,11 @@ pub(super) fn draw_string_list_tag(
     expert_mode: bool,
     edit: &mut FieldEditContext<'_>,
 ) -> bool {
-    // What the list shows comes from the document's own contents: the kit's
-    // generation (bumped by closing any tag, index installs, renames) and the
-    // render-method epoch (any shader edit in the kit) do not change a string.
-    // Keyed on the whole revision, every cache below re-decoded the list,
-    // rebuilt its layout and re-wrapped every string on those events, and an
-    // open group menu said the group had changed. HUD locking, the one kit
-    // fact the table reads, is read live each frame.
-    let document_revision = DrawRevision { kit_generation: 0, render_method_epoch: 0, ..document_revision };
+    // What the list shows comes from the document's own contents: no shader
+    // grid's inputs change a string, and keyed on them every cache below
+    // would decode the list, build its layout and wrap every string again.
+    // HUD locking, the one kit fact the table reads, is read live each frame.
+    let document_revision = DrawRevision { inputs: 0, ..document_revision };
     let view_id = edit.widget_id("string list view");
     // Taken out and put back at the end rather than copied out and in: the
     // view holds the selection and drafts, two whole copies a frame.
@@ -449,7 +446,13 @@ pub(super) fn draw_string_list_tag(
         match cached_list(ui, edit, tag, document_revision, &mut view) {
             Some(cache) => {
                 if view.grouped.is_none() {
-                    view.grouped = Some(cache.list.storage == Storage::Multilingual && fields::string_editors::is_hud_message_list(edit));
+                    // Not known until the tags that name the HUD's lists are
+                    // read: the strings are drawn flat for that long.
+                    view.grouped = if cache.list.storage == Storage::Multilingual {
+                        fields::string_editors::is_hud_message_list(ui.ctx(), edit)
+                    } else {
+                        Some(false)
+                    };
                 }
                 draw_strings(ui, &cache, game, expert_mode, edit, &mut view);
             },

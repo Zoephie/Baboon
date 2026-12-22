@@ -1,6 +1,9 @@
 //! The sound tag page: `draw_sound_player`.
 
 use super::*;
+use std::sync::PoisonError;
+
+use crate::app::model_preview::load::job::{JobKind, LoadJob};
 
 /// What the sound player lists, read out of the tag: a Halo 4 tag's Wwise
 /// events, a Halo 2 tag's per-language audio, and the permutation rows.
@@ -8,6 +11,44 @@ pub(super) struct SoundPlayerModel {
     wwise: Vec<WwiseAudition>,
     h2: Option<H2Sound>,
     rows: Vec<SoundPermRow>,
+    format: (Option<String>, String),
+    shared_fmod_audio: bool,
+    clips: Mutex<Option<Arc<PermutationClips>>>,
+}
+
+struct PermutationClips {
+    language: Option<String>,
+    clips: Vec<PlayerClip>,
+    fell_back: Vec<bool>,
+    missing_count: usize,
+}
+
+impl SoundPlayerModel {
+    fn clips(&self, source: RowSource<'_>) -> Arc<PermutationClips> {
+        let mut cached = self.clips.lock().unwrap_or_else(PoisonError::into_inner);
+        let language = source.place.language;
+        if let Some(model) = cached.as_ref().filter(|model| model.language.as_deref() == language) {
+            return Arc::clone(model);
+        }
+        let show_pitch_ranges = source.multi_pr
+            || self.rows.first().is_some_and(|row| !is_default_pitch_range(&row.pitch_range));
+        let mut fell_back = Vec::with_capacity(self.rows.len());
+        let mut missing_count = 0;
+        let clips = self.rows.iter().map(|row| {
+            let (duration, fallback) = row_duration(row, source);
+            fell_back.push(fallback);
+            missing_count += usize::from(fallback);
+            PlayerClip {
+                id: format!("{}:{}:{}", row.pr_index, row.perm_index, language.unwrap_or("")),
+                name: row.name.clone(),
+                group: show_pitch_ranges.then(|| format!("pitch range: {}", row.pitch_range)),
+                duration,
+            }
+        }).collect();
+        let model = Arc::new(PermutationClips { language: language.map(str::to_owned), clips, fell_back, missing_count });
+        *cached = Some(Arc::clone(&model));
+        model
+    }
 }
 
 /// The player's model for this document revision. Reading it walks every
@@ -17,28 +58,78 @@ pub(super) fn sound_player_model(
     ui: &Ui,
     tag: &TagFile,
     edit: &FieldEditContext<'_>,
-) -> std::sync::Arc<SoundPlayerModel> {
-    type Cached = ((u64, u64), Option<GameId>, std::sync::Arc<SoundPlayerModel>);
-    let id = egui::Id::unique(("sound_player_model", edit.tag_key));
+) -> Arc<SoundPlayerModel> {
+    type Cached = ((u64, u64), Option<GameId>, Arc<SoundPlayerModel>);
+    let id = egui::Id::unique(("sound_player_model", edit.kit, edit.tag_key));
     let stamp = (edit.document_revision, edit.game);
-    if let Some((revision, game, model)) = ui.data(|data| data.get_temp::<Cached>(id))
+    if stamp.0 != (0, 0)
+        && let Some((revision, game, model)) = ui.data(|data| data.get_temp::<Cached>(id))
         && (revision, game) == stamp
     {
         return model;
     }
-    let model = std::sync::Arc::new(build_sound_player_model(tag, edit.game));
-    ui.data_mut(|data| data.insert_temp::<Cached>(id, (stamp.0, stamp.1, model.clone())));
+    let model = Arc::new(build_sound_player_model(tag, edit.game));
+    if stamp.0 != (0, 0) {
+        ui.data_mut(|data| data.insert_temp::<Cached>(id, (stamp.0, stamp.1, model.clone())));
+    }
     model
 }
 
 fn build_sound_player_model(tag: &TagFile, game: Option<GameId>) -> SoundPlayerModel {
     let wwise = wwise_auditions(tag, game);
-    if wwise.is_empty() {
+    let (h2, rows) = if wwise.is_empty() {
         let h2 = h2_sound_for_game(tag, game);
         let rows = sound_permutation_rows_for_game(tag, h2.as_ref(), game);
-        SoundPlayerModel { wwise, h2, rows }
+        (h2, rows)
     } else {
-        SoundPlayerModel { wwise, h2: None, rows: Vec::new() }
+        (None, Vec::new())
+    };
+    SoundPlayerModel {
+        wwise,
+        h2,
+        rows,
+        format: sound_class_and_compression(tag),
+        shared_fmod_audio: sound_audio_is_shared(tag, game),
+        clips: Mutex::default(),
+    }
+}
+
+/// Whether the audio of the Campaign Evolved tag on the page is still being
+/// looked for. A tag with no package of its own has none to find.
+fn ce_audio_is_awaited(edit: &FieldEditContext<'_>) -> bool {
+    edit.string_editor_tag.is_some_and(|tag| {
+        matches!(
+            &tag.entry.location,
+            TagEntryLocation::Container { rel_path, .. } if tag_package_for_rel_path(rel_path).is_some()
+        )
+    })
+}
+
+/// Say on the status line that an extract has to wait for the page's worker.
+fn say_still_reading(edit: &mut FieldEditContext<'_>) {
+    if let Some(line) = edit.status.as_deref_mut() {
+        *line = Status::warning("This sound's audio is still being read. Extract it again in a moment.");
+    }
+}
+
+/// Hand over the extraction of every language when its worker has it. The
+/// other languages' recordings are found only when they are asked for.
+fn take_all_languages(ui: &Ui, edit: &mut FieldEditContext<'_>) {
+    let page = page_state(ui, edit);
+    let mut page = page.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(answer) = page.all_languages.as_mut().and_then(LoadJob::poll) else {
+        return;
+    };
+    page.all_languages = None;
+    match answer {
+        Ok(items) => {
+            edit.out.sound_extract_request = Some(sound_extract_request(items, "all languages".to_owned()));
+        }
+        Err(error) => {
+            if let Some(line) = edit.status.as_deref_mut() {
+                *line = Status::error(format!("Can't extract every language: {error}"));
+            }
+        }
     }
 }
 
@@ -53,12 +144,10 @@ pub(in crate::app) fn draw_sound_player(
     tag: &TagFile,
     edit: &mut FieldEditContext<'_>,
 ) {
-    // Campaign Evolved: audio is reached through package imports, not the tag.
-    // `Some` means this is a CE sound tag, whatever it resolved to — so the
-    // fall-through below (which reads the Reach permutation table and plays it
-    // out of an FMOD bank that does not exist here) must never be reached. It
-    // rendered a working-looking player whose every button said "no source
-    // loaded".
+    // Campaign Evolved: audio is reached through package imports, not the tag,
+    // so none of its sound tags may reach what is below, which reads the Reach
+    // permutation table and plays it out of an FMOD bank that does not exist
+    // here: a working-looking player whose every button fails.
     if let Some(binding) = edit.sound.ce {
         if binding.is_empty() {
             draw_ce_unbound_note(ui);
@@ -66,6 +155,14 @@ pub(in crate::app) fn draw_sound_player(
             // The binding is borrowed for the context's lifetime, not from
             // `edit` itself, so it passes as it is, uncopied.
             draw_ce_wwise_player(ui, binding, edit);
+        }
+        return;
+    }
+    if edit.sound.ce_sounds.is_some() {
+        if ce_audio_is_awaited(edit) {
+            draw_ce_resolving_note(ui);
+        } else {
+            draw_ce_unbound_note(ui);
         }
         return;
     }
@@ -99,20 +196,20 @@ pub(in crate::app) fn draw_sound_player(
         matches!(
             row.kind,
             RowKind::InlinePermutation {
-                codec: Some(super::audio::InlineCodec::OggVorbis),
+                codec: Some(InlineCodec::OggVorbis),
                 ..
             }
         )
     });
     // Loose `.sound` file path (for the reimport data\ layout + tool tag path).
-    let abs_tag_path = file_key_path(edit.tag_key).map(std::path::Path::to_path_buf);
+    let abs_tag_path = file_key_path(edit.tag_key).map(Path::to_path_buf);
     // This tag's rel path (e.g. `sound\dialog\...\ambush`) + whether it spans
     // multiple pitch ranges — both feed the FMOD subsound id hash.
     let sound_rel = abs_tag_path
         .as_deref()
         .zip(edit.tags_root)
         .and_then(|(abs, root)| sound_tag_rel(abs, root));
-    let shared_fmod_audio = sound_audio_is_shared(tag, edit.game);
+    let shared_fmod_audio = model.shared_fmod_audio;
     if shared_fmod_audio {
         language = None;
     }
@@ -127,43 +224,31 @@ pub(in crate::app) fn draw_sound_player(
     };
     let language = player_language(edit.game, language, &languages);
     let multi_pr = rows_span_multiple_pitch_ranges(rows);
+    // Halo CE's and Halo 2's samples are in the tag; a worker says where. Only
+    // Halo 2's language table has another recording for another language.
+    let in_tag = rows_are_in_the_tag(rows).then(|| page_sound(edit, sound_rel.as_deref()));
+    let recordings = match &in_tag {
+        Some(sound) => page_recordings(ui, edit, sound.as_ref(), language.filter(|_| h2.is_some())),
+        None => Recordings::InBanks,
+    };
+    let reading = matches!(recordings, Recordings::Loading);
+    take_all_languages(ui, edit);
     let source = RowSource {
+        place: ClipPlace::of(edit, language),
         h2: h2.as_ref(),
-        language,
+        recordings: &recordings,
         sound_rel: sound_rel.as_deref(),
         multi_pr,
     };
-    // A lone `|default|` pitch range is just the container; name ranges only
-    // when there's more than one, or the one there is was named.
-    let show_pitch_ranges = multi_pr
-        || rows
-            .first()
-            .is_some_and(|row| !is_default_pitch_range(&row.pitch_range));
+    let clips = model.clips(source);
     let localized = h2.as_ref().is_some_and(|h2| h2.languages.len() > 1)
         || (is_fmod_language_game(edit.game) && !shared_fmod_audio);
     let language_name = language_label(language.unwrap_or(H2_DEFAULT_LANGUAGE));
 
     let title = if languages.is_empty() { "Sound Player" } else { "" };
     sound_card(ui, title, "", |ui, header| {
-        let clips: Vec<PlayerClip> = rows
-            .iter()
-            .map(|row| PlayerClip {
-                // The language is part of what plays, so a language change is a
-                // different clip rather than the loaded one.
-                id: format!(
-                    "{}:{}:{}",
-                    row.pr_index,
-                    row.perm_index,
-                    language.unwrap_or("")
-                ),
-                name: row.name.clone(),
-                group: show_pitch_ranges.then(|| format!("pitch range: {}", row.pitch_range)),
-                duration: row_duration(row, source).0,
-            })
-            .collect();
-        let tags_root = edit.tags_root;
-        let selected = draw_clip_player(ui, header, edit, "sound", &clips, &languages, &mut |index| {
-            row_play_action(tag, &rows[index], source, tags_root).map(ClipPlay::Action)
+        let selected = draw_clip_player(ui, header, edit, "sound", &clips.clips, &languages, &mut |index| {
+            row_start(&rows[index], source)
         });
         let row = &rows[selected];
         if let Some(missing) = &missing_language {
@@ -180,28 +265,17 @@ pub(in crate::app) fn draw_sound_player(
         // to the user via the game's tool.exe.)
         let raw_ce_id = ui.make_persistent_id(("sound_raw_ce", edit.tag_key));
         let mut raw_ce = ui.data(|d| d.get_temp::<bool>(raw_ce_id)).unwrap_or(false);
-        let data_language = |language: Option<&str>| {
-            extract_data_language(h2.is_some(), language).map(str::to_owned)
-        };
-        let base_for = |language: Option<&str>| {
-            abs_tag_path
-                .as_deref()
-                .zip(edit.kit_layout)
-                .and_then(|(tag_path, layout)| {
-                    reimport_base_dir_lang(layout, tag_path, data_language(language).as_deref())
-                })
-        };
-        let extract_base = base_for(if shared_fmod_audio || is_unlocalized_classic(edit.game, h2.is_some()) {
+        let extract_language = if shared_fmod_audio || is_unlocalized_classic(edit.game, h2.is_some()) {
             None
         } else {
             language
+        };
+        let extract_base = abs_tag_path.as_deref().zip(edit.kit_layout).and_then(|(tag_path, layout)| {
+            reimport_base_dir_lang(layout, tag_path, extract_data_language(h2.is_some(), extract_language))
         });
         let format_note = sound_format_note(edit.game);
-        let missing_count = rows
-            .iter()
-            .filter(|row| row_duration(row, source).1)
-            .count();
-        let (_, fallback) = row_duration(row, source);
+        let missing_count = clips.missing_count;
+        let fallback = clips.fell_back[selected];
         // The footer: About, what the sound is, then extracting it.
         sound_card_footer(ui, |ui| {
             if icon_button(ui, ButtonIcon::About, "About the Sound Player", true, text_dark())
@@ -209,7 +283,7 @@ pub(in crate::app) fn draw_sound_player(
             {
                 edit.sound.help_requested = true;
             }
-            draw_sound_format_line(ui, tag, rows, source);
+            draw_sound_format_line(ui, &model.format, rows, source);
             if fallback {
                 sound_footer_divider(ui);
                 ui.label(
@@ -236,18 +310,19 @@ pub(in crate::app) fn draw_sound_player(
                     .clicked()
                 {
                     let ext = row_extract_ext(&row.kind, raw_ce);
-                    if let Some(path) = rfd::FileDialog::new()
+                    if reading {
+                        say_still_reading(edit);
+                    } else if let Some(path) = rfd::FileDialog::new()
                         .set_title("Extract permutation")
                         .set_file_name(format!("{}.{ext}", sanitize_component(&row.name)))
                         .save_file()
-                        && let Some(item_source) = row_extract_source(tag, row, source, raw_ce, false)
+                        && let Some(item_source) = row_extract_source(row, source, raw_ce, false)
                     {
                         let item = ExtractItem {
                             out_path: path,
                             source: item_source,
                         };
-                        edit.out.sound_extract_request =
-                            Some(sound_extract_request(vec![item], edit.tags_root, row.name.clone()));
+                        edit.out.sound_extract_request = Some(sound_extract_request(vec![item], row.name.clone()));
                     }
                 }
                 if let Some(h2) = h2.as_ref().filter(|_| localized) {
@@ -276,29 +351,21 @@ pub(in crate::app) fn draw_sound_player(
                                 .set_title("Extract every language")
                                 .pick_folder()
                         };
-                        if extract_base.is_some() || picked.is_some() {
-                            let mut items = Vec::new();
-                            for each in &h2.languages {
-                                let base = match &picked {
-                                    Some(folder) => Some(folder.join(each)),
-                                    None => base_for(Some(each)),
-                                };
-                                let Some(base) = base else {
-                                    continue;
-                                };
-                                let each_source = RowSource {
-                                    language: Some(each),
-                                    ..source
-                                };
-                                items.extend(build_extract_items(
-                                    tag,
-                                    rows,
-                                    each_source,
-                                    &base,
-                                    false,
-                                ));
-                            }
-                            edit.out.sound_extract_request = Some(sound_extract_request(items, edit.tags_root, "all languages".to_owned()));
+                        if (extract_base.is_some() || picked.is_some())
+                            && let Some(kit) = edit.tags.cloned()
+                            && let Some(sound) = in_tag.clone().flatten()
+                        {
+                            let file = abs_tag_path.clone();
+                            let layout = edit.kit_layout.cloned();
+                            let folder = move |language: Option<&str>, data_language: Option<&str>| match &picked {
+                                Some(folder) => Some(folder.join(language.unwrap_or(H2_DEFAULT_LANGUAGE))),
+                                None => reimport_base_dir_lang(layout.as_ref()?, file.as_deref()?, data_language),
+                            };
+                            let started = LoadJob::start(ui.ctx(), JobKind::Small, true, move |_| {
+                                Ok(sound_extract_items(&kit, &sound, None, Languages::All, folder)?)
+                            });
+                            page_state(ui, edit).lock().unwrap_or_else(PoisonError::into_inner).all_languages =
+                                Some(started);
                         }
                     }
                 }
@@ -321,14 +388,15 @@ pub(in crate::app) fn draw_sound_player(
                     .on_hover_text(extract_hover)
                     .clicked()
                 {
-                    let base = extract_base.clone().or_else(|| {
+                    if reading {
+                        say_still_reading(edit);
+                    } else if let Some(base) = extract_base.clone().or_else(|| {
                         rfd::FileDialog::new()
                             .set_title("Extract sound permutations")
                             .pick_folder()
-                    });
-                    if let Some(base) = base {
-                        let items = build_extract_items(tag, rows, source, &base, raw_ce);
-                        edit.out.sound_extract_request = Some(sound_extract_request(items, edit.tags_root, folder_label(&base)));
+                    }) {
+                        let items = build_extract_items(rows, source, &base, raw_ce);
+                        edit.out.sound_extract_request = Some(sound_extract_request(items, folder_label(&base)));
                     }
                 }
                 if has_inline_ogg {
@@ -348,8 +416,10 @@ pub(in crate::app) fn draw_sound_player(
 mod tests {
     use super::*;
     use crate::app::audio::SoundAction;
+    use crate::app::editor::sound::tests::support::{THING, kit_of, sound_named};
+    use blam_sim::sound::sound_commands::ExternalSourceBinding;
+    use blam_sim::sound::sound_media::MediaSource;
     use blam_tags::{StringIdData, TagFieldData};
-    use std::path::{Path, PathBuf};
 
     fn set_name(tag: &mut TagFile, field: &str, text: &str) {
         let full = tag.root().field_ci(field).expect("Wwise name field").name().to_owned();
@@ -380,23 +450,40 @@ mod tests {
         tag
     }
 
-    fn wwise_export_routes(
-        tag: &TagFile,
-        language: Option<&str>,
-    ) -> [(PathBuf, Vec<ExtractItem>); 3] {
-        let game = Some(GameId::Halo4);
+    fn place<'a>(tags_root: Option<&'a Path>, language: Option<&'a str>) -> ClipPlace<'a> {
+        ClipPlace { kit: None, tags_root, language }
+    }
+
+    /// The event a Wwise clip plays, the voice it speaks and its language.
+    fn wwise_event(source: &ClipSource) -> (&str, Option<&ExternalSourceBinding>, Option<&str>) {
+        let ClipSource::Media(planned) = source else {
+            panic!("a Wwise clip names its recording");
+        };
+        let MediaSource::WwiseEvent { event, external, language, .. } = &planned.media.source else {
+            panic!("wrong route: {:?}", planned.media.source);
+        };
+        (event, external.as_ref(), language.as_deref())
+    }
+
+    /// The event of an item to extract; see [`wwise_event`].
+    fn extracted_event(item: &ExtractItem) -> (&str, Option<&ExternalSourceBinding>, Option<&str>) {
+        let ExtractSource::Clip(clip) = &item.source else {
+            panic!("Wwise audio is decoded");
+        };
+        wwise_event(clip)
+    }
+
+    /// What the page's card and the browser extract of `tag`, each with the
+    /// folder it goes to.
+    fn wwise_export_routes(tag: &TagFile, language: Option<&str>, folder: &str) -> [(PathBuf, Vec<ExtractItem>); 2] {
         let layout = KitLayout::from_tags_folder(Path::new("synthetic-kit/tags")).unwrap();
-        let abs_tag_path = layout.tags.join("sound/example.sound");
-        let (reference_language, folder) = referenced_sound_languages(tag, game, language);
-        let base = reimport_base_dir_lang(&layout, &abs_tag_path, folder).unwrap();
-        let card = build_sound_player_model(tag, game).wwise.iter()
-            .filter_map(|choice| choice.extract_item(Path::new(""), language))
+        let place = place(Some(&layout.tags), language);
+        let card = build_sound_player_model(tag, Some(GameId::Halo4)).wwise.iter()
+            .filter_map(|choice| choice.extract_item(Path::new(""), place))
             .collect();
-        let reference = referenced_sound_extract_items(
-            tag, game, &base, Some(r"sound\example"), reference_language,
-        );
-        let browser = browser_sound_extract_items(tag, &abs_tag_path, &layout, game, language, false);
-        [(PathBuf::new(), card), (base.clone(), reference), (base, browser)]
+        let kit = kit_of(GameId::Halo4, tag);
+        let browser = browser_sound_extract_items(&kit, &sound_named(THING), &layout, language, false).unwrap();
+        [(PathBuf::new(), card), (Path::new("synthetic-kit").join(folder).join("sound/test/thing"), browser)]
     }
 
     #[test]
@@ -409,22 +496,17 @@ mod tests {
         let last = "another/tag/bad?name.wav";
         let mut tag = halo4_sound_for_wwise_export(true, &[first, "", first, last]);
         let expected = [(0, first), (2, first), (3, last)];
-        let expected_base = Path::new("synthetic-kit/data_french/sound/example");
         set_name(&mut tag, "event name", "authored_override");
         for (override_event, expected_event) in [(false, "play_external_voice_2D"), (true, "authored_override")] {
             assert_eq!(tag.root_mut().set_flags("flags", &["override external source event"], override_event), 1);
-            for ((base, items), expected_base) in wwise_export_routes(&tag, Some("french"))
-                .into_iter().zip([Path::new(""), expected_base, expected_base])
-            {
-                assert_eq!(base.as_path(), expected_base);
+            for (base, items) in wwise_export_routes(&tag, Some("french"), "data_french") {
                 assert_eq!(items.len(), expected.len());
                 for (item, (variant, path)) in items.iter().zip(expected) {
                     let file_id = external_voice_file_id(path);
-                    let ExtractSource::ExternalEvent { name, binding, language } = &item.source else {
-                        panic!("variant {variant} needs an external binding");
-                    };
+                    let (name, binding, language) = extracted_event(item);
+                    let binding = binding.unwrap_or_else(|| panic!("variant {variant} needs an external binding"));
                     assert_eq!(name, expected_event);
-                    assert_eq!(language.as_deref(), Some("french"));
+                    assert_eq!(language, Some("french"));
                     assert_eq!(binding.variant, variant);
                     assert_eq!(binding.file_id, file_id);
                     assert_eq!(binding.voice_path, path);
@@ -446,7 +528,7 @@ mod tests {
             assert_eq!(tag.root_mut().set_flags("flags", &["override external source event"], true), 1);
             let model = build_sound_player_model(&tag, Some(GameId::Halo4));
             assert!(matches!(&model.wwise[..], [WwiseAudition::External { binding: None, .. }]));
-            for (_, items) in wwise_export_routes(&tag, Some("french")) {
+            for (_, items) in wwise_export_routes(&tag, Some("french"), "data_french") {
                 assert!(items.is_empty(), "an external tag must not export a named event");
             }
         }
@@ -460,44 +542,46 @@ mod tests {
             ("player_event", "player_event.wav"),
             ("fallback_event", "fallback_event.wav"),
         ];
-        let expected_base = Path::new("synthetic-kit/data/sound/example");
 
-        for ((base, items), expected_base) in wwise_export_routes(&tag, Some("english(us)"))
-            .into_iter().zip([Path::new(""), expected_base, expected_base])
-        {
-            assert_eq!(base.as_path(), expected_base);
+        for (base, items) in wwise_export_routes(&tag, Some("english(us)"), "data") {
             assert_eq!(items.len(), expected.len());
             for (item, (name, filename)) in items.iter().zip(expected) {
-                let ExtractSource::Event { name: event_name, language } = &item.source else {
-                    panic!("expected the ordinary Wwise event {name}");
-                };
+                let (event_name, binding, language) = extracted_event(item);
                 assert_eq!(event_name, name);
-                assert_eq!(language.as_deref(), Some("english(us)"));
+                assert!(binding.is_none(), "{name} is an ordinary event");
+                assert_eq!(language, Some("english(us)"));
                 assert_eq!(item.out_path, base.join(filename));
             }
         }
     }
 
     #[test]
-    fn wwise_player_and_references_capture_the_language_that_selected_the_clip() {
+    fn a_wwise_clip_plays_in_the_language_that_selected_it() {
         let root = Path::new("synthetic-kit/tags");
         let language = Some("french(france)");
         for external in [false, true] {
             let tag = halo4_sound_for_wwise_export(external, &["test.wav"]);
-            let game = Some(GameId::Halo4);
-            let model = build_sound_player_model(&tag, game);
-            let choice = &model.wwise[0];
-            let card = choice.play_action(choice.event_name(), Some(root), language).unwrap();
-            let reference = referenced_sound_play_action(&tag, game, None, language, Some(root)).unwrap();
-            for action in [card, reference] {
-                let selected = match action {
-                    SoundAction::PlayEvent { language, .. } if !external => language,
-                    SoundAction::PlayExternalEvent { language, .. } if external => language,
-                    _ => panic!("wrong Wwise route"),
-                };
-                assert_eq!(selected.as_deref(), language);
-            }
+            let model = build_sound_player_model(&tag, Some(GameId::Halo4));
+            let clip = model.wwise[0].clip(place(Some(root), language)).unwrap();
+            let (_, binding, selected) = wwise_event(&clip);
+            assert_eq!((binding.is_some(), selected), (external, language));
         }
+    }
+
+    /// Two events, and one event in two languages, are recordings of their
+    /// own: the decoded clips are kept by what tells them apart.
+    #[test]
+    fn a_wwise_recording_is_told_apart_by_event_and_language() {
+        let root = Path::new("synthetic-kit/tags");
+        let id = |event: &str, language: &str| {
+            let ClipSource::Media(planned) = place(Some(root), Some(language)).event(event, None) else {
+                panic!("an event is a recording");
+            };
+            planned.media.id
+        };
+        assert_eq!(id("play_a", "french(france)"), id("play_a", "french(france)"));
+        assert_ne!(id("play_a", "french(france)"), id("play_b", "french(france)"));
+        assert_ne!(id("play_a", "french(france)"), id("play_a", "german"));
     }
 
     #[test]
@@ -522,18 +606,18 @@ mod tests {
             let mut play = false;
             let mut fallback = false;
             for request in queued {
-                let selected = match request.action {
+                let source = match &request.action {
                     SoundAction::FallbackLanguage(language) => {
                         assert_eq!(language.as_deref(), Some("english(us)"));
                         fallback = true;
                         continue;
                     }
                     SoundAction::SetLanguage(_) => panic!("an automatic fallback was treated as a click"),
-                    SoundAction::PlayEvent { language, .. } if !external => language,
-                    SoundAction::PlayExternalEvent { language, .. } if external => language,
+                    SoundAction::Play { source, .. } => source,
                     _ => continue,
                 };
-                assert_eq!(selected.as_deref(), Some("english(us)"));
+                let (_, binding, selected) = wwise_event(source);
+                assert_eq!((binding.is_some(), selected), (external, Some("english(us)")));
                 assert!(request.clip.as_deref().unwrap().ends_with(":english(us)"));
                 preview |= request.preview;
                 play |= !request.preview;
@@ -554,13 +638,13 @@ mod tests {
             std::fs::write(packages.join(locale).join("soundbank.pck"), []).unwrap();
         }
         let tag = halo4_sound_for_wwise_export(true, &["test.wav"]);
-        let path = root.join("sound/example.sound");
-        let items = browser_sound_extract_items(&tag, &path, &layout, Some(GameId::Halo4), None, true);
+        let sounds = kit_of(GameId::Halo4, &tag);
+        let items = browser_sound_extract_items(&sounds, &sound_named(THING), &layout, None, true).unwrap();
         assert_eq!(items.len(), 2);
         for (item, locale) in items.iter().zip(["german", "italian"]) {
             assert!(item.out_path.starts_with(kit.join(format!("data_{locale}"))));
-            assert!(matches!(&item.source,
-                ExtractSource::ExternalEvent { language, .. } if language.as_deref() == Some(locale)));
+            let (_, binding, language) = extracted_event(item);
+            assert_eq!((binding.is_some(), language), (true, Some(locale)));
         }
     }
 
@@ -592,23 +676,12 @@ mod tests {
             let model = build_sound_player_model(&tag, game);
             assert_eq!(model.wwise.len(), expected.len(), "override={override_event}, blank primary={blank_primary}");
             for (variant, (choice, file_id)) in model.wwise.iter().zip(expected).enumerate() {
-                let Some(SoundAction::PlayExternalEvent { event_name, binding, .. }) =
-                    choice.play_action(choice.event_name(), Some(&root), Some("english(us)"))
-                else {
-                    panic!("the Sound Player did not bind external variant {variant}");
-                };
+                let clip = choice.clip(place(Some(&root), Some("english(us)"))).unwrap();
+                let (event_name, binding, _) = wwise_event(&clip);
+                let binding = binding.unwrap_or_else(|| panic!("the Sound Player did not bind variant {variant}"));
                 assert_eq!(event_name, event);
                 assert_eq!((binding.variant, binding.file_id), (variant, file_id));
             }
-
-            let Some(SoundAction::PlayExternalEvent { event_name, binding, tags_root, .. }) =
-                referenced_sound_play_action(&tag, game, None, Some("english(us)"), Some(&root))
-            else {
-                panic!("the referenced sound did not bind the first external variant");
-            };
-            assert_eq!(event_name, event);
-            assert_eq!((binding.variant, binding.file_id), (0, expected[0]));
-            assert_eq!(tags_root.as_deref(), Some(root.as_path()));
         }
     }
 
@@ -624,13 +697,11 @@ mod tests {
         // The override alone is not external dispatch.
         let model = build_sound_player_model(&tag, game);
         assert!(matches!(&model.wwise[..], [WwiseAudition::Event { .. }, WwiseAudition::Event { .. }]));
-        assert!(matches!(referenced_sound_play_action(&tag, game, None, None, None),
-            Some(SoundAction::PlayEvent { event_name, .. }) if event_name == "named_event"));
+        assert!(matches!(&model.wwise[0], WwiseAudition::Event { name, .. } if name == "named_event"));
 
         assert_eq!(tag.root_mut().set_flags("flags", &["is external source"], true), 1);
         let model = build_sound_player_model(&tag, game);
         assert!(matches!(&model.wwise[..], [WwiseAudition::External { binding: None, .. }]));
-        assert!(model.wwise[0].play_action("named_event", None, None).is_none());
-        assert!(referenced_sound_play_action(&tag, game, None, None, None).is_none());
+        assert!(model.wwise[0].clip(place(Some(Path::new("synthetic-kit/tags")), None)).is_none());
     }
 }

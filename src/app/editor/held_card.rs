@@ -103,13 +103,13 @@ impl Baboon {
                 let Some(index) = self.model.kit_index(kit) else { return };
                 for key in &keys {
                     // Discarding forgets what the kit kept for the tag, its
-                    // preview among it: a HUD definition's own page keeps
-                    // its HUD Preview open, with what was picked, and reads
-                    // the tag again as its file has it.
-                    let preview = self.views[kit].caches.model_previews.remove(key);
+                    // preview tab among it: a HUD definition's own page
+                    // keeps its HUD Preview open, with what was picked, and
+                    // reads the tag again as its file has it.
+                    let tab = self.views[kit].caches.model_previews.remove(key);
                     self.discard_tag_changes_keeping_selection(index, key, ctx);
-                    if let Some(preview) = preview {
-                        self.views[kit].caches.model_previews.insert(key.clone(), preview);
+                    if let Some(tab) = tab {
+                        self.views[kit].caches.model_previews.insert(key.clone(), tab);
                     }
                 }
                 if keys.len() > 1 {
@@ -136,16 +136,14 @@ impl Baboon {
     }
 
     /// Let go of the clean documents `card` holds for `page`, other than
-    /// `keep`: the keys of those let go.
-    pub(super) fn release_for_card(&mut self, index: usize, card: HeldCard, page: &str, keep: &[&str]) -> Vec<String> {
+    /// `keep`.
+    pub(super) fn release_for_card(&mut self, index: usize, card: HeldCard, page: &str, keep: &[&str]) {
         let kit = &self.model.kits[index];
         let held: Vec<String> =
             kit.held_documents.iter().filter(|(_, holders)| holders.contains(page)).map(|(key, _)| key.clone()).collect();
         let keep: Vec<&str> =
             held.iter().map(String::as_str).filter(|key| keep.contains(key) || !card.holds(kit, key)).collect();
         self.kit_and_view(index).release_clean_documents_held_by(page, &keep);
-        let kit = &self.model.kits[index];
-        held.into_iter().filter(|key| !kit.held_documents.get(key).is_some_and(|holders| holders.contains(page))).collect()
     }
 }
 

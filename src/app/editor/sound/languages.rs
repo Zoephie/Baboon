@@ -43,36 +43,111 @@ pub(in crate::app::editor) struct LanguageChoice {
     pub(in crate::app::editor) unavailable_reason: Option<String>,
 }
 
-/// Localized languages available for the current source. Halo 2 carries its
-/// languages in the tag (`h2`), English being the default; Wwise `.pck`
-/// subdirs for H4/H2A and FMOD `.fsb` banks for the rest, behind a separate
-/// "default". Empty ⇒ single-language.
-/// Which languages have banks installed beside `tags_root`, re-scanned at most
-/// once a second rather than once a frame.
+/// What a kit's scan for installed languages has found. Kept between frames.
+#[derive(Default)]
+struct LanguageScan {
+    /// The last answer; `None` until the first.
+    languages: Option<Vec<String>>,
+    /// When the last scan was asked for, by egui's clock.
+    asked_at: Option<f64>,
+    /// The scan under way.
+    answer: Option<mpsc::Receiver<Vec<String>>>,
+}
+
+/// How long an answer stands, in seconds.
+const LANGUAGES_STAND: f64 = 1.0;
+
+impl LanguageScan {
+    fn take_answer(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(answer) = &self.answer else {
+            return;
+        };
+        match answer.try_recv() {
+            Ok(languages) => {
+                self.languages = Some(languages);
+                self.answer = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            // The worker is gone without an answer: the last one stands, and
+            // the clock asks again.
+            Err(TryRecvError::Disconnected) => self.answer = None,
+        }
+    }
+}
+
+/// The scan's place between frames, one per kit.
+fn language_scan(ctx: &egui::Context, game: Option<GameId>, tags_root: &Path) -> Arc<Mutex<LanguageScan>> {
+    let id = egui::Id::unique(("sound_languages", game, tags_root));
+    ctx.data_mut(|data| Arc::clone(data.get_temp_mut_or_default::<Arc<Mutex<LanguageScan>>>(id)))
+}
+
+/// Which languages have banks installed beside `tags_root`, asked again at
+/// most once a second rather than once a frame, on a worker: a scan is
+/// `read_dir` over `<game>/fmod/pc`, or for Halo 4 and Halo 2 Anniversary one
+/// `read_dir` plus one per subfolder, on a tree that on Windows is often a
+/// network or spinning drive. The answer changes when a kit is installed or a
+/// bank is copied in; until a scan is done, the last one stands.
 ///
-/// Both players ask this every frame -- `language_choices` to build the picker,
-/// `draw_sound_errors` to decide whether to warn -- and a scan is `read_dir` over
-/// `<game>/fmod/pc`, or for Halo 4 and Halo 2 Anniversary one `read_dir` plus one
-/// per subfolder. While a sound plays that is 60-plus directory walks a second, on
-/// a tree that on Windows is often a network or spinning drive; the answer changes
-/// when a kit is installed or a bank is copied in, which is a slower clock than a
-/// frame by three orders of magnitude. The same question is therefore asked once,
-/// through the rate limit the shell already uses for this shape of probe
-/// (`recheck_cached`), and the two callers read the same list -- so the picker and
-/// the warning cannot disagree about what is installed either.
+/// Both players ask this every frame, `language_choices` to build the picker
+/// and `draw_sound_errors` to decide whether to warn, and read the same list,
+/// so the picker and the warning cannot disagree about what is installed. While
+/// nothing is known yet, that is every FMOD language there is, so that no
+/// choice is replaced and no missing bank is reported on a guess. A Wwise kit's
+/// languages have names of its own, so there it is empty.
 pub(in crate::app) fn installed_sound_languages(
     ctx: &egui::Context,
     game: Option<GameId>,
-    tags_root: &std::path::Path,
+    tags_root: &Path,
 ) -> Vec<String> {
-    crate::app::ui_kit::file_cache::recheck_cached(ctx, ("sound_languages", game, tags_root), || {
-        match game {
-            Some(GameId::Halo4) | Some(GameId::Halo2Amp) => {
-                blam_tags::audio::WwiseBanks::available_languages(tags_root)
-            }
-            _ => blam_tags::audio::SoundBanks::available_languages(tags_root),
-        }
-    })
+    let scan = language_scan(ctx, game, tags_root);
+    let mut scan = scan.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    scan.take_answer();
+    let now = ctx.input(|input| input.time);
+    let due = scan.asked_at.is_none_or(|asked_at| now - asked_at >= LANGUAGES_STAND);
+    if due && scan.answer.is_none() {
+        let (answers, answer) = mpsc::channel();
+        let root = tags_root.to_path_buf();
+        // A scan that panics finds nothing, as one of a missing folder.
+        spawn_worker(&answers, ctx, move || scan_sound_languages(game, &root), |_| Vec::new());
+        scan.asked_at = Some(now);
+        scan.answer = Some(answer);
+    }
+    match &scan.languages {
+        Some(languages) => languages.clone(),
+        None if is_fmod_language_game(game) => FMOD_LANGUAGES.iter().map(|(bank, _)| (*bank).to_owned()).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// The languages with banks beside `tags_root`. Reads folders: workers only.
+pub(super) fn scan_sound_languages(game: Option<GameId>, tags_root: &Path) -> Vec<String> {
+    match game {
+        Some(GameId::Halo4 | GameId::Halo2Amp) => blam_tags::audio::wwise_languages(tags_root),
+        Some(
+            GameId::HaloCe
+            | GameId::Halo2
+            | GameId::Halo3
+            | GameId::Halo3Odst
+            | GameId::HaloReach
+            | GameId::Halo5
+            | GameId::CampaignEvolved,
+        )
+        | None => blam_tags::audio::SoundBanks::available_languages(tags_root),
+    }
+}
+
+/// [`installed_sound_languages`], waiting for a scan under way however long the
+/// disk takes.
+#[cfg(test)]
+pub(super) fn await_sound_languages(ctx: &egui::Context, game: Option<GameId>, tags_root: &Path) -> Vec<String> {
+    installed_sound_languages(ctx, game, tags_root);
+    let scan = language_scan(ctx, game, tags_root);
+    let mut scan = scan.lock().unwrap();
+    if let Some(answer) = scan.answer.take() {
+        scan.languages = Some(answer.recv().unwrap());
+    }
+    scan.languages.clone().unwrap_or_default()
 }
 
 /// Whether this game's sound languages are installed as bank files at all.
@@ -91,6 +166,10 @@ pub(in crate::app) fn sound_languages_are_bank_installed(game: Option<GameId>) -
     )
 }
 
+/// Localized languages available for the current source. Halo 2 carries its
+/// languages in the tag (`h2`), English being the default; Wwise `.pck`
+/// subdirs for H4/H2A and FMOD `.fsb` banks for the rest, behind a separate
+/// "default". Empty ⇒ single-language.
 pub(in crate::app::editor) fn language_choices(
     ctx: &egui::Context,
     edit: &FieldEditContext<'_>,
@@ -258,35 +337,4 @@ pub(super) fn extract_data_language(is_h2: bool, language: Option<&str>) -> Opti
     } else {
         Some(language)
     }
-}
-
-/// What the language picker means for a *referenced* sound: which bank its streams
-/// live in, and which `data\` sub-folder it is extracted beside.
-///
-/// Neither is the picker's string, and the two referenced-sound paths -- a dialogue
-/// row's down arrow, and the looping player's Extract / Extract All -- passed it to
-/// both. FMOD choices are always `Some` (`language_choices`), so extracting an H3,
-/// ODST or Reach sound asked for `data_english\\`; the main player and the browser
-/// were the only callers that mapped the default language to `None`, and these two
-/// paths had never gone through that logic. A sound whose permutations all come from
-/// the shared `sfx.fsb` has no localized stream either, which is why the main player
-/// forces the language away for those; the referenced paths did not, so they looked
-/// for the event in `sfx_japanese.fsb` and named the output folder after a language
-/// the sound does not have (the audit's WP07c-01).
-///
-/// A Halo 2 sound plays the chosen language only when it has it, else English
-/// (`language_for`), and its files follow what plays: before, playback fell back
-/// to English while the extract went to `data_<language>`.
-pub(super) fn referenced_sound_languages<'a>(
-    sound: &TagFile,
-    game: Option<GameId>,
-    language: Option<&'a str>,
-) -> (Option<&'a str>, Option<&'a str>) {
-    let h2 = h2_sound_for_game(sound, game);
-    let language = if sound_audio_is_shared(sound, game) {
-        None
-    } else {
-        language_for(h2.as_ref(), language)
-    };
-    (language, extract_data_language(h2.is_some(), language))
 }

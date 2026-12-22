@@ -1,4 +1,4 @@
-//! Sound classes: the `sncl` summary and the field-name helpers it reads with.
+//! Sound classes: the `sncl` summary and shared field helpers.
 
 use super::*;
 
@@ -12,15 +12,11 @@ pub(in crate::app) fn is_sound_classes_group(group_tag: u32) -> bool {
 /// distance layout the game uses (classic H2/H3/ODST keep `distance bounds`
 /// directly on the entry; Reach/H4/H2A nest them under `distance parameters`).
 /// Read-only — the full editable field tree still renders below.
-pub(in crate::app) fn draw_sound_classes_summary(ui: &mut Ui, tag: &TagFile) {
-    let Some(classes) = tag
-        .root()
-        .field("sound classes")
-        .and_then(|field| field.as_block())
-    else {
+pub(in crate::app) fn draw_sound_classes_summary(ui: &mut Ui, tag: &TagFile, edit: &FieldEditContext<'_>) {
+    let Some(classes) = sound_classes_model(ui, tag, edit) else {
         return;
     };
-    let count = classes.len();
+    let count = classes.count;
     egui::CollapsingHeader::new(
         RichText::new(format!("Sound Classes Overview ({count})"))
             .strong()
@@ -41,20 +37,44 @@ pub(in crate::app) fn draw_sound_classes_summary(ui: &mut Ui, tag: &TagFile) {
                     ui.label(RichText::new(header).strong().color(subtle_dark()));
                 }
                 ui.end_row();
-                for index in 0..count {
-                    let Some(element) = classes.element(index) else {
-                        continue;
-                    };
-                    let row = sound_class_distance_row(&element);
+                for (index, row) in &classes.rows {
                     ui.label(RichText::new(format!("{index}")).color(subtle_dark()));
-                    ui.label(RichText::new(row.near).color(text_dark()));
-                    ui.label(RichText::new(row.far).color(text_dark()));
-                    ui.label(RichText::new(row.detail).color(subtle_dark()));
+                    ui.label(RichText::new(&row.near).color(text_dark()));
+                    ui.label(RichText::new(&row.far).color(text_dark()));
+                    ui.label(RichText::new(&row.detail).color(subtle_dark()));
                     ui.end_row();
                 }
             });
     });
     ui.add_space(6.0);
+}
+
+struct SoundClassesModel {
+    count: usize,
+    rows: Vec<(usize, SoundClassDistanceRow)>,
+}
+
+fn sound_classes_model(ui: &Ui, tag: &TagFile, edit: &FieldEditContext<'_>) -> Option<Arc<SoundClassesModel>> {
+    type Cached = ((u64, u64), Option<Arc<SoundClassesModel>>);
+    let id = egui::Id::unique(("sound_classes_model", edit.kit, edit.tag_key));
+    let revision = edit.document_revision;
+    let cacheable = revision != (0, 0);
+    if cacheable
+        && let Some((cached_revision, model)) = ui.data(|data| data.get_temp::<Cached>(id))
+        && cached_revision == revision
+    {
+        return model;
+    }
+    let model = tag.root().field("sound classes").and_then(|field| field.as_block()).map(|classes| {
+        Arc::new(SoundClassesModel {
+            count: classes.len(),
+            rows: classes.iter().enumerate().map(|(index, element)| (index, sound_class_distance_row(&element))).collect(),
+        })
+    });
+    if cacheable {
+        ui.data_mut(|data| data.insert_temp::<Cached>(id, (revision, model.clone())));
+    }
+    model
 }
 
 pub(in crate::app::editor) struct SoundClassDistanceRow {
@@ -123,17 +143,6 @@ pub(in crate::app) fn read_name_text(element: &TagStruct<'_>, full: &str) -> Opt
         .filter(|name| !name.is_empty())
 }
 
-/// Resolve a field by its cleaned (display) name, ignoring letter case, and
-/// return the full stored name to pass to typed readers. A thin wrapper over
-/// the engine's `TagStruct::field_ci` kept for the source listings in
-/// `search/`; the sound views call `field_ci` directly.
-pub(in crate::app) fn find_full_field_name<'a>(
-    element: &TagStruct<'a>,
-    clean: &str,
-) -> Option<&'a str> {
-    element.field_ci(clean).map(|field| field.name())
-}
-
 pub(super) fn read_real_clean(element: &TagStruct, clean: &str) -> Option<f32> {
     element.read_real(element.field_ci(clean).map(|f| f.name())?)
 }
@@ -142,5 +151,34 @@ pub(super) fn fmt_real_opt(value: Option<f32>) -> String {
     match value {
         Some(value) => format!("{value:.1}"),
         None => "—".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::editor::state::EditSinks;
+
+    #[test]
+    fn the_sound_classes_model_is_reused_until_the_document_changes() {
+        let mut tag = TagFile::new(crate::core::test_kits::definitions().join("halo3_mcc/sound_classes.json"))
+            .expect("Halo 3 sound classes definition");
+        let ctx = egui::Context::default();
+        let model_at = |tag: &TagFile, revision| {
+            let mut model = None;
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                let mut sinks = EditSinks::default();
+                let mut edit = FieldEditContext::read_only(&mut sinks, "test", "classes");
+                edit.document_revision = revision;
+                model = sound_classes_model(ui, tag, &edit);
+            });
+            model.expect("a sound classes model")
+        };
+        let before = model_at(&tag, (1, 0));
+        assert!(Arc::ptr_eq(&before, &model_at(&tag, (1, 0))));
+        crate::core::document::apply::add_block_element(&mut tag, "sound classes").unwrap();
+        let after = model_at(&tag, (1, 1));
+        assert_eq!(after.count, before.count + 1);
+        assert_eq!(after.rows.len(), before.rows.len() + 1);
     }
 }

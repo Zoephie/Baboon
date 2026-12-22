@@ -15,65 +15,49 @@ use blam_tags::render_method::LockedPart;
 
 /// A template shader as the grid reads it: the tag, to build its rows with
 /// the same row builders, and its parsed render method.
-pub(in crate::app) struct ShaderTemplate<'o> {
-    tag: TemplateTag<'o>,
+pub(in crate::app) struct ShaderTemplate {
+    tag: Arc<TagFile>,
+    method: RenderMethod,
     edit_prefix: String,
 }
 
-/// Where a template's tag comes from.
-enum TemplateTag<'o> {
-    /// The file, as last saved.
-    Loaded(Arc<LoadedTemplate>),
-    /// Its tab, unsaved edits and all, with the render method read from it.
-    Open(&'o TagFile, Box<RenderMethod>),
-}
+impl ShaderTemplate {
+    /// `None` for a tag whose render method does not read.
+    pub(super) fn new(tag: Arc<TagFile>) -> Option<Self> {
+        let method = RenderMethod::from_tag(&tag).ok()?;
+        let edit_prefix = render_method_edit_prefix(&tag);
+        Some(Self { tag, method, edit_prefix })
+    }
 
-impl ShaderTemplate<'_> {
     pub(super) fn tag(&self) -> &TagFile {
-        match &self.tag {
-            TemplateTag::Loaded(loaded) => &loaded.tag,
-            TemplateTag::Open(tag, _) => tag,
-        }
+        &self.tag
     }
 
     /// The template's own element for the parameter `name`, which the
     /// shader's new sampler and extern overrides start from.
     pub(super) fn element(&self, name: &str) -> Option<TemplateElement<'_>> {
-        let index = self.method().parameters.iter().position(|parameter| parameter.parameter_name == name)?;
+        let index = self.method.parameters.iter().position(|parameter| parameter.parameter_name == name)?;
         Some(TemplateElement {
-            tag: self.tag(),
+            tag: &self.tag,
             edit_prefix: &self.edit_prefix,
             index,
-            flags: self.method().parameters[index].bitmap_flags,
+            flags: self.method.parameters[index].bitmap_flags,
         })
     }
 
-    /// The template's render method, borrowed from the cached file when it
-    /// came from one.
     pub(super) fn method(&self) -> &RenderMethod {
-        match &self.tag {
-            TemplateTag::Loaded(loaded) => &loaded.method,
-            TemplateTag::Open(_, method) => method,
-        }
+        &self.method
+    }
+
+    /// Whether both were made from one version of one tag.
+    pub(super) fn same_tag(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.tag, &other.tag)
     }
 }
 
-/// A template read from its file.
-pub(in crate::app) struct LoadedTemplate {
-    tag: TagFile,
-    method: RenderMethod,
-}
-
-/// Template shaders read from their files, by group and path; `None` is a
-/// cached miss. Dropped with the render-method caches when a render method is
-/// saved or changes on disk.
-pub(in crate::app) type ShaderTemplateCache = HashMap<String, Option<Arc<LoadedTemplate>>>;
-
-/// Tags open in Baboon, by reference. Foundation reads a template through
-/// the one copy its tag system has loaded (ManagedBlam's reference lookup,
-/// 0x181171C50, resolves into it), so a template open for editing gives its
-/// shaders its unsaved values; the grid does the same through this.
-pub(in crate::app) trait OpenTags {
+/// Tags open in Baboon, by reference, for a page that writes into another
+/// open document or shows its unsaved values.
+pub(in crate::app) trait OpenTagLookup {
     fn open_tag(&self, group_tag: u32, path: &str) -> Option<&TagFile>;
 
     /// The open document of the tag with file `extension` (its group's name)
@@ -91,7 +75,7 @@ pub(in crate::app) trait OpenTags {
     }
 }
 
-/// One open document, as [`OpenTags::open_document`] finds it.
+/// One open document, as [`OpenTagLookup::open_document`] finds it.
 pub(in crate::app) struct OpenDocument<'a> {
     /// The kit's key for it (`EditorCommand::ApplyPopupOps`' `tag_key`).
     pub(in crate::app) key: String,
@@ -108,19 +92,19 @@ pub(in crate::app) struct OpenDocuments<'a> {
 }
 
 impl OpenDocuments<'_> {
-    /// The key a tab opened by reference has for the file `path`.`extension`.
+    /// The key of the open document of `path`.`extension`. Its key spells the
+    /// file as the disk does, which a reference need not: the disk is not
+    /// asked, the open keys are compared without letter case instead.
     fn key_of(&self, extension: &str, path: &str) -> Option<String> {
-        let file = blam_tags::paths::resolve_tag_path(self.root, path, extension);
-        if !file.exists() {
-            return None;
+        let key = file_entry_key(&resolve_tag_path(self.root, path, extension));
+        if self.documents.contains_key(&key) {
+            return Some(key);
         }
-        // Keyed as the scan spells the file, as a tab opened by reference is.
-        let file = crate::core::source::path_spelled_on_disk(self.root, &file);
-        Some(file_entry_key(&file))
+        self.documents.keys().filter(|open| open.eq_ignore_ascii_case(&key)).min().cloned()
     }
 }
 
-impl OpenTags for OpenDocuments<'_> {
+impl OpenTagLookup for OpenDocuments<'_> {
     fn open_tag(&self, group_tag: u32, path: &str) -> Option<&TagFile> {
         let extension = blam_tags::paths::group_tag_to_extension(group_tag)?;
         self.documents.get(&self.key_of(extension, path)?).map(|document| document.tag())
@@ -137,87 +121,38 @@ impl OpenTags for OpenDocuments<'_> {
     }
 }
 
-/// `tag`'s render method, as the shader's own is read: `RenderMethod::from_tag`
-/// reports what it cannot resolve, so there is nothing left to catch. See the note
-/// in `build_shader_editor_model` for what used to be guarded and why.
-fn read_render_method(tag: &TagFile) -> Option<RenderMethod> {
-    RenderMethod::from_tag(tag).ok()
-}
-
-fn cached_shader_template(
-    source: &TagSource,
-    group_tag: u32,
-    path: &str,
-    cache: &mut ShaderTemplateCache,
-) -> Option<Arc<LoadedTemplate>> {
-    let key = format!("{group_tag:08x}:{}", path.to_ascii_lowercase());
-    if let Some(cached) = cache.get(&key) {
-        return cached.clone();
-    }
-    let template = blam_tags::paths::group_tag_to_extension(group_tag)
-        .and_then(|extension| {
-            load_referenced_tag_from_source(source, path, extension, group_tag.to_be_bytes()).ok()
-        })
-        .and_then(|tag| {
-            let method = read_render_method(&tag)?;
-            Some(Arc::new(LoadedTemplate { tag, method }))
-        });
-    cache.insert(key, template.clone());
-    template
-}
-
-/// The template `reference` names: its open tab, else its file.
-fn shader_template<'o>(
-    source: &TagSource,
-    group_tag: u32,
-    path: &str,
-    cache: &mut ShaderTemplateCache,
-    open: Option<&'o dyn OpenTags>,
-) -> Option<ShaderTemplate<'o>> {
-    if let Some(tag) = open.and_then(|open| open.open_tag(group_tag, path)) {
-        let method = read_render_method(tag)?;
-        return Some(ShaderTemplate { edit_prefix: render_method_edit_prefix(tag), tag: TemplateTag::Open(tag, Box::new(method)) });
-    }
-    let loaded = cached_shader_template(source, group_tag, path, cache)?;
-    Some(ShaderTemplate {
-        edit_prefix: render_method_edit_prefix(&loaded.tag),
-        tag: TemplateTag::Loaded(loaded),
-    })
-}
-
 /// What a shader's `reference` amounts to.
-pub(in crate::app) enum TemplateLink<'o> {
+pub(in crate::app) enum TemplateLink<'a> {
     /// No reference.
     None,
     /// A template tool lays under the shader.
-    Usable(Box<ShaderTemplate<'o>>),
+    Usable(&'a ShaderTemplate),
     /// A reference tool ignores, and why.
     Ignored(&'static str),
 }
 
-impl<'o> TemplateLink<'o> {
-    pub(super) fn template(&self) -> Option<&ShaderTemplate<'o>> {
-        match self {
+impl<'a> TemplateLink<'a> {
+    pub(super) fn template(&self) -> Option<&'a ShaderTemplate> {
+        match *self {
             Self::Usable(template) => Some(template),
-            _ => None,
+            Self::None | Self::Ignored(_) => None,
         }
     }
 }
 
-pub(super) fn template_link<'o>(
-    method: &RenderMethod,
-    source: &TagSource,
-    cache: &mut ShaderTemplateCache,
-    open: Option<&'o dyn OpenTags>,
-) -> TemplateLink<'o> {
+/// The template `method` refers to. Foundation reads it through the one copy
+/// its tag system has loaded (ManagedBlam's reference lookup, 0x181171C50,
+/// resolves into it), so a template open for editing gives its shaders its
+/// unsaved values; the forms are read from the open documents as well.
+pub(super) fn template_link<'a>(method: &RenderMethod, forms: &'a GridForms) -> TemplateLink<'a> {
     let Some((group_tag, path)) = method.reference.as_ref().filter(|(_, path)| !path.is_empty()) else {
         return TemplateLink::None;
     };
-    let Some(template) = shader_template(source, *group_tag, path, cache, open) else {
+    let Some(template) = forms.template(*group_tag, path) else {
         return TemplateLink::Ignored("The reference does not load, so nothing comes from it.");
     };
     if method.usable_reference(Some(template.method())).is_some() {
-        return TemplateLink::Usable(Box::new(template));
+        return TemplateLink::Usable(template);
     }
     TemplateLink::Ignored(if method.is_template {
         "A template's own reference is ignored: tool lays no template under a template."
@@ -236,7 +171,7 @@ pub(in crate::app) enum RowTemplateContext<'a> {
     /// No template is involved.
     None,
     /// A shader that uses `template`; the rows belong to category `category`.
-    Child { template: &'a ShaderTemplate<'a>, category: usize },
+    Child { template: &'a ShaderTemplate, category: usize },
     /// A template, whose locks are edited; the rows belong to `category`.
     Template { category: usize },
 }
@@ -334,7 +269,7 @@ fn animated_backing_revert(row: &ShaderGridRow, whole: bool) -> Option<BlockOp> 
 
 /// The context a child's rows for one parameter are merged in.
 pub(super) struct ChildParameter<'a> {
-    pub(super) template: &'a ShaderTemplate<'a>,
+    pub(super) template: &'a ShaderTemplate,
     pub(super) category: usize,
     pub(super) parameter: &'a RenderMethodOptionParameter,
     /// The shader's own `parameters[]` element for this parameter, and its
@@ -764,8 +699,7 @@ mod tests {
         template: Vec<ShaderGridRow>,
     ) -> Vec<ShaderGridRow> {
         let tag = TagFile::new(crate::core::test_kits::definitions().join("haloreach_mcc/shader.json")).unwrap();
-        let method = RenderMethod::from_tag(&tag).unwrap();
-        let template_shader = ShaderTemplate { tag: TemplateTag::Open(&tag, Box::new(method)), edit_prefix: String::new() };
+        let template_shader = ShaderTemplate::new(Arc::new(tag)).unwrap();
         let cx = ChildParameter {
             template: &template_shader,
             category: 0,
@@ -828,32 +762,18 @@ mod tests {
         }
         let tag = TagFile::read(&path).unwrap();
         let method = RenderMethod::from_tag(&tag).unwrap();
-        let source = TagSource::LooseFolder {
-            root,
-            game: Some(GameId::HaloReach),
-            definitions_root: locate_definitions_root(),
-        };
-        let model = build_shader_editor_model(
-            &tag,
-            tag.header.group_tag,
-            Some(&source),
-            &mut RenderMethodCaches::default(),
-            None,
-        )
-        .unwrap();
+        let model = build_shader_editor_model(&tag, tag.header.group_tag, &reach_forms(root, &tag)).unwrap();
         Some((model, method))
     }
 
-    /// One open tag, by reference.
-    struct OneOpenTag(&'static str, TagFile);
-
-    impl OpenTags for OneOpenTag {
-        fn open_tag(&self, _group_tag: u32, path: &str) -> Option<&TagFile> {
-            path.eq_ignore_ascii_case(self.0).then_some(&self.1)
-        }
+    /// What `tag`'s grid needs of the Reach kit at `root`.
+    fn reach_forms(root: PathBuf, tag: &TagFile) -> GridForms {
+        let tags = crate::core::source::store::loose_tags(root, GameId::HaloReach, crate::core::test_kits::definitions());
+        load_grid_forms(&tags, tag, tag.header.group_tag)
     }
 
-    /// A template open in another tab gives its shaders its unsaved values.
+    /// The grid shows the template the forms hold: the one of an open tab,
+    /// with its unsaved values, where they were read from the open documents.
     #[test]
     fn an_open_template_gives_its_unsaved_values() {
         let root = crate::core::test_kits::hrek_tags();
@@ -866,14 +786,14 @@ mod tests {
         let mut template = TagFile::read(root.join("levels/shared/shaders/shader_templates/unsc/t_unsc_metal_shiny.shader")).unwrap();
         assert_eq!(RenderMethod::from_tag(&template).unwrap().options[1], 2, "saved: detail");
         crate::core::document::apply::apply_field_edit(&mut template, "render_method/options[1]/short", "1").unwrap();
-        let open = OneOpenTag(reference, template);
         let tag = TagFile::read(root.join(child)).unwrap();
-        let source = TagSource::LooseFolder { root, game: Some(GameId::HaloReach), definitions_root: locate_definitions_root() };
-        let build = |open: Option<&dyn OpenTags>| {
-            build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut RenderMethodCaches::default(), open).unwrap()
-        };
-        assert_eq!(build(Some(&open)).categories[1].default_option, 1, "the open tab's edit");
-        assert_eq!(build(None).categories[1].default_option, 2, "the file's, with no tab open");
+        let mut forms = reach_forms(root, &tag);
+        let default_option =
+            |forms: &GridForms| build_shader_editor_model(&tag, tag.header.group_tag, forms).unwrap().categories[1].default_option;
+        assert_eq!(default_option(&forms), 2, "the file's, with no tab open");
+        let edited = Arc::new(ShaderTemplate::new(Arc::new(template)).unwrap());
+        assert!(forms.templates.insert(blam_tags::TagName::new(reference), edited).is_some(), "under the reference's name");
+        assert_eq!(default_option(&forms), 1, "the open tab's edit");
     }
 
     /// A kit's open tab is found from the reference that names it, as the

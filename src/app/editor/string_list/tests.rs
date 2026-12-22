@@ -3,6 +3,13 @@ use crate::core::bundled::locate_definitions_root;
 use super::test_support::{Frame, Panel, checkbox_position, key, named_panel, set_display, string_list_tag, text, text_position};
 use super::test_support::{TEXT_X, find_snapshot, grabber_near, panel_cache_id, panel_view_id, string_list_tag_with_ids};
 
+/// Undo or redo one step of `doc`: the tag as it is then.
+fn step(doc: &mut crate::core::document::TagDocument, redo: bool) -> TagFile {
+    let parse = |bytes: &[u8]| TagFile::read_from_bytes(bytes).map_err(|error| error.to_string());
+    doc.step(redo, parse).expect("a step to take").expect("its tag parses");
+    doc.tag().clone()
+}
+
 #[test]
 fn a_find_range_inside_a_character_selects_nothing_rather_than_panicking() {
     assert_eq!(match_char_range("héllo", &(0..3)), Some((0, 2)));
@@ -412,8 +419,7 @@ fn group_grabber_moves_or_copies_three_whole_groups_and_excludes_partial_rows() 
                     path:"string references".into(),kind:crate::core::document::ops::BlockEdit::Reorder {order},
                 }).collect(),..Default::default()
             },"Drag selected groups", None);
-            let (snapshot,_)=doc.journal_undo().unwrap();
-            assert_eq!(snapshot.test_bytes().as_slice(),original.as_slice());
+            assert_eq!(step(&mut doc,false).write_to_bytes().unwrap(),original);
             assert!(!doc.journal.can_undo(),"moving or copying several groups is one undo step");
         }
     }
@@ -437,9 +443,7 @@ fn undo_and_redo_of_group_moves_clear_selection_without_resetting_view_options()
     let original_doc=panel.document_revision;
     for redo in [false,true] {
         if redo {set_selection(&panel,&[0,1,2,3,5,6]);}
-        let (snapshot,_)=if redo {doc.journal_redo()}else{doc.journal_undo()}.unwrap();
-        doc.replace(snapshot.test_tag());
-        panel.tag=snapshot.test_tag();
+        panel.tag=step(&mut doc,redo);
         panel.content_revision+=1;
         bump_history_epoch(&panel.ctx,original_doc);
         let frame=panel.frame(vec![]);
@@ -465,11 +469,10 @@ fn group_rename_survives_index_refresh_but_stops_when_document_contents_change()
         panel.frame(vec![text("Draft")]);
         let focused=panel.ctx.memory(|memory|memory.focused()).unwrap();
         let view_id=panel_view_id();
-        // Periodic entry-index installation advances kit.generation without
-        // replacing or editing this open document. Render metadata is also unrelated.
-        for epoch in 2..=4 {
-            panel.kit_generation=epoch;
-            panel.render_method_epoch=epoch;
+        // What a shader grid is built from moves without this document being
+        // replaced or edited.
+        for inputs in 2..=4 {
+            panel.inputs=inputs;
             let frame=panel.frame(vec![]);
             let view=panel.ctx.data(|data|data.get_temp::<StringListView>(view_id)).unwrap();
             assert_eq!(view.group_rename.as_ref().map(|rename|rename.text.as_str()),Some("Draft"));
@@ -529,10 +532,9 @@ fn inline_group_rename_commits_all_members_as_one_undo_and_preserves_disclosure(
     let list=strings::read_string_list(doc.tag()).unwrap();
     assert_eq!(list.entries[1].id.as_deref(),Some("plain"));
     assert_eq!(list.entries[0].texts[0].as_deref(),Some("Message text"));
-    let (snapshot,_)=doc.journal_undo().unwrap();
-    assert_eq!(snapshot.test_bytes().as_slice(),original.as_slice());
-    assert!(!doc.journal.can_undo());
     panel.tag=doc.tag().clone();
+    assert_eq!(step(&mut doc,false).write_to_bytes().unwrap(),original);
+    assert!(!doc.journal.can_undo());
     let cache_id=panel_cache_id();
     panel.ctx.data_mut(|data|data.remove::<Arc<ListCache>>(cache_id));
     panel.frame(vec![]);
@@ -1058,8 +1060,7 @@ fn dragging_into_another_group_replaces_prefix_reveals_destination_and_is_one_un
                 let list=strings::read_string_list(doc.tag()).unwrap();
                 assert_eq!(list.entries.len(),if copy {5}else{4});
                 assert_eq!(list.entries.iter().any(|entry|entry.id.as_deref()==Some("A_pickup")),copy);
-                let (snapshot,_)=doc.journal_undo().unwrap();
-                assert_eq!(snapshot.test_bytes().as_slice(),original.as_slice());
+                assert_eq!(step(&mut doc,false).write_to_bytes().unwrap(),original);
                 assert!(!doc.journal.can_undo());
             }
         }
@@ -1116,8 +1117,7 @@ fn control_drag_copies_rows_or_groups_at_the_drop_boundary_with_all_languages() 
                     ..Default::default()
                 },"Duplicate strings by dragging", None);
                 assert_eq!(strings::read_string_list(doc.tag()).unwrap().entries.len(),if whole_group {7}else{6});
-                let (snapshot,_)=doc.journal_undo().unwrap();
-                assert_eq!(snapshot.test_bytes().as_slice(),original.as_slice());
+                assert_eq!(step(&mut doc,false).write_to_bytes().unwrap(),original);
                 assert!(!doc.journal.can_undo(),"a copied range must be one undo step");
             }
         }
@@ -1210,8 +1210,7 @@ fn mixed_group_row_drag_includes_collapsed_selection_and_preserves_destination_i
                     else {vec!["B_other","B_pickup(1)","B_swap","B_pickup","B_extra","C_keep"]});
                 assert!(display::prefix_for(&list,5).is_none(),"a lone remaining member becomes ungrouped");
             }
-            let (snapshot,_)=doc.journal_undo().unwrap();
-            assert_eq!(snapshot.test_bytes().as_slice(),original.as_slice());
+            assert_eq!(step(&mut doc,false).write_to_bytes().unwrap(),original);
             assert!(!doc.journal.can_undo(),"a multi-group drag is one undo step");
           }
         }
@@ -1438,10 +1437,9 @@ fn dragging_an_interleaved_group_compacts_only_its_members_in_one_operation() {
             let reordered = strings::read_string_list(doc.tag()).unwrap();
             assert_eq!(reordered.entries.iter().map(|entry|entry.texts[1].clone().unwrap()).collect::<Vec<_>>(),
                 vec!["Japanese 1","Japanese 3","Japanese 4","Japanese 0","Japanese 2"]);
-            let (snapshot,_) = doc.journal_undo().expect("one group move has an undo step");
-            assert_eq!(snapshot.test_bytes().as_slice(),original.as_slice());
-            assert!(!doc.journal.can_undo(),"the group move must be one atomic operation");
             panel.tag = doc.tag().clone();
+            assert_eq!(step(&mut doc,false).write_to_bytes().unwrap(),original);
+            assert!(!doc.journal.can_undo(),"the group move must be one atomic operation");
             let cache_id = panel_cache_id();
             panel.ctx.data_mut(|data| data.remove::<Arc<ListCache>>(cache_id));
             panel.frame(vec![]);

@@ -60,28 +60,46 @@ pub(super) struct MaterialEffectRow {
     tags: Vec<(u32, String)>,
 }
 
-/// Cross-game-normalized overview of a `material_effects` (`foot`) tag. Flattens
-/// the `effects` block and each effect's per-material sub-blocks into rows of
-/// (effect #, block, material name, referenced tag(s)). Deprecated `old
-/// materials` sub-blocks are skipped; references are read by value so the
-/// CE (`effect`/`sound`) and modern (`tag`/`secondary tag`) field names both
-/// work. Each referenced tag is clickable to open it.
-pub(in crate::app) fn draw_material_effects_summary(
-    ui: &mut Ui,
-    tag: &TagFile,
-    edit: &mut FieldEditContext<'_>,
-) {
-    let Some(effects) = tag.root().block_containing("effect") else {
-        return;
-    };
+/// How many rows the overview lists.
+const MAX_ROWS: usize = 600;
 
-    const MAX_ROWS: usize = 600;
-    let mut rows: Vec<MaterialEffectRow> = Vec::new();
-    let mut total_refs = 0usize;
-    // Set only when a row is left out: a tag of exactly MAX_ROWS rows shows
-    // them all and says nothing of more.
-    let mut truncated = false;
-    'outer: for effect_index in 0..effects.len() {
+/// What the overview shows of a tag.
+struct MaterialEffectsModel {
+    effects: usize,
+    rows: Vec<MaterialEffectRow>,
+    /// References on the rows listed.
+    total_refs: usize,
+    /// Set only when a row is left out: a tag of exactly [`MAX_ROWS`] rows
+    /// shows them all and says nothing of more.
+    truncated: bool,
+}
+
+/// The tag's [`MaterialEffectsModel`], `None` without an `effects` block.
+/// Kept per document revision, as walking hundreds of materials every frame
+/// costs more than drawing them; a context without a revision reads it every
+/// time.
+fn material_effects_model(ui: &Ui, tag: &TagFile, edit: &FieldEditContext<'_>) -> Option<Arc<MaterialEffectsModel>> {
+    type Cached = ((u64, u64), Option<Arc<MaterialEffectsModel>>);
+    let id = egui::Id::unique(("material_effects_model", edit.kit, edit.tag_key));
+    let cacheable = edit.document_revision != (0, 0);
+    if cacheable
+        && let Some((revision, model)) = ui.data(|data| data.get_temp::<Cached>(id))
+        && revision == edit.document_revision
+    {
+        return model;
+    }
+    let model = build_material_effects_model(tag).map(Arc::new);
+    if cacheable {
+        ui.data_mut(|data| data.insert_temp::<Cached>(id, (edit.document_revision, model.clone())));
+    }
+    model
+}
+
+/// [`material_effects_model`], read from the tag.
+fn build_material_effects_model(tag: &TagFile) -> Option<MaterialEffectsModel> {
+    let effects = tag.root().block_containing("effect")?;
+    let mut model = MaterialEffectsModel { effects: effects.len(), rows: Vec::new(), total_refs: 0, truncated: false };
+    for effect_index in 0..effects.len() {
         let Some(effect) = effects.element(effect_index) else {
             continue;
         };
@@ -93,9 +111,9 @@ pub(in crate::app) fn draw_material_effects_summary(
                 let Some(material) = materials.element(material_index) else {
                     continue;
                 };
-                if rows.len() >= MAX_ROWS {
-                    truncated = true;
-                    break 'outer;
+                if model.rows.len() >= MAX_ROWS {
+                    model.truncated = true;
+                    return Some(model);
                 }
                 let name = material.field_containing("material name").map(|f| f.name())
                     .and_then(|full| read_name_text(&material, full))
@@ -103,8 +121,8 @@ pub(in crate::app) fn draw_material_effects_summary(
                     .unwrap_or_else(|| format!("#{material_index}"));
 
                 let tags = struct_tag_refs(&material);
-                total_refs += tags.len();
-                rows.push(MaterialEffectRow {
+                model.total_refs += tags.len();
+                model.rows.push(MaterialEffectRow {
                     effect: effect_index,
                     block: block_label.clone(),
                     name,
@@ -113,21 +131,38 @@ pub(in crate::app) fn draw_material_effects_summary(
             }
         }
     }
+    Some(model)
+}
+
+/// Cross-game-normalized overview of a `material_effects` (`foot`) tag. Flattens
+/// the `effects` block and each effect's per-material sub-blocks into rows of
+/// (effect #, block, material name, referenced tag(s)). Deprecated `old
+/// materials` sub-blocks are skipped; references are read by value so the
+/// CE (`effect`/`sound`) and modern (`tag`/`secondary tag`) field names both
+/// work. Each referenced tag is clickable to open it.
+pub(in crate::app) fn draw_material_effects_summary(
+    ui: &mut Ui,
+    tag: &TagFile,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let Some(model) = material_effects_model(ui, tag, edit) else {
+        return;
+    };
 
     let mut to_open: Option<OpenTagRequest> = None;
     egui::CollapsingHeader::new(
         RichText::new(format!(
             "Material Effects Overview ({} effects, {})",
-            effects.len(),
-            partial_count(total_refs, "references", truncated.then_some((MAX_ROWS, "rows")))
+            model.effects,
+            partial_count(model.total_refs, "references", model.truncated.then_some((MAX_ROWS, "rows")))
         ))
         .strong()
         .color(text_dark()),
     )
     .id_salt("material_effects_overview")
-    .default_open(rows.len() <= 40)
+    .default_open(model.rows.len() <= 40)
     .show(ui, |ui| {
-        if rows.is_empty() {
+        if model.rows.is_empty() {
             ui.label(RichText::new("(no material entries)").color(subtle_dark()));
             return;
         }
@@ -143,7 +178,7 @@ pub(in crate::app) fn draw_material_effects_summary(
                             ui.label(RichText::new(header).strong().color(subtle_dark()));
                         }
                         ui.end_row();
-                        for row in &rows {
+                        for row in &model.rows {
                             ui.label(
                                 RichText::new(format!("#{}", row.effect)).color(subtle_dark()),
                             );
@@ -155,7 +190,7 @@ pub(in crate::app) fn draw_material_effects_summary(
                             ui.end_row();
                         }
                     });
-                if truncated {
+                if model.truncated {
                     ui.label(RichText::new("… more rows not shown").color(subtle_dark()));
                 }
             });

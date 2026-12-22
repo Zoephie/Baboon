@@ -1,5 +1,6 @@
 use super::*;
 use super::support::run;
+use blam_sim::sound::sound_media::MediaSource;
 
 /// A Halo CE permutation with no samples has no audio, and is not
 /// listed as an FMOD bank row the kit has no bank for.
@@ -123,28 +124,27 @@ fn a_ce_sound_lists_each_inline_permutation() {
     assert!(is_default_pitch_range(&rows[0].pitch_range));
 
     // The second permutation plays its own bytes.
-    let source = RowSource {
-        h2: None,
-        language: None,
-        sound_rel: None,
-        multi_pr: false,
-    };
-    match row_play_action(&tag, &rows[1], source, None) {
-        Some(SoundAction::PlayInline {
-            bytes,
-            channels,
-            sample_rate,
-            chunk_offsets,
-            label,
-            ..
-        }) => {
-            assert_eq!(bytes, samples(1, SAMPLE_RATE));
-            assert_eq!((channels, sample_rate), (1, SAMPLE_RATE as u32));
-            assert!(chunk_offsets.is_empty());
-            assert_eq!(label, rows[1].name, "labelled as its row");
-        }
-        _ => panic!("an inline row plays its samples"),
-    }
+    let recordings = recordings_in(&kit_of(GameId::HaloCe, &tag), &sound_named(THING), None);
+    let start = row_start(&rows[1], from_tag(&recordings)).unwrap();
+    assert_eq!(start.label, rows[1].name, "labelled as its row");
+    let (in_tag, codec, channels, sample_rate) = tag_samples(&start.source);
+    assert_eq!(codec, InlineCodec::Pcm { big_endian: false });
+    assert_eq!((channels, sample_rate), (1, SAMPLE_RATE as u32));
+    let read = in_tag.read().unwrap();
+    assert_eq!(read.bytes, samples(1, SAMPLE_RATE));
+    assert_eq!(read.pieces, [SAMPLE_RATE * 2]);
+}
+
+/// While a worker finds the recordings no row has anything to play yet, and
+/// one it could not find says why.
+#[test]
+fn a_row_waits_for_its_recording_or_says_why_there_is_none() {
+    let tag = ce_sound(1, 16);
+    let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::HaloCe));
+    assert!(row_start(&rows[0], from_tag(&Recordings::Loading)).is_none());
+    let failed = Recordings::Failed(std::sync::Arc::from("the disk is gone"));
+    let start = row_start(&rows[0], from_tag(&failed)).unwrap();
+    assert_eq!(decoded(&start.source).unwrap_err(), "the disk is gone");
 }
 
 /// The same permutations under a Halo 3-family game are bank rows: their
@@ -155,30 +155,19 @@ fn a_bank_game_reads_every_row_as_a_bank_subsound() {
     let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::Halo3));
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| matches!(row.kind, RowKind::Bank(_))));
-    let source = RowSource {
-        h2: None,
-        language: None,
-        sound_rel: Some("sound\\test\\thing"),
-        multi_pr: false,
+    let source = from_banks(&rows, Path::new("/kit/tags"), THING, None);
+    let start = row_start(&rows[0], source).unwrap();
+    assert_eq!(start.label, rows[0].name);
+    let MediaSource::Fmod { subsound_id, key, allow_name_fallback, .. } = &planned(&start.source).media.source else {
+        panic!("a bank row plays from the banks");
     };
-    match row_play_action(&tag, &rows[0], source, None) {
-        Some(SoundAction::Play { sound, label, .. }) => {
-            // Keyed by the row's name.
-            assert_eq!(sound.key, rows[0].name);
-            assert_eq!(label, rows[0].name);
-            assert_eq!(
-                sound.id,
-                // The fixture's pitch range is unnamed: it folds in as an
-                // empty component, not as its `pitch range 0` label.
-                Some(blam_tags::audio::fmod_bank_subsound_id_hash(
-                    "sound\\test\\thing",
-                    Some(""),
-                    "perm_0",
-                ))
-            );
-        }
-        _ => panic!("a bank row plays from the banks"),
-    }
+    // Keyed by the row's name.
+    assert_eq!(**key, *rows[0].name);
+    // The fixture's pitch range is unnamed: it folds in as an empty component,
+    // not as its `pitch range 0` label.
+    let id = blam_tags::audio::fmod_bank_subsound_id_hash(THING, Some(""), "perm_0");
+    assert_eq!(*subsound_id, Some(id));
+    assert!(!allow_name_fallback, "another tag's sound of the same name is another sound");
 }
 
 /// Extraction lays a lone default pitch range out flat, one WAV per
@@ -187,31 +176,21 @@ fn a_bank_game_reads_every_row_as_a_bank_subsound() {
 fn ce_extraction_writes_one_wav_per_permutation_flat() {
     let tag = ce_sound(2, 32);
     let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::HaloCe));
-    let source = RowSource {
-        h2: None,
-        language: None,
-        sound_rel: None,
-        multi_pr: false,
-    };
-    let base = std::path::Path::new("data/sound/test");
-    let items = build_extract_items(&tag, &rows, source, base, true);
+    let kit = kit_of(GameId::HaloCe, &tag);
+    let recordings = recordings_in(&kit, &sound_named(THING), None);
+    let base = Path::new("data/sound/test");
+    let items = build_extract_items(&rows, from_tag(&recordings), base, true);
     // One `<permutation name>.wav` per row, flat under `base`.
     let paths: Vec<_> = items.iter().map(|item| item.out_path.clone()).collect();
     let expected = vec![base.join("perm_0.wav"), base.join("perm_1.wav")];
     assert_eq!(paths, expected);
     for (index, item) in items.iter().enumerate() {
-        match &item.source {
-            ExtractSource::Inline {
-                bytes,
-                channels,
-                sample_rate,
-                ..
-            } => {
-                assert_eq!(*bytes, samples(index, 32));
-                assert_eq!((*channels, *sample_rate), (1, SAMPLE_RATE as u32));
-            }
-            _ => panic!("PCM is decoded even with raw passthrough on"),
-        }
+        let ExtractSource::Clip(clip) = &item.source else {
+            panic!("PCM is decoded even with raw passthrough on");
+        };
+        let (in_tag, _, channels, sample_rate) = tag_samples(clip);
+        assert_eq!(in_tag.read().unwrap().bytes, samples(index, 32));
+        assert_eq!((channels, sample_rate), (1, SAMPLE_RATE as u32));
     }
 
     // From the browser: the same layout, under the kit's data folder.
@@ -221,14 +200,7 @@ fn ce_extraction_writes_one_wav_per_permutation_flat() {
         tags: root.join("tags"),
         data: root.join("data"),
     };
-    let items = browser_sound_extract_items(
-        &tag,
-        &root.join("tags/sound/test/thing.sound"),
-        &layout,
-        Some(GameId::HaloCe),
-        None,
-        true,
-    );
+    let items = browser_sound_extract_items(&kit, &sound_named(THING), &layout, None, true).unwrap();
     let paths: Vec<_> = items.iter().map(|item| item.out_path.clone()).collect();
     let expected: Vec<_> = rows
         .iter()
@@ -249,14 +221,8 @@ fn a_ce_sound_extracts_under_data_whatever_language_is_picked() {
         tags: root.join("tags"),
         data: root.join("data"),
     };
-    let items = browser_sound_extract_items(
-        &tag,
-        &root.join("tags/sound/test/thing.sound"),
-        &layout,
-        Some(GameId::HaloCe),
-        Some("german"),
-        false,
-    );
+    let kit = kit_of(GameId::HaloCe, &tag);
+    let items = browser_sound_extract_items(&kit, &sound_named(THING), &layout, Some("german"), false).unwrap();
     assert!(!items.is_empty());
     assert!(items.iter().all(|item| item.out_path.starts_with(root.join("data"))), "{:?}",
         items.iter().map(|item| &item.out_path).collect::<Vec<_>>());
@@ -302,13 +268,11 @@ fn the_ce_player_previews_and_plays_the_selected_permutation() {
         .find(|request| !request.preview)
         .expect("Play queued nothing");
     assert_eq!(play.clip.as_deref(), Some("0:0:"));
-    match &play.action {
-        SoundAction::PlayInline { bytes, label, .. } => {
-            assert_eq!(*bytes, samples(0, SAMPLE_RATE));
-            assert_eq!(*label, rows[0].name);
-        }
-        _ => panic!("an inline CE permutation plays inline"),
-    }
+    let SoundAction::Play { source, label } = &play.action else {
+        panic!("the button plays the clip");
+    };
+    assert_eq!(tag_samples(source).0.read().unwrap().bytes, samples(0, SAMPLE_RATE));
+    assert_eq!(*label, rows[0].name);
 
     // Next selects the second permutation (and plays nothing while stopped).
     let (painted, queued) = run(&tag, &[("\u{25B6}", 1)]);
@@ -324,10 +288,10 @@ fn the_ce_player_previews_and_plays_the_selected_permutation() {
         .find(|request| request.preview && request.clip.as_deref() == Some("0:1:"))
         .expect("no preview of the second permutation");
     assert_eq!(second.owner, selection.owner);
-    let SoundAction::PlayInline { bytes, label, .. } = &second.action else {
-        panic!("the new waveform must use the selected inline samples");
+    let SoundAction::Play { source, label } = &second.action else {
+        panic!("the new waveform is of the selected clip");
     };
-    assert_eq!(*bytes, samples(1, SAMPLE_RATE));
+    assert_eq!(tag_samples(source).0.read().unwrap().bytes, samples(1, SAMPLE_RATE));
     assert_eq!(*label, rows[1].name);
 }
 
@@ -482,8 +446,8 @@ fn a_sound_classes_overview_counts_its_classes() {
     for _ in 0..3 {
         add_element(&mut tag, "sound classes");
     }
-    let (painted, _) = run_drawing("halo3_mcc", &[], &|ui, _| {
-        draw_sound_classes_summary(ui, &tag)
+    let (painted, _) = run_drawing("halo3_mcc", &[], &|ui, edit| {
+        draw_sound_classes_summary(ui, &tag, edit)
     });
     assert!(
         painted
