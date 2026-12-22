@@ -2,7 +2,7 @@
 //! pointer is still over the view; the tab retains only the answer.
 
 use blam_render::main::preview_load::LoadedPreview;
-use blam_render::render::render_picking::{PickHit, pick};
+use blam_render::render::render_picking::{PickHit, pick_frame};
 use blam_render::render::render_world::{WorldId, WorldRef};
 use blam_render::render::views::render_view_frame::{ViewFrame, ViewId};
 use blam_sim::render::render_view::View;
@@ -131,7 +131,7 @@ fn hit(loaded: &LoadedPreview, frame: &ViewFrame, origin: [f32; 3], direction: [
         return None;
     }
     let world = WorldRef { assets: &world.assets, instances: &world.instances, objects: &world.objects };
-    pick(world, &frame.visible, &frame.game, origin, direction)
+    pick_frame(world, frame, origin, direction)
 }
 
 /// Where the camera's pointer probe landed, using the same visibility and

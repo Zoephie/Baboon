@@ -6,10 +6,9 @@
 pub use blam_render::render::render_picking::{AnalyticSubject, pick_analytic};
 #[cfg(test)]
 pub use blam_render::render::render_picking::MarkerShape;
-use blam_render::render::render_picking::{PickHit, pick};
-use blam_render::render::render_visibility::VisibleLevel;
+use blam_render::render::render_picking::{PickHit, pick_frame};
 use blam_render::render::render_world::WorldRef;
-use blam_render::render::views::render_view_frame::GameView;
+use blam_render::render::views::render_view_frame::ViewFrame;
 use blam_sim::physics::collision_bsp::CollisionTestFlags;
 use blam_sim::scenario::scenario_subjects::SubjectRef;
 use blam_sim::scenario::scenario_zone_state::Level;
@@ -51,8 +50,7 @@ impl SubjectPick {
     }
 }
 
-/// What the unit ray meets among what is drawn (`visible`, posed as `view`
-/// has it) and `markers`.
+/// What the unit ray meets among what `frame` draws and `markers`.
 ///
 /// Of a marker and an object the nearer wins, the marker on a tie: it is
 /// drawn over the geometry it sits on. Only the level's collision can hide a
@@ -61,14 +59,13 @@ impl SubjectPick {
 pub(in crate::app) fn pick_subject(
     shown: &ShownLevel,
     world: WorldRef<'_>,
-    visible: &VisibleLevel,
-    view: &GameView,
+    frame: &ViewFrame,
     markers: &[AnalyticSubject],
     origin: [f32; 3],
     direction: [f32; 3],
 ) -> SubjectPick {
     let marker = pick_analytic(markers, origin, direction).filter(|&(_, distance)| !is_hidden(&shown.level, origin, direction, distance));
-    let drawn = pick(world, visible, view, origin, direction);
+    let drawn = pick_frame(world, frame, origin, direction);
     let object = drawn.as_ref().and_then(|hit| Some((shown.index.subject_of_instance(hit.instance)?, hit.point, hit.distance)));
     match nearer(marker, object, origin, direction) {
         Some((subject, point, distance)) => SubjectPick::Subject { subject, point, distance },

@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use blam_render::render::render_debug_commands::FrameOverlay;
 use blam_render::render::render_debug_label_occlusion::LabelVisibility;
-use blam_render::render::render_picking::{AnalyticSubject, PickHit, pick};
+use blam_render::render::render_picking::{AnalyticSubject, PickHit, pick_frame};
 use blam_render::render::render_structure::{InstanceOrigin, SceneOrigins};
 use blam_render::render::render_world::{RenderWorld, WorldId, WorldRef};
 use blam_render::render::views::render_view_frame::{ViewFrame, ViewId, ViewInput, ViewProblem};
@@ -831,7 +831,7 @@ struct Aim<'a> {
 impl Aim<'_> {
     fn hit(&self, origin: [f32; 3], direction: [f32; 3]) -> SubjectPick {
         match self.drawn {
-            Some(drawn) => pick_subject(self.level, self.world, &drawn.visible, &drawn.game, self.markers, origin, direction),
+            Some(drawn) => pick_subject(self.level, self.world, drawn, self.markers, origin, direction),
             None => SubjectPick::Nothing,
         }
     }
@@ -839,7 +839,7 @@ impl Aim<'_> {
     /// The triangle hit, whatever it belongs to.
     fn mesh(&self, origin: [f32; 3], direction: [f32; 3]) -> Option<PickHit> {
         let drawn = self.drawn?;
-        pick(self.world, &drawn.visible, &drawn.game, origin, direction)
+        pick_frame(self.world, drawn, origin, direction)
     }
 
     /// Where `subject` stands: a placement as the document has it, unsaved
