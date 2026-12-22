@@ -3722,7 +3722,7 @@ mod tests {
         // The fixture probes the file header to build a key, so wait for
         // the worker's registration message before looking up the copy.
         pump_until(&mut app, "the loose duplicate", |app| {
-            app.model.status.starts_with("Duplicated ")
+            app.model.status.text().starts_with("Duplicated ")
         });
         let copy_key = kit.key("objects\\props\\crate_copy.model");
         let copy = kit.path("objects\\props\\crate_copy.model");
@@ -3770,7 +3770,7 @@ mod tests {
         app.begin_rename_tag(&ctx());
 
         pump_until(&mut app, "the edited loose duplicate", |app| {
-            app.model.status.starts_with("Duplicated ")
+            app.model.status.text().starts_with("Duplicated ")
         });
         let copy_key = kit.key("objects\\props\\crate_edited.model");
         assert!(app.model.entry_for_key(&copy_key).is_some());
