@@ -395,7 +395,8 @@ mod tests {
         assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned, "loading decoded a thumbnail");
         let entry = catalog.tutorials.iter().find(|entry| entry.thumbnail.is_some()).expect("a shipped thumbnail");
         let ctx = egui::Context::default();
-        assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Loading));
+        // The worker can answer before thumbnail's first try_recv.
+        assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Loading | ThumbnailView::Ready(_)));
         assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1);
         let ThumbnailView::Ready(texture) = settled_thumbnail(entry, &ctx) else { panic!("the shipped thumbnail did not decode") };
         let bytes = std::fs::read(entry.thumbnail_path.as_ref().unwrap()).unwrap();
@@ -443,7 +444,8 @@ mod tests {
         let entry = &catalog.tutorials[0];
         let ctx = egui::Context::default();
         let spawned = crate::app::shell::worker::workers_spawned_on_this_thread();
-        assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Loading), "the first ask decodes on a worker");
+        // A missing file can fail before the first nonblocking receive.
+        assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Loading | ThumbnailView::Unavailable(Some(_))));
         assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1);
         let ThumbnailView::Unavailable(Some(error)) = settled_thumbnail(entry, &ctx) else {
             panic!("a missing thumbnail did not fail with its reason");
