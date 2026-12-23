@@ -1,0 +1,134 @@
+//! Opt-in measurements outside the timed frame loop. Each run gets a fresh
+//! process. Compare timings with a control run: allocator accounting adds
+//! contention between workers.
+use super::{Harness, Instant, PageOf, host};
+use crate::app::tests::counting_alloc;
+
+pub(super) struct Trace {
+    start: Instant,
+    enabled: bool,
+    budget: Option<u64>,
+}
+
+impl Trace {
+    pub(super) fn new() -> Self {
+        let enabled = std::env::var_os("BABOON_RESIDENCY").is_some();
+        if enabled {
+            counting_alloc::start_byte_trace();
+        }
+        let budget = std::env::var("BABOON_GPU_MIB").ok().map(|s| {
+            s.parse::<u64>().ok().and_then(|n| n.checked_mul(1 << 20)).expect("GPU budget in MiB")
+        });
+        Self { start: Instant::now(), enabled, budget }
+    }
+
+    pub(super) fn configure(&mut self, h: &Harness) {
+        if let Some(bytes) = self.budget
+            && host(&h.ctx).and_then(|host| host.with_viewport_mut(|gpu| gpu.fix_budget(bytes))).is_some()
+        {
+            self.budget = None;
+        }
+    }
+
+    pub(super) fn mark(&self, h: &Harness, phase: &str) {
+        if !self.enabled {
+            return;
+        }
+        let ms = self.start.elapsed().as_millis();
+        let (rust, rust_peak) = counting_alloc::requested_bytes();
+        let gpu = host(&h.ctx).and_then(|host| host.with_viewport(|v| v.residency())).unwrap_or_default();
+        let b = gpu.held;
+        let [whole, whole_bytes, skims, skim_bytes, seeks, ranges, range_bytes] =
+            blam_tags::tag_file_backends::read_stats::snapshot();
+        let raw = crate::core::source::store::instances().stats();
+        let forms = crate::core::source::store::forms().stats();
+        let mut row = serde_json::json!({
+            "parsed": raw.parsed, "shared": raw.shared, "raw_kept": raw.kept, "raw_bytes": raw.kept_bytes,
+            "built": forms.built, "served": forms.served, "forms_kept": forms.kept, "form_bytes": forms.kept_bytes,
+            "whole": whole, "whole_bytes": whole_bytes, "skims": skims, "skim_bytes": skim_bytes,
+            "skim_seeks": seeks, "ranges": ranges, "range_bytes": range_bytes,
+            "phase": phase, "ms": ms, "rust_net": rust, "rust_peak": rust_peak,
+            "budget": gpu.budget, "gpu_estimate": b.total(), "textures": b.textures,
+            "geometry": b.meshes, "targets": b.targets, "frame_buffers": b.buffers,
+            "pooled_targets": gpu.pooled_targets, "views": gpu.views,
+            "texture_count": gpu.textures, "texture_pending": gpu.textures_pending,
+            "texture_reclaimable": gpu.textures_reclaimable, "texture_evicted": gpu.textures_evicted_bytes,
+            "texture_inserts": gpu.textures_inserted, "geometry_count": gpu.geometry_buffers,
+            "geometry_created": gpu.geometry_created, "geometry_reclaimable": gpu.geometry_reclaimable,
+            "mesh_queue": gpu.meshes_queued, "pipelines": gpu.pipelines, "pipeline_pending": gpu.pipelines_pending,
+        });
+        if let Some(device) = h.recording.as_ref().and_then(|r| r.wgpu.as_ref()).map(|s| &s.device)
+            && let Some(report) = device.generate_allocator_report()
+        {
+            row["driver_allocated"] = report.total_allocated_bytes.into();
+            row["driver_reserved"] = report.total_reserved_bytes.into();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
+            // SAFETY: the flavor matches the output structure and the kernel
+            // initializes it on success. Query only this benchmark process.
+            if unsafe { libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) } == 0 {
+                // SAFETY: the call succeeded.
+                let usage = unsafe { usage.assume_init() };
+                row["footprint"] = usage.ri_phys_footprint.into();
+                row["rss"] = usage.ri_resident_size.into();
+                row["disk_read"] = usage.ri_diskio_bytesread.into();
+                row["disk_write"] = usage.ri_diskio_byteswritten.into();
+            }
+        }
+        println!("residency {row}");
+    }
+
+    pub(super) fn world(&self, h: &Harness, page: &PageOf) {
+        if !self.enabled {
+            return;
+        }
+        let loaded = page.of(h).level.as_ref().unwrap().shown.as_ref().unwrap();
+        let world = &loaded.world;
+        // Count each shared backing once across meshes, including when two
+        // distinct buffer IDs wrap the same Arc. Length excludes spare capacity.
+        let mut seen = std::collections::HashSet::new();
+        let mut bytes = [0usize; 3];
+        for entry in world.assets.meshes.iter() {
+            let mesh = &entry.desc;
+            let streams = mesh.streams.iter().filter_map(|s| s.data.as_ref().map(|v| (2, &v.buffer)));
+            for (kind, buffer) in [(0, &mesh.vertices.buffer), (1, &mesh.indices.buffer)].into_iter().chain(streams) {
+                let data = buffer.bytes();
+                if !data.is_empty() && seen.insert((data.as_ptr(), data.len())) {
+                    bytes[kind] += data.len();
+                }
+            }
+        }
+        println!("scene {}", serde_json::json!({
+            "tags": loaded.reads.iter().count(),
+            "steps_ms": loaded.steps.iter().map(|(s, d)| (*s, d.as_secs_f64() * 1000.0)).collect::<Vec<_>>(),
+            "meshes": world.assets.meshes.len(), "instances": world.instances.len(),
+            "materials": world.assets.materials.len(), "backings": seen.len(),
+            "vertices": bytes[0], "indices": bytes[1], "streams": bytes[2],
+        }));
+    }
+
+    pub(super) fn close(&self, h: &mut Harness, page: &PageOf) {
+        assert!(self.budget.is_none(), "test GPU budget was never applied");
+        if !self.enabled {
+            return;
+        }
+        self.mark(h, "drained");
+        assert_eq!(h.app.model.active_kit_id(), page.kit);
+        h.app.close_tab_without_history(&page.key);
+        h.idle(4);
+        self.mark(h, "closed");
+        crate::core::source::store::forms().trim(0);
+        crate::core::source::store::instances().trim(0);
+        self.mark(h, "trimmed");
+        if let Ok(seconds) = std::env::var("BABOON_IDLE_SECONDS") {
+            let until = Instant::now() + std::time::Duration::from_secs(seconds.parse().unwrap());
+            while Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                h.frame(Vec::new());
+            }
+            self.mark(h, "idle");
+        }
+    }
+}

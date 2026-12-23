@@ -28,6 +28,8 @@ use blam_render::render::views::render_view_frame::{ViewFrame, ViewReport};
 use blam_sim::camera::flying_camera::FlyingCamera;
 use eframe::egui_wgpu::{RenderState, ScreenDescriptor};
 
+mod residency;
+
 /// The frame the level's view drew last, with the camera it drew from.
 fn drawn<'a>(h: &'a Harness, page: &PageOf) -> Option<&'a Arc<ViewFrame>> {
     let views = &h.app.views[page.kit].caches.model_previews.get(&page.key)?.views;
@@ -237,13 +239,16 @@ fn scenario_rotation_frame_cost() {
     let profile = std::env::var_os("BABOON_ROTATION_PROFILE").is_some();
     let stages = std::env::var_os("BABOON_ROTATION_STAGES").is_some();
     let sustained = profile && std::env::var_os("BABOON_ROTATION_SUSTAIN").is_some();
+    let mut trace = residency::Trace::new();
     let mut h = Harness::shooting();
     h.app.audio.start_benchmark_output();
     h.app.model.prefs.scene_sound.enabled = true;
     h.screen = egui::vec2(1920.0, 1080.0);
     h.pixels_per_point = 2.0;
     h.frame(Vec::new());
+    trace.mark(&h, "empty");
     let entries = install_kit_subtree(&mut h, &crate::core::test_kits::kit_tags(game), game, subtree);
+    trace.mark(&h, "indexed");
     let entry = entry_ending_with(&entries, leaf);
     let page = PageOf { kit: h.app.model.active_kit_id(), key: entry.key.clone() };
     let tab = crate::app::model_preview::preview_panel_title(entry.group_tag);
@@ -252,28 +257,40 @@ fn scenario_rotation_frame_cost() {
     let mut opened = false;
     let mut translated = None;
     let mut loaded = None;
+    let mut last_step = "";
     while drawn(&h, &page).is_none() {
         h.frame(Vec::new());
+        trace.configure(&h);
         if !opened && h.painted.iter().any(|s| s == tab) {
+            trace.mark(&h, "document");
             h.click(tab, 0);
             opened = true;
         }
         let level = h.app.views[page.kit].caches.model_previews.get(&page.key).and_then(|page| page.level.as_ref());
         if let Some(job) = level.and_then(|level| level.job.as_ref()) {
+            let step = job.progress().now();
+            if step != last_step {
+                trace.mark(&h, step);
+                last_step = step;
+            }
             let count = job.progress().shaders();
             if count.done < count.total {
                 translated = None;
             } else if count.total > 0 && translated.is_none_or(|(total, _)| total != count.total) {
                 translated = Some((count.total, started.elapsed()));
+                trace.mark(&h, "translated");
             }
         }
-        if level.is_some_and(|level| level.shown.is_some()) {
-            loaded.get_or_insert_with(|| started.elapsed());
+        if loaded.is_none() && level.is_some_and(|level| level.shown.is_some()) {
+            loaded = Some(started.elapsed());
+            trace.mark(&h, "built");
         }
         assert_eq!(level.and_then(|level| level.failed.as_ref()), None, "{leaf}");
         assert!(started.elapsed().as_secs() < 180, "{leaf} failed to open");
         std::thread::yield_now();
     }
+    trace.configure(&h);
+    trace.mark(&h, "requested");
     if std::env::var_os("BABOON_LOAD_TIMING").is_some() {
         let mut window = Window::new(&mut h);
         let mut last = None;
@@ -294,11 +311,16 @@ fn scenario_rotation_frame_cost() {
         eprintln!("{leaf}: first visible frame {:?}", started.elapsed());
         return;
     }
+    let target = match std::env::var("BABOON_ROTATION_SIZE").as_deref() {
+        Ok("1280x720") if rotation != "m10_walk" => [1280, 720],
+        Ok("2460x1568") | Err(_) => [2460, 1568],
+        _ => panic!("expected 1280x720 or 2460x1568; m10_walk requires 2460x1568"),
+    };
     let size = |h: &Harness| drawn(h, &page).expect("the level has drawn").view.size;
     for _ in 0..4 {
         let [w, hgt] = size(&h);
-        if [w, hgt] == [2460, 1568] { break; }
-        h.screen += egui::vec2(2460.0 - w as f32, 1568.0 - hgt as f32) / h.ctx.pixels_per_point();
+        if [w, hgt] == target { break; }
+        h.screen += egui::vec2(target[0] as f32 - w as f32, target[1] as f32 - hgt as f32) / h.ctx.pixels_per_point();
         // A view that is being resized draws at its old size for a moment.
         h.idle(20);
     }
@@ -312,16 +334,33 @@ fn scenario_rotation_frame_cost() {
             window.frame(&mut h, vec![]);
             assert!(start.elapsed().as_secs() < 180);
         }
-        let label = h.painted.iter().find(|s| s.starts_with("Zone set 0")).expect("initial zone picker").clone();
-        h.click(&label, 0);
-        h.idle(2);
-        h.click("Zone set 5: zoneset_3kiva", 0);
-        loop {
-            window.frame(&mut h, vec![]);
-            let tab = page.of(&h).level.as_ref().unwrap();
-            assert!(tab.failed.is_none(), "{:?}", tab.failed);
-            if !tab.switching() && tab.selection() == Some(BspSelection::ZoneSet(5)) { break; }
-            assert!(start.elapsed().as_secs() < 240, "Kiva zone switch timed out");
+        trace.mark(&h, "zone0");
+        trace.world(&h, &page);
+        let zero = h.painted.iter().find(|s| s.starts_with("Zone set 0")).expect("initial zone picker").clone();
+        let kiva = "Zone set 5: zoneset_3kiva";
+        let repeats = std::env::var("BABOON_ZONE_REPEATS").map_or(0usize, |s| s.parse().expect("zone round trips"));
+        for step in 0..=repeats * 2 {
+            let (current, next, zone) = if step % 2 == 0 { (zero.as_str(), kiva, 5) } else { (kiva, zero.as_str(), 0) };
+            let switching = Instant::now();
+            if step > 0 {
+                // Refresh the hit rectangles: the timed window renders to
+                // the GPU without gathering the harness's text labels.
+                h.idle(2);
+            }
+            h.click(current, 0);
+            h.idle(2);
+            h.click(next, 0);
+            trace.mark(&h, "zone_request");
+            loop {
+                window.frame(&mut h, vec![]);
+                let tab = page.of(&h).level.as_ref().unwrap();
+                assert!(tab.failed.is_none(), "{:?}", tab.failed);
+                if !tab.switching() && tab.selection() == Some(BspSelection::ZoneSet(zone)) && report(&h, &page, is_whole) {
+                    break;
+                }
+                assert!(switching.elapsed().as_secs() < 240, "zone {zone} switch timed out");
+            }
+            trace.mark(&h, if zone == 0 { "zone0" } else { "zone5" });
         }
     }
     if stages {
@@ -351,7 +390,9 @@ fn scenario_rotation_frame_cost() {
             assert!(warm.elapsed().as_secs() < 150, "{name}: picture {ready}, audio {audio:?}, {}",
                 report(&h, &page, |report| format!("{:?} {:?}", report.gate, report.problem)));
         }
-        assert_eq!(size(&h), [2460, 1568]);
+        assert_eq!(size(&h), target);
+        trace.mark(&h, "settled");
+        trace.world(&h, &page);
         if rotation == "bridge" || rotation == "sanctuary" {
             eprintln!("{name} opening camera: {start:?}");
             let mut held = 0;
@@ -388,10 +429,14 @@ fn scenario_rotation_frame_cost() {
                 eprintln!("{name} {pass}: median/p95/max {:.2}/{:.2}/{:.2}ms", costs[120], costs[228], costs[240]);
             }
             assert_eq!(held, 0, "{name} crossing stalled");
+            window.finish();
+            trace.close(&mut h, &page);
             return;
         }
         if rotation == "m10_walk" {
             m10_walk(&mut h, &mut window, &page, area);
+            window.finish();
+            trace.close(&mut h, &page);
             return;
         }
         window.frame(&mut h, vec![press(true)]);
@@ -441,6 +486,7 @@ fn scenario_rotation_frame_cost() {
                     times[0], times[4], times[5], times[6], times[2], times[3]);
             }
             let audio = h.app.audio.benchmark_audio();
+            trace.mark(&h, "turn");
             assert!(audio.0 > 0 && audio.1 > 0 && audio.2 > before.2, "{before:?} -> {audio:?}");
             let summary = |i: usize| {
                 let mut values: Vec<_> = samples.iter().map(|s| s[i]).collect();
@@ -457,6 +503,7 @@ fn scenario_rotation_frame_cost() {
         window.frame(&mut h, vec![press(false)]);
     }
     window.finish();
+    trace.close(&mut h, &page);
 }
 
 /// Read the window itself before any retry at the same pose. A still that

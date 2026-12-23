@@ -1,0 +1,137 @@
+"""Run already-built editor tests, one process per trial. Uses only Python's stdlib."""
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[2]
+KITS = dict(HCEEK="haloce", H2EK="halo2", H3EK="halo3", ODSTEK="halo3odst",
+            HREK="haloreach", H4EK="halo4", H2AEK="halo2amp")
+TEST = "app::tests::shots::scenario_rotation::scenario_rotation_frame_cost"
+ROUTES = ["b30", "h2", "h3", "odst", "kiva", "h4", "h2amp"]
+
+
+def identity(exe):
+    digest = hashlib.sha256()
+    with exe.open("rb") as binary:
+        for block in iter(lambda: binary.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def parse(text):
+    lines = text.splitlines()
+    frames = [line.split() for line in lines if line.startswith("phase ")]
+    times = sorted(float(row[-1]) for row in frames)
+    report = {"frames": len(times)}
+    if times:
+        report.update(median=statistics.median(times), p95=times[math.ceil(.95 * len(times)) - 1],
+                      p99=times[math.ceil(.99 * len(times)) - 1], worst=times[-1],
+                      over33=sum(t > 33 for t in times),
+                      upload_bytes=sum(int(row[-9]) for row in frames))
+    for metric in ["maximum resident set size", "peak memory footprint"]:
+        match = re.search(r"(\d+)\s+" + metric, text)
+        if match:
+            report[metric] = int(match[1])
+    for label in ["residency", "scene"]:
+        report[label] = [json.loads(line.split(label + " ", 1)[1])
+                         for line in lines if label + " {" in line]
+    report["holds"] = sum(int(n) for n in re.findall(r"\bheld=(\d+)", text))
+    report["adapter"] = next((s.split("Graphics adapter", 1)[1] for s in lines if "Graphics adapter" in s), None)
+    report["jobs"] = [s for s in lines if "load_activity " in s]
+    return report
+
+
+def trial(args, folder, exe, role, route, index):
+    name = f"{route}-{index}-{role}"
+    env = os.environ.copy()
+    for key in list(env):
+        if key.startswith("BABOON_ROTATION") or key in {
+            "BABOON_LOAD_TIMING", "BABOON_RESIDENCY", "BABOON_GPU_MIB", "BABOON_IDLE_SECONDS", "BABOON_ZONE_REPEATS"
+        }:
+            del env[key]
+    for key, kit in KITS.items():
+        env.setdefault("BLAM_TEST_" + key, str(args.kits / (kit + "_mcc") / "tags"))
+    env.update(BABOON_ROTATION=route, BABOON_ROTATION_PROFILE="1",
+               BABOON_ROTATION_SIZE=args.size,
+               BABOON_TEST_PIPELINE_DIR=str(folder / "pipelines" / role / route))
+    if args.trace:
+        env.update(BABOON_RESIDENCY="1", BABOON_IDLE_SECONDS=str(args.idle))
+    if args.budget is not None:
+        env["BABOON_GPU_MIB"] = str(args.budget)
+    if route == "kiva":
+        env["BABOON_ZONE_REPEATS"] = str(args.zones)
+    command = [str(exe), "--ignored", "--exact", TEST, "--test-threads=1", "--nocapture"]
+    if sys.platform == "darwin":
+        command[:0] = ["/usr/bin/time", "-l"]
+    log = folder / (name + ".log")
+    start = time.monotonic()
+    with log.open("w") as output:
+        result = subprocess.run(command, cwd=ROOT, env=env, stdout=output,
+                                stderr=subprocess.STDOUT, timeout=600 + args.idle + 480 * args.zones)
+    text = log.read_text(errors="replace")
+    data = parse(text)
+    data.update(name=name, seconds=round(time.monotonic() - start, 3), status=result.returncode)
+    data["ok"] = (result.returncode == 0 and "1 passed" in text and
+                  (data["frames"] > 0 or route in {"bridge", "sanctuary", "m10_walk"}) and
+                  (route in {"bridge", "sanctuary", "m10_walk"} or
+                   "size=[" + args.size.replace("x", ", ") + "]" in text) and
+                  (not args.trace or any(r["phase"] == "closed" for r in data["residency"])))
+    (folder / (name + ".json")).write_text(json.dumps(data, indent=2))
+    print({k: v for k, v in data.items() if k not in {"residency", "scene", "jobs"}}, flush=True)
+    if not data["ok"]:
+        print(text[-1100:], flush=True)
+    return data["ok"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--control", type=Path, help="second binary, alternating order for paired trials")
+    parser.add_argument("--kits", type=Path, default=Path.home() / "Halo")
+    parser.add_argument("--routes", nargs="+", default=ROUTES)
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--trace", action="store_true", help="enable allocator and phase accounting")
+    parser.add_argument("--idle", type=int, default=0)
+    parser.add_argument("--zones", type=int, default=0, help="extra Kiva to zone 0 and back cycles")
+    parser.add_argument("--size", choices=["2460x1568", "1280x720"], default="2460x1568")
+    parser.add_argument("--budget", type=int, help="fixed renderer cache budget in MiB")
+    args = parser.parse_args()
+    if args.repeat < 1 or min(args.zones, args.idle) < 0 or (args.budget is not None and args.budget < 0):
+        parser.error("repeat must be positive; idle and budget must be nonnegative")
+    if any(not re.fullmatch("[a-z0-9_]+", r) for r in args.routes):
+        parser.error("invalid route")
+    if args.idle and not args.trace:
+        parser.error("--idle requires --trace")
+    temp = Path(tempfile.gettempdir()) / "opencode"
+    folder = Path(tempfile.mkdtemp(prefix="baboon-efficiency-", dir=temp if temp.is_dir() else None))
+    print(folder, flush=True)
+    builds = [("candidate", args.binary.resolve())]
+    if args.control:
+        builds.append(("control", args.control.resolve()))
+    manifest = dict(platform=platform.platform(), machine=platform.machine(),
+                    backend=os.getenv("WGPU_BACKEND", "auto"), distinct_targets="BLAM_DISTINCT_TARGETS" in os.environ,
+                    size=args.size, trace=args.trace,
+                    repeat=args.repeat, idle=args.idle, zones=args.zones, routes=args.routes, budget_mib=args.budget,
+                    sha256={role: identity(exe) for role, exe in builds})
+    (folder / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    passed = True
+    for i in range(args.repeat):
+        for route in args.routes:
+            for role, exe in builds[::1 if i % 2 == 0 else -1]:
+                passed &= trial(args, folder, exe, role, route, i)
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
