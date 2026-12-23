@@ -387,11 +387,11 @@ struct PcmSource {
 }
 
 impl PcmSource {
-    fn new(waveform: &Waveform, shared: Arc<PlaybackShared>, start: u64) -> Self {
-        let (samples, channels) = waveform.played();
+    fn new(waveform: &Waveform, samples: Arc<[i16]>, shared: Arc<PlaybackShared>, start: u64) -> Self {
+        let channels = waveform.channels().min(2);
         Self {
             frames: waveform.frames(),
-            samples: samples.clone(),
+            samples,
             shared,
             channels,
             sample_rate: waveform.clip().sample_rate,
@@ -478,6 +478,27 @@ impl Source for PcmSource {
     }
 }
 
+/// Output PCM is prepared by the play job. A waveform preview only needs the
+/// original clip; for wider recordings only the loaded voice keeps the fold.
+struct PreparedPlay {
+    waveform: Arc<Waveform>,
+    samples: Arc<[i16]>,
+}
+
+impl PreparedPlay {
+    fn new(waveform: Arc<Waveform>) -> Self {
+        let clip = waveform.clip();
+        let channels = usize::from(clip.channels);
+        let samples = if channels > 2 {
+            let valid = waveform.frames() as usize * channels;
+            blam_tags::audio::downmix_to_stereo(&clip.samples[..valid], channels).into()
+        } else {
+            Arc::clone(&clip.samples)
+        };
+        Self { waveform, samples }
+    }
+}
+
 /// The one sound loaded for playing: what it is, whose it is, and — while it
 /// plays or sits paused — its output sink. It outlives its sink, so a sound
 /// that has finished can be played again or sought from where it stands.
@@ -487,6 +508,7 @@ struct Voice {
     label: Arc<str>,
     /// The sound as decoded, with its summaries.
     waveform: Arc<Waveform>,
+    samples: Arc<[i16]>,
     shared: Arc<PlaybackShared>,
     sink: Option<Sink>,
     endpoint: u64,
@@ -494,7 +516,7 @@ struct Voice {
 
 impl Voice {
     fn new(
-        waveform: Arc<Waveform>,
+        prepared: PreparedPlay,
         label: String,
         owner: Option<SoundOwner>,
         clip: Option<String>,
@@ -505,7 +527,8 @@ impl Voice {
             owner,
             clip: clip.map(Arc::from),
             label: Arc::from(label),
-            waveform,
+            waveform: prepared.waveform,
+            samples: prepared.samples,
             shared: Arc::new(PlaybackShared::new(looping, speed)),
             sink: None,
             endpoint: 0,
@@ -542,7 +565,7 @@ impl Voice {
                 self.shared.seek.store(NO_SEEK, Ordering::Relaxed);
                 self.shared.frame.store(start, Ordering::Relaxed);
                 sink.set_volume(volume);
-                sink.append(PcmSource::new(&self.waveform, self.shared.clone(), start));
+                sink.append(PcmSource::new(&self.waveform, self.samples.clone(), self.shared.clone(), start));
                 self.sink = Some(sink);
                 self.endpoint = endpoint;
             }
@@ -829,7 +852,7 @@ struct PendingPlay {
     start: Option<f64>,
     opening: bool,
     /// Present when the voice is new; resuming a loaded voice uses that voice.
-    waveform: Option<Arc<Waveform>>,
+    prepared: Option<PreparedPlay>,
 }
 
 struct PreviewEntry {
@@ -839,7 +862,7 @@ struct PreviewEntry {
 }
 
 enum AudioDone {
-    Play { request: u64, decoded: Result<Arc<Waveform>, String> },
+    Play { request: u64, decoded: Result<PreparedPlay, String> },
     Preview { request: u64, owner: SoundOwner, decoded: Result<Arc<Waveform>, String> },
     Output { request: u64, opened: Result<Output, String> },
     Extracted(Status),
@@ -929,7 +952,7 @@ impl AudioState {
                 22_050,
             ))),
         };
-        let voice = Voice::new(waveform, "shot".to_owned(), Some(owner), None, self.looping, self.speed.0);
+        let voice = Voice::new(PreparedPlay::new(waveform), "shot".to_owned(), Some(owner), None, self.looping, self.speed.0);
         voice.seek((voice.frames() as f64 * fraction) as u64);
         self.voice = Some(voice);
     }
@@ -985,6 +1008,11 @@ impl AudioState {
     #[cfg(test)]
     pub(in crate::app) fn benchmark_audio(&self) -> (usize, usize, u64) {
         self.scene.benchmark_audio()
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn benchmark_media(&self) -> blam_audio::media::MediaStats {
+        self.scene.benchmark_media()
     }
 
     pub(super) fn process_scene(&mut self, ctx: &egui::Context, prefs: &mut scene::SceneSoundPrefs) {
@@ -1198,11 +1226,11 @@ impl AudioState {
         self.set_status(owner.clone(), Status::info(decoding_status(&label)));
         self.play = Some(PendingPlay {
             id: request, owner, clip, label, language: source_language(&source),
-            start: None, opening: false, waveform: None,
+            start: None, opening: false, prepared: None,
         });
         let library = scene::library(ctx);
         self.spawn_job(ctx,
-            move || AudioDone::Play { request, decoded: resolve_waveform(&library, source, previous) },
+            move || AudioDone::Play { request, decoded: resolve_waveform(&library, source, previous).map(PreparedPlay::new) },
             move |error| AudioDone::Play { request, decoded: Err(error) },
         );
     }
@@ -1218,7 +1246,7 @@ impl AudioState {
         let play = PendingPlay {
             id: self.next_request, owner: voice.owner.clone(), clip: voice.clip.as_deref().map(str::to_owned),
             label: voice.label.to_string(), language: None,
-            start: None, opening: false, waveform: None,
+            start: None, opening: false, prepared: None,
         };
         self.cancel_play();
         self.play = Some(play);
@@ -1278,13 +1306,13 @@ impl AudioState {
         }
     }
 
-    fn finish_decode(&mut self, decoded: Result<Arc<Waveform>, String>, ctx: &egui::Context) {
+    fn finish_decode(&mut self, decoded: Result<PreparedPlay, String>, ctx: &egui::Context) {
         let Some(play) = &mut self.play else { return };
         if let (Some(owner), Some(clip)) = (&play.owner, &play.clip)
             && self.previews.get(owner).is_none_or(|entry| entry.request <= play.id && entry.preview.clip == *clip)
         {
             let state = match &decoded {
-                Ok(waveform) => PreviewState::Ready(waveform.clone()),
+                Ok(prepared) => PreviewState::Ready(prepared.waveform.clone()),
                 Err(error) => PreviewState::Failed(error.clone()),
             };
             self.previews.insert(owner.clone(), PreviewEntry {
@@ -1293,8 +1321,8 @@ impl AudioState {
                 language: play.language.clone(),
             });
         }
-        let waveform = match decoded {
-            Ok(waveform) => waveform,
+        let prepared = match decoded {
+            Ok(prepared) => prepared,
             Err(error) => {
                 let owner = play.owner.clone();
                 self.play = None;
@@ -1302,19 +1330,19 @@ impl AudioState {
                 return;
             }
         };
-        if let Some(reason) = unplayable(&waveform) {
+        if let Some(reason) = unplayable(&prepared.waveform) {
             let owner = play.owner.clone();
             self.play = None;
             self.voice = None;
             self.set_status(owner, Status::warning(reason));
             return;
         }
-        play.waveform = Some(waveform);
+        play.prepared = Some(prepared);
         self.open_output(None, ctx);
     }
 
     fn finish_output(&mut self, play: PendingPlay, opened: Result<Output, String>) {
-        let new_voice = play.waveform.is_some();
+        let new_voice = play.prepared.is_some();
         if new_voice {
             self.voice = None;
         }
@@ -1325,8 +1353,8 @@ impl AudioState {
                 return;
             }
         };
-        if let Some(waveform) = play.waveform {
-            let voice = Voice::new(waveform, play.label.clone(), play.owner.clone(), play.clip, self.looping, self.speed.0);
+        if let Some(prepared) = play.prepared {
+            let voice = Voice::new(prepared, play.label.clone(), play.owner.clone(), play.clip, self.looping, self.speed.0);
             let region = voice.owner.as_ref().and_then(|owner| self.regions.get(owner))
                 .filter(|(clip, _)| voice.clip.as_deref() == Some(clip.as_str())).map(|(_, region)| *region);
             voice.set_region(region);

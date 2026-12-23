@@ -16,7 +16,7 @@
 //! step, later frames are skipped until a frame with no edits closes the
 //! window.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use blam_tags::TagFile;
 
@@ -63,13 +63,45 @@ impl StepState {
     }
 }
 
-/// What a step works out about itself once, shared by every clone of it
-/// (the recovery project's captures hold clones).
+/// The most a tag step may retain in serialized form between captures.
+/// Even a full 64-step stack can then retain only 4 MiB of these encodings.
+const MAX_CACHED_ENCODING: usize = 64 * 1024;
+
+/// Shared by the journal and its captures. Large encodings are owned only by
+/// the captures using them; a small edit to a large shared tag must not pin
+/// another copy of the entire tag for the lifetime of the step.
 #[derive(Default)]
 struct StepCache {
-    /// A tag step's serialized bytes, once something that persists the step
-    /// asked for them; `None` inside when the tag cannot be serialized.
+    /// A small encoding, or `None` inside when the tag cannot be serialized.
     encoded: OnceLock<Option<Arc<Vec<u8>>>>,
+    /// Reuse a large encoding if another capture is still using it. The lock
+    /// also prevents concurrent captures from serializing this step together.
+    recent: Mutex<Weak<Vec<u8>>>,
+}
+
+impl StepCache {
+    fn bytes(&self, tag: &TagFile) -> Option<Arc<Vec<u8>>> {
+        if let Some(encoded) = self.encoded.get() {
+            return encoded.clone();
+        }
+        let mut recent = self.recent.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(encoded) = self.encoded.get() {
+            return encoded.clone();
+        }
+        if let Some(encoded) = recent.upgrade() {
+            return Some(encoded);
+        }
+        let encoded = tag.write_to_bytes().ok().map(Arc::new);
+        match &encoded {
+            Some(bytes) if bytes.capacity() > MAX_CACHED_ENCODING => {
+                *recent = Arc::downgrade(bytes);
+            }
+            _ => {
+                let _ = self.encoded.set(encoded.clone());
+            }
+        }
+        encoded
+    }
 }
 
 /// One document state plus a human-readable label for the action.
@@ -139,22 +171,17 @@ impl Snapshot {
     }
 
     /// The bytes this step restores, for something that persists it (the
-    /// recovery file): a tag step is serialized the first time it is asked,
-    /// on whichever thread asks, and every clone of the step shares the
-    /// result. `None` when the tag cannot be serialized; such a step lives
-    /// only in memory.
+    /// recovery file). Captures share an encoding while it is in use; only
+    /// small encodings stay cached with the step. `None` when the tag cannot
+    /// be serialized; such a step lives only in memory.
     pub(crate) fn bytes(&self) -> Option<Arc<Vec<u8>>> {
         match &self.state {
             StepState::Bytes(bytes) => Some(Arc::clone(bytes)),
-            StepState::Tag(tag) => self
-                .cache
-                .encoded
-                .get_or_init(|| tag.write_to_bytes().ok().map(Arc::new))
-                .clone(),
+            StepState::Tag(tag) => self.cache.bytes(tag),
         }
     }
 
-    /// Whether [`Self::bytes`] would answer without serializing.
+    /// Whether [`Self::bytes`] is guaranteed to answer without serializing.
     pub(crate) fn has_bytes(&self) -> bool {
         match &self.state {
             StepState::Bytes(_) => true,
@@ -162,8 +189,7 @@ impl Snapshot {
         }
     }
 
-    /// The bytes this step restores, if they are already made: never
-    /// serializes.
+    /// The bytes this step itself retains: never serializes.
     fn made_bytes(&self) -> Option<&Arc<Vec<u8>>> {
         match &self.state {
             StepState::Bytes(bytes) => Some(bytes),
@@ -202,11 +228,10 @@ pub(crate) struct EditJournal {
     limit: usize,
     /// Ceiling on the memory one stack may hold, counted by
     /// [`budget_sizes`]: what each tag step holds that no newer step does,
-    /// and the bytes made of a step. A step's bytes are a whole tag, and
-    /// Campaign Evolved ships a 105 MiB animation graph -- 64 of those is
-    /// 6.7 GB. Past it, old steps whose bytes are already made drop their
-    /// tag; then, as for depth, whichever bound is still exceeded drops the
-    /// oldest entry.
+    /// and the bytes retained by each step. A restored step can hold a whole
+    /// serialized tag. Past the limit, old steps that retain both their tag
+    /// and its encoding drop their tag; then, as for depth, whichever bound
+    /// is still exceeded drops the oldest entry.
     byte_limit: usize,
     /// True while a run of consecutive edit frames is being coalesced into the
     /// single snapshot already pushed for this run.
@@ -485,8 +510,8 @@ fn budget_sizes(stack: &[Snapshot], live: Option<&TagFile>) -> Vec<usize> {
 }
 
 /// Push `snapshot`, then bring the stack within both bounds: past the size
-/// budget, older tag steps whose bytes are already made (by the recovery
-/// file) keep only the bytes; still past either bound, the oldest entries
+/// budget, older tag steps whose bytes are cached keep only the bytes;
+/// still past either bound, the oldest entries
 /// go. Returns the id of the newest entry dropped, if any.
 fn push_capped_into(
     stack: &mut Vec<Snapshot>,
@@ -715,6 +740,52 @@ mod tests {
             let _ = doc.step(true, unparsed).unwrap().unwrap();
         }
         assert!(Arc::ptr_eq(&doc.share().0, &latest));
+    }
+
+    #[test]
+    fn repeated_recovery_encodings_do_not_keep_whole_large_tags_in_undo() {
+        use crate::core::document::TagDocument;
+
+        let mut tag = fresh_model();
+        for _ in 0..4096 {
+            add_variant(Arc::make_mut(&mut tag));
+        }
+        let mut doc = TagDocument::clean(Arc::unwrap_or_clone(tag));
+        let original = doc.share().0;
+        doc.journal.byte_limit = MAX_CACHED_ENCODING;
+
+        for value in 1..=4 {
+            let _ = doc.test_edit(|tag| {
+                crate::core::document::apply::apply_field_edit(
+                    tag, "disappear distance", &value.to_string(),
+                )
+                .expect("a model has a disappear distance");
+            });
+            let step = doc.journal.stacks().0.last().unwrap();
+            let capture = step.clone();
+            let bytes = capture.bytes().unwrap();
+            assert!(bytes.len() > MAX_CACHED_ENCODING);
+            assert!(Arc::ptr_eq(&step.bytes().unwrap(), &bytes));
+            assert!(!step.has_bytes(), "the next capture may need to encode again");
+            let weak = Arc::downgrade(&bytes);
+            drop(bytes);
+            drop(capture);
+            assert!(weak.upgrade().is_none(), "the journal must not pin the capture's bytes");
+        }
+
+        assert_eq!(doc.journal.stacks().0.len(), 4);
+        doc.test_saved();
+        let saved = doc.share().0;
+        for _ in 0..4 {
+            let _ = doc.step(false, unparsed).unwrap().unwrap();
+        }
+        assert!(Arc::ptr_eq(&doc.share().0, &original));
+        assert!(doc.dirty.is_set(), "undo went past the save");
+        for _ in 0..4 {
+            let _ = doc.step(true, unparsed).unwrap().unwrap();
+        }
+        assert!(Arc::ptr_eq(&doc.share().0, &saved));
+        assert!(!doc.dirty.is_set(), "redo returned to the saved state");
     }
 
     #[test]

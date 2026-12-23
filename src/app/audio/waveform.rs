@@ -6,12 +6,11 @@
 //! every 256 frames and every 65,536 frames of each channel. A pixel column
 //! covering fewer than 256 frames reads the samples themselves, so a short
 //! sound or a close zoom is exact. For three minutes of 48 kHz stereo that is
-//! about 67,500 fine entries a channel, 1 MiB in all, built in one pass.
+//! about 67,500 fine entries total, 530 KiB with the coarse entries.
 
 use std::sync::Arc;
 
 use blam_audio::media::Clip;
-use blam_tags::audio::downmix_to_stereo;
 
 /// Frames per entry of the fine summary.
 pub(in crate::app) const FINE_BLOCK: u64 = 256;
@@ -89,8 +88,6 @@ pub(in crate::app) struct Waveform {
     clip: Arc<Clip>,
     /// The whole frames of `clip`.
     frames: u64,
-    /// The clip folded to stereo, when it has more channels than that.
-    stereo: Option<Arc<[i16]>>,
     /// `fine[channel][block]`, one per [`FINE_BLOCK`] frames.
     fine: Vec<Vec<Peak>>,
     /// `coarse[channel][block]`, one per [`COARSE_BLOCK`] frames.
@@ -99,16 +96,17 @@ pub(in crate::app) struct Waveform {
 
 impl Waveform {
     /// Summarise `clip`: one strided pass over the samples per channel, then
-    /// one over the fine blocks, and the fold to stereo when it needs one.
+    /// one over the fine blocks.
     /// The worker that waited for the clip runs it: a long clip takes
     /// milliseconds.
     pub(in crate::app) fn new(clip: Arc<Clip>) -> Self {
         let channels = usize::from(clip.channels);
         let held = clip.samples.len().checked_div(channels).unwrap_or(0);
         let frames = usize::try_from(clip.frames).map_or(held, |frames| frames.min(held));
-        let mut fine = vec![Vec::with_capacity(frames.div_ceil(FINE_BLOCK as usize)); channels];
+        let block_count = frames.div_ceil(FINE_BLOCK as usize);
+        let mut fine: Vec<_> = (0..channels).map(|_| Vec::with_capacity(block_count)).collect();
         for (channel, blocks) in fine.iter_mut().enumerate() {
-            for block in 0..frames.div_ceil(FINE_BLOCK as usize) {
+            for block in 0..block_count {
                 let start = block * FINE_BLOCK as usize;
                 let end = (start + FINE_BLOCK as usize).min(frames);
                 let mut fold = Fold::new();
@@ -137,21 +135,11 @@ impl Waveform {
                     .collect()
             })
             .collect();
-        let stereo = (channels > 2).then(|| downmix_to_stereo(&clip.samples[..frames * channels], channels).into());
-        Self { frames: frames as u64, stereo, fine, coarse, clip }
+        Self { frames: frames as u64, fine, coarse, clip }
     }
 
     pub(in crate::app) fn clip(&self) -> &Arc<Clip> {
         &self.clip
-    }
-
-    /// The output borrows these samples for `frames()` frames. Mono and stereo
-    /// use the library buffer directly; only a wider recording needs a fold.
-    pub(super) fn played(&self) -> (&Arc<[i16]>, u16) {
-        match &self.stereo {
-            Some(stereo) => (stereo, 2),
-            None => (&self.clip.samples, self.clip.channels),
-        }
     }
 
     pub(in crate::app) fn channels(&self) -> u16 {
@@ -321,22 +309,6 @@ mod tests {
         );
         assert_eq!(wave.peak(0, 1000, 1001), None);
         assert_eq!(wave.peak(2, 0, 10), None);
-    }
-
-    /// A device takes two channels: a clip with more is folded once, where
-    /// its summaries are made, and is drawn with all of them.
-    #[test]
-    fn a_clip_past_stereo_is_folded_for_the_output_only() {
-        let quad = Waveform::new(clip_of([[100, 200, 0, 0]; 4].concat(), 4, 1000));
-        let (samples, channels) = quad.played();
-        assert_eq!((channels, samples.len()), (2, 8));
-        assert_eq!(samples[..2], [100, 200]);
-        assert_eq!((quad.channels(), quad.frames()), (4, 4));
-
-        let pair = stereo(3, |_| 7, |_| 8);
-        let (samples, channels) = pair.played();
-        assert_eq!(channels, 2);
-        assert!(Arc::ptr_eq(samples, &pair.clip().samples), "stereo is played as the library holds it");
     }
 
     /// A clip that says less, or more, than its samples hold is read no

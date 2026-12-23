@@ -18,7 +18,7 @@ fn numbered(frames: i16) -> Arc<Waveform> {
 
 fn pcm_source(waveform: &Waveform, looping: bool) -> (PcmSource, Arc<PlaybackShared>) {
     let shared = Arc::new(PlaybackShared::new(looping, 1.0));
-    let source = PcmSource::new(waveform, shared.clone(), 0);
+    let source = PcmSource::new(waveform, waveform.clip().samples.clone(), shared.clone(), 0);
     (source, shared)
 }
 
@@ -53,7 +53,7 @@ fn the_pcm_source_reports_position_seeks_and_loops() {
 /// player can move and read.
 #[test]
 fn a_stopped_voice_keeps_a_playhead_the_player_can_move() {
-    let voice = Voice::new(numbered(1000), "x".to_owned(), None, None, false, 1.0);
+    let voice = Voice::new(PreparedPlay::new(numbered(1000)), "x".to_owned(), None, None, false, 1.0);
     voice.seek(250);
     let view = voice.view();
     assert_eq!(view.position, 0.25);
@@ -75,7 +75,7 @@ fn transport_from_another_tab_does_not_move_this_tab_s_sound() {
     let b = owner(1, "file:b.sound");
     let mut audio = AudioState {
         voice: Some(Voice::new(
-            numbered(1000),
+            PreparedPlay::new(numbered(1000)),
             "a".to_owned(),
             Some(a.clone()),
             None,
@@ -198,7 +198,7 @@ fn the_source_plays_at_the_speed_set() {
 fn setting_the_speed_reaches_the_sound_playing() {
     let mut audio = AudioState {
         voice: Some(Voice::new(
-            numbered(100),
+            PreparedPlay::new(numbered(100)),
             "a".to_owned(),
             None,
             None,
@@ -327,6 +327,46 @@ fn play_checks_current_audio_before_reusing_a_ready_preview() {
     audio.process(&ctx);
     audio.wait_for_audio_jobs();
     assert_eq!(audio.playback(Some(&a)).unwrap().duration, 2.0);
+}
+
+#[test]
+fn multichannel_play_uses_the_preview_but_owns_its_stereo_fold() {
+    let ctx = egui::Context::default();
+    let tab = owner(1, "file:quad.sound");
+    let media = MediaRef::synthetic("quad", 1000, 4, 1000, 100.0);
+    let source = ClipSource::Media(PlannedMedia { media: Arc::new(media), localized: None });
+    let mut audio = AudioState { silent_output: true, ..Default::default() };
+    SoundRequests::new(&mut audio.pending, Some(tab.clone())).preview_clip(play(source.clone()), "quad".into());
+    audio.process(&ctx);
+    audio.wait_for_audio_jobs();
+    let preview = audio.preview_waveform(Some(&tab), Some("quad")).unwrap();
+    assert_eq!((preview.channels(), preview.frames()), (4, 1000));
+    assert!(preview.peak(3, 0, 1000).is_some());
+
+    SoundRequests::new(&mut audio.pending, Some(tab.clone())).play_clip(play(source), "quad".into());
+    audio.process(&ctx);
+    audio.wait_for_audio_jobs();
+    let voice = audio.voice.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&voice.waveform, &preview));
+    let stereo = Arc::downgrade(&voice.samples);
+    let expected = blam_tags::audio::downmix_to_stereo(&preview.clip().samples, 4);
+    assert_eq!(&*voice.samples, expected.as_slice());
+    let mut pcm = PcmSource::new(&voice.waveform, voice.samples.clone(), voice.shared.clone(), 102);
+    assert_eq!(pcm.channels(), 2);
+    assert_eq!([pcm.next().unwrap(), pcm.next().unwrap()], [expected[204], expected[205]]);
+    drop(pcm);
+
+    audio.follow_tabs(|_| false);
+    assert!(audio.preview_for(&tab).is_none());
+    assert!(stereo.upgrade().is_none(), "holding a waveform does not keep its playback fold");
+    assert_eq!(preview.clip().samples.len(), 4000);
+}
+
+#[test]
+fn stereo_play_shares_the_decoded_sample_buffer() {
+    let waveform = numbered(4);
+    let prepared = PreparedPlay::new(waveform.clone());
+    assert!(Arc::ptr_eq(&prepared.samples, &waveform.clip().samples));
 }
 
 #[test]

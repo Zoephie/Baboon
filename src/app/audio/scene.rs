@@ -2255,6 +2255,12 @@ impl SceneAudio {
     pub(super) fn benchmark_audio(&self) -> (usize, usize, u64) {
         self.hub.as_ref().map_or((0, 0, 0), |hub| hub.with(|hub| hub.played))
     }
+
+    #[cfg(test)]
+    pub(super) fn benchmark_media(&self) -> blam_audio::media::MediaStats {
+        let library = self.hub.as_ref().map(|hub| hub.with(|hub| hub.library.clone()));
+        library.map(|library| library.stats()).unwrap_or_default()
+    }
 }
 
 impl Drop for SceneAudio {
