@@ -66,7 +66,9 @@ def main():
                         row[metric] = int(match[1])
                 row["ok"] = ok and row.get("decodes") == 2 and row.get("cached_bytes") == 0
                 if control and binary == app:
-                    row["ok"] &= bool(row.get("matched_samples"))
+                    row["ok"] &= (row.get("matched_samples", 0) > 0
+                                  and row.get("matched_samples", 0) * 2 == row.get("backing_bytes")
+                                  and row.get("paced_misses") == 0)
             rows.append(row)
             print(row if row["ok"] else run.stdout[-900:], flush=True)
     report = {"app": identity(app), "engine": identity(engine), "runs": rows}

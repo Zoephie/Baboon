@@ -33,7 +33,7 @@ fn a_long_view_is_ruled_at_whole_minutes() {
 use crate::app::audio::{AudioState, SoundOwner, SoundRequest, SoundRequests, Waveform};
 use crate::app::editor::sound::tests::support::click_and_capture;
 use crate::app::kits::kit::KitId;
-use blam_audio::media::Clip;
+use blam_audio::media::{Clip, Pcm};
 use blam_sim::sound::sound_ids::MediaId;
 use blam_sim::sound::sound_media::MediaSource;
 use std::collections::VecDeque;
@@ -449,7 +449,7 @@ fn waveform(channels: u16, samples: Vec<i16>) -> Arc<Waveform> {
         channels,
         sample_rate: 1000,
         frames: samples.len() as u64 / u64::from(channels),
-        samples: Arc::new(samples),
+        samples: Arc::new(Pcm::from(samples)),
         loop_span: None,
         seek_anchors: None,
         markers: Vec::new(),

@@ -798,7 +798,7 @@ mod tests {
         let frames = usize::try_from(pcm.frames).unwrap();
 
         let ch = usize::from(pcm.channels);
-        let l = |i: usize| f64::from(pcm.samples[i * ch]);
+        let l = |i: usize| f64::from(pcm.samples.sample(i * ch).unwrap());
         let d2 = |i: usize| (l(i) - 2.0 * l(i - 1) + l(i - 2)).abs();
         // Every chunk of this entry holds 65,520 frames.
         let mut cut = 65_520;

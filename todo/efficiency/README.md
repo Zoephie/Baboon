@@ -108,7 +108,8 @@ For E1–E11, track completion separately:
   - [x] Verify seek, region wrap, simultaneous owners, close, reload and inactive PCM release on seven MCC kits.
   - [x] Exercise the render ring and endpoint reset with a device-free consumer; check real scene loops and missing media.
   - [x] Decode incrementally into shared PCM, withdraw superseded auditions and compare every output sample and process peak on seven long recordings.
-  - [ ] Measure physical endpoint timing and isolate per-codec scratch allocations. Bound the retained PCM of long active recordings while preserving instant seeks and gapless playback.
+  - [x] Bound long active PCM with asynchronous read-ahead. Check fractional interpolation, loop wrap after eviction, reverse seeks, shared ownership and teardown against seven kits.
+  - [ ] Measure physical endpoint timing, cold storage under pressure and per-codec scratch allocations. Track read-ahead misses on real hardware.
 - [ ] E11 supporting libraries and tools
 
 ## 6. Reduce Baboon's incremental editor cost

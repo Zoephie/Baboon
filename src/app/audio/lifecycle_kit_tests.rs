@@ -192,6 +192,74 @@ fn scene_recording(library: &MediaLibrary, audition: &PlannedMedia) -> PlannedMe
     }
 }
 
+fn source_slice(waveform: &Waveform, first: u64, last: u64) -> Vec<i16> {
+    let stride = usize::from(waveform.channels());
+    let samples = waveform.clip().samples.read(first as usize * stride..last as usize * stride);
+    blam_tags::audio::downmix_to_stereo(&samples, stride)
+}
+
+fn wait_for_pcm(pcm: &mut PcmSource) -> Duration {
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(2);
+    while !pcm.ready() {
+        assert!(Instant::now() < deadline, "audition PCM did not become ready");
+        std::thread::yield_now();
+    }
+    started.elapsed()
+}
+
+#[derive(Default)]
+struct StreamStalls {
+    misses: usize,
+    total: Duration,
+    longest: Duration,
+}
+
+const STREAM_SEAM_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Check one continuous run of more than 2 MiB of source PCM. Pace the
+/// callbacks around both seams at 1×, and drain the intervening frames without
+/// pacing to keep even the mono fixtures quick.
+fn probe_stream(pcm: &mut PcmSource, waveform: &Waveform, boundary: u64) -> (StreamStalls, StreamStalls) {
+    let rate = f64::from(waveform.clip().sample_rate);
+    let quarter = u64::from(waveform.clip().sample_rate) / 4;
+    let frame_bytes = u64::from(waveform.channels()) * size_of::<i16>() as u64;
+    let second_boundary = (2 * STREAM_SEAM_BYTES).div_ceil(frame_bytes);
+    let output_channels = usize::from(waveform.channels().min(2));
+    let callback_frames = 256;
+    let mut paced_stalls = StreamStalls::default();
+    let mut unpaced_stalls = StreamStalls::default();
+    for (start, end, paced) in [
+        (boundary - quarter, boundary + quarter, true),
+        (boundary + quarter, second_boundary - quarter, false),
+        (second_boundary - quarter, second_boundary + quarter, true),
+    ] {
+        let stalls = if paced { &mut paced_stalls } else { &mut unpaced_stalls };
+        let started = Instant::now();
+        for first in (start..end).step_by(callback_frames) {
+            let last = (first + callback_frames as u64).min(end);
+            let expected = source_slice(waveform, first, last);
+            assert_eq!(expected.len(), (last - first) as usize * output_channels);
+            if paced {
+                let callback_at = started + Duration::from_secs_f64((first - start) as f64 / rate);
+                std::thread::sleep(callback_at.saturating_duration_since(Instant::now()));
+            }
+            for (offset, frame) in expected.chunks_exact(output_channels).enumerate() {
+                if !pcm.ready() {
+                    let stall = wait_for_pcm(pcm);
+                    stalls.misses += 1;
+                    stalls.total += stall;
+                    stalls.longest = stalls.longest.max(stall);
+                }
+                for &sample in frame {
+                    assert_eq!(pcm.next(), Some(sample), "audition PCM differs at stream frame {}", first + offset as u64);
+                }
+            }
+        }
+    }
+    (paced_stalls, unpaced_stalls)
+}
+
 fn benchmark_fixture(fixture: &Fixture) {
     let total_started = Instant::now();
     let ctx = egui::Context::default();
@@ -225,6 +293,9 @@ fn benchmark_fixture(fixture: &Fixture) {
     let (frames, rate, channels, pcm_bytes) = (
         waveform.frames(), waveform.clip().sample_rate, waveform.channels(), waveform.clip().bytes(),
     );
+    let backing_bytes = waveform.clip().samples.backing_bytes();
+    assert!(pcm_bytes <= 4 * 1024 * 1024, "{}: resident PCM budget is {pcm_bytes} bytes", fixture.path);
+    assert!(backing_bytes > 0, "{}: long PCM has no backing file", fixture.path);
     let seconds = waveform.duration_secs();
     assert!((seconds - fixture.seconds).abs() < 0.75, "{}: expected {:.2}s, got {seconds:.3}s", fixture.path, fixture.seconds);
     assert_eq!(waveform.clip().samples.len() as u64, frames * u64::from(channels));
@@ -235,17 +306,22 @@ fn benchmark_fixture(fixture: &Fixture) {
         let path = std::path::PathBuf::from(dir).join(fixture.game.as_str());
         let record = std::env::var_os("BABOON_AUDIO_RECORD_REFERENCE").is_some();
         let mut file = std::fs::OpenOptions::new().read(!record).write(record).create_new(record).open(path).unwrap();
-        let mut block = [0u8; 16384];
-        for (i, samples) in waveform.clip().samples.chunks(8192).enumerate() {
+        const BLOCK_SAMPLES: usize = 8192;
+        let mut block = [0u8; BLOCK_SAMPLES * 2];
+        let pcm = &waveform.clip().samples;
+        for (i, first) in (0..pcm.len()).step_by(BLOCK_SAMPLES).enumerate() {
+            let end = (first + BLOCK_SAMPLES).min(pcm.len());
+            let samples = pcm.read(first..end);
+            assert_eq!(samples.len(), end - first);
             let bytes = &mut block[..samples.len() * 2];
             if record {
-                for (out, sample) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
+                for (out, sample) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(samples.iter()) {
                     out.copy_from_slice(&sample.to_le_bytes());
                 }
                 file.write_all(bytes).unwrap();
             } else {
                 file.read_exact(bytes).unwrap();
-                assert!(bytes.as_chunks::<2>().0.iter().zip(samples).all(|(b, s)| *b == s.to_le_bytes()), "PCM disagreement in block {i}");
+                assert!(bytes.as_chunks::<2>().0.iter().zip(samples.iter()).all(|(b, s)| *b == s.to_le_bytes()), "PCM disagreement in block {i}");
             }
         }
         if !record {
@@ -267,12 +343,18 @@ fn benchmark_fixture(fixture: &Fixture) {
     assert!(Arc::ptr_eq(voice.waveform.clip(), ready_preview(&audio, &other).clip()));
     assert_eq!(library.stats().decodes, 1, "warm auditions decoded the same PCM again");
 
-    // Pick two adjacent audible quarters near the middle, so silence cannot
-    // hide a bad seek or a stopped scene. These times convert to exact frames.
+    // Pick two adjacent audible quarters near the middle and in the same
+    // 2 MiB window. The loop probe runs without pacing; page transitions get
+    // their own paced probe below. These times convert to exact frames.
     let rate_frames = u64::from(rate);
+    let frame_bytes = u64::from(channels) * size_of::<i16>() as u64;
     assert_eq!(rate_frames % 4, 0);
     let middle = frames / rate_frames / 2;
-    let start_seconds = (middle - 4..=middle + 4).max_by_key(|second| {
+    let start_seconds = (middle - 4..=middle + 4).filter(|second| {
+        let first_byte = second * rate_frames * frame_bytes;
+        let last_byte = first_byte + rate_frames / 2 * frame_bytes - 1;
+        first_byte / STREAM_SEAM_BYTES == last_byte / STREAM_SEAM_BYTES
+    }).max_by_key(|second| {
         let start = second * rate_frames;
         let quarter = rate_frames / 4;
         let level = |first| {
@@ -287,11 +369,6 @@ fn benchmark_fixture(fixture: &Fixture) {
     let (start_seconds, seek_seconds, end_seconds) = (
         start_seconds as f64, seek as f64 / f64::from(rate), end as f64 / f64::from(rate),
     );
-    let source_slice = |waveform: &Waveform, first: u64, last: u64| -> Vec<i16> {
-        let stride = usize::from(channels);
-        let samples = &waveform.clip().samples[first as usize * stride..last as usize * stride];
-        blam_tags::audio::downmix_to_stereo(samples, stride)
-    };
     let at_seek = source_slice(&voice.waveform, seek, end);
     let at_wrap = source_slice(&voice.waveform, start, start + 16);
     assert!(at_seek.iter().chain(&at_wrap).any(|&sample| sample != 0), "silent PCM probe");
@@ -302,11 +379,42 @@ fn benchmark_fixture(fixture: &Fixture) {
     transport.push_back(SoundAction::SetLooping(true));
     transport.push_for_clip(SoundAction::Seek(seek_seconds), clip());
     audio.process(&ctx);
+    // Measure the new playback cursor's first window, with the OS cache as-is.
+    let cold_seek_us = wait_for_pcm(&mut pcm).as_micros();
     assert_eq!(audio.playback(Some(&owner)).unwrap().position, seek_seconds);
     assert!(pcm.by_ref().take(at_seek.len() + at_wrap.len()).eq(at_seek.iter().chain(&at_wrap).copied()),
         "audition PCM differs across the seek or loop seam");
     assert_eq!(audio.voice.as_ref().unwrap().position(), start + 16);
     let pcm_elapsed = pcm_started.elapsed();
+
+    let boundary = STREAM_SEAM_BYTES.div_ceil(frame_bytes);
+    let stream_start = boundary - rate_frames / 4;
+    // Offset within the frame so the UI's truncating seconds-to-frame
+    // conversion cannot round the seek to the preceding frame.
+    let stream_seconds = (stream_start as f64 + 0.5) / f64::from(rate);
+    let mut transport = SoundRequests::new(&mut audio.pending, Some(owner.clone()));
+    transport.push_for_clip(SoundAction::SetRegion(None), clip());
+    transport.push_back(SoundAction::SetLooping(false));
+    transport.push_for_clip(SoundAction::Seek(stream_seconds), clip());
+    audio.process(&ctx);
+    assert_eq!(audio.voice.as_ref().unwrap().position(), stream_start);
+    let stream_seek_us = wait_for_pcm(&mut pcm).as_micros();
+    let (paced_stalls, unpaced_stalls) = probe_stream(&mut pcm, ready_preview(&audio, &owner), boundary);
+    assert_eq!(
+        audio.voice.as_ref().unwrap().position(),
+        (2 * STREAM_SEAM_BYTES).div_ceil(frame_bytes) + rate_frames / 4,
+    );
+
+    let reverse_frame = rate_frames;
+    assert!(audio.voice.as_ref().unwrap().position() > reverse_frame);
+    let reversed = source_slice(ready_preview(&audio, &owner), reverse_frame, reverse_frame + 16);
+    SoundRequests::new(&mut audio.pending, Some(owner.clone()))
+        .push_for_clip(SoundAction::Seek(1.0), clip());
+    audio.process(&ctx);
+    let reverse_seek_us = wait_for_pcm(&mut pcm).as_micros();
+    assert!(pcm.by_ref().take(reversed.len()).eq(reversed),
+        "audition PCM differs after seeking backward");
+    assert_eq!(audio.voice.as_ref().unwrap().position(), reverse_frame + 16);
     drop(pcm);
 
     let scene_started = Instant::now();
@@ -397,12 +505,19 @@ fn benchmark_fixture(fixture: &Fixture) {
     let stats = library.stats();
     let pressure = library.pressure();
     eprintln!(
-        "{} {}: {frames} frames, {rate} Hz, {channels}ch, {seconds:.2}s, pcm_bytes={pcm_bytes} summary_bytes={summary_bytes}; \
-         cold={cold:?} warm={warm:?} seek_loop={pcm_elapsed:?} scene={scene_elapsed:?} \
+        "{} {}: {frames} frames, {rate} Hz, {channels}ch, {seconds:.2}s, pcm_bytes={pcm_bytes} \
+         backing_bytes={backing_bytes} summary_bytes={summary_bytes}; \
+         cold={cold:?} warm={warm:?} cold_seek_us={cold_seek_us} seek_loop={pcm_elapsed:?} \
+         reverse_seek_us={reverse_seek_us} stream_seek_us={stream_seek_us} scene={scene_elapsed:?} \
+         paced_misses={} paced_stall_us={} paced_max_stall_us={} \
+         unpaced_misses={} unpaced_stall_us={} unpaced_max_stall_us={} \
          retire_release={retire:?} reload={reload:?} total={:?}; released={released}+{released_again}; \
          decodes={} evictions={} cached_bytes={} pinned_bytes={} queued={} running={} \
          peak_jobs={} peak_bytes={} cancelled={} discarded={} encoded_once={} fmod_sets={} package_sets={}",
-        fixture.game.as_str(), fixture.path, total_started.elapsed(), stats.decodes, stats.evictions,
+        fixture.game.as_str(), fixture.path,
+        paced_stalls.misses, paced_stalls.total.as_micros(), paced_stalls.longest.as_micros(),
+        unpaced_stalls.misses, unpaced_stalls.total.as_micros(), unpaced_stalls.longest.as_micros(),
+        total_started.elapsed(), stats.decodes, stats.evictions,
         stats.cached_bytes, pressure.pinned_bytes, pressure.queued, pressure.running, pressure.peak_jobs,
         pressure.peak_bytes, pressure.cancelled, pressure.discarded, cold_pressure.encoded_bytes,
         pressure.fmod_sets, pressure.package_sets,

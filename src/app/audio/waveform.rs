@@ -95,25 +95,30 @@ pub(in crate::app) struct Waveform {
 }
 
 impl Waveform {
-    /// Summarise `clip`: one strided pass over the samples per channel, then
-    /// one over the fine blocks.
-    /// The worker that waited for the clip runs it: a long clip takes
-    /// milliseconds.
+    /// Summarise `clip` in one pass over its interleaved samples, then one
+    /// over the fine blocks. Runs on the worker that waited for the clip,
+    /// since reading its samples can block.
     pub(in crate::app) fn new(clip: Arc<Clip>) -> Self {
         let channels = usize::from(clip.channels);
         let held = clip.samples.len().checked_div(channels).unwrap_or(0);
         let frames = usize::try_from(clip.frames).map_or(held, |frames| frames.min(held));
         let block_count = frames.div_ceil(FINE_BLOCK as usize);
         let mut fine: Vec<_> = (0..channels).map(|_| Vec::with_capacity(block_count)).collect();
-        for (channel, blocks) in fine.iter_mut().enumerate() {
-            for block in 0..block_count {
-                let start = block * FINE_BLOCK as usize;
-                let end = (start + FINE_BLOCK as usize).min(frames);
-                let mut fold = Fold::new();
-                for frame in start..end {
-                    fold.sample(clip.samples[frame * channels + channel]);
+        // Align each read to complete fine blocks. Keep each channel's
+        // accumulator local for a whole block, including the final partial one.
+        let block = FINE_BLOCK as usize;
+        let chunk_frames = (65536 / channels.max(1) / block).max(1) * block;
+        for start in (0..frames).step_by(chunk_frames) {
+            let end = start + chunk_frames.min(frames - start);
+            let samples = clip.samples.read(start * channels..end * channels);
+            for chunk in samples.chunks(block * channels) {
+                for (channel, blocks) in fine.iter_mut().enumerate() {
+                    let mut fold = Fold::new();
+                    for &sample in chunk[channel..].iter().step_by(channels) {
+                        fold.sample(sample);
+                    }
+                    blocks.push(fold.finish().unwrap_or(Peak::EMPTY));
                 }
-                blocks.push(fold.finish().unwrap_or(Peak::EMPTY));
             }
         }
         let per_coarse = (COARSE_BLOCK / FINE_BLOCK) as usize;
@@ -174,8 +179,14 @@ impl Waveform {
         let mut fold = Fold::new();
         if span < FINE_BLOCK * 2 {
             let channels = self.channels() as usize;
+            let mut window = self.clip.samples.window(start as usize * channels + channel);
             for frame in start..end {
-                fold.sample(self.clip.samples[frame as usize * channels + channel]);
+                let i = frame as usize * channels + channel;
+                let value = window.sample(i).or_else(|| {
+                    window = self.clip.samples.window(i);
+                    window.sample(i)
+                })?;
+                fold.sample(value);
             }
         } else {
             let (level, block) = if span < COARSE_BLOCK * 2 {
@@ -226,7 +237,7 @@ pub(super) fn clip_of(samples: Vec<i16>, channels: u16, sample_rate: u32) -> Arc
         channels,
         sample_rate,
         frames: (samples.len() as u64).checked_div(u64::from(channels)).unwrap_or(0),
-        samples: Arc::new(samples),
+        samples: Arc::new(blam_audio::media::Pcm::from(samples)),
         loop_span: None,
         seek_anchors: None,
         markers: Vec::new(),
@@ -265,7 +276,7 @@ mod tests {
                 let mut min = i16::MAX;
                 let mut max = i16::MIN;
                 for f in start..end {
-                    let s = wave.clip.samples[f * 2 + channel];
+                    let s = wave.clip.samples.sample(f * 2 + channel).unwrap();
                     min = min.min(s);
                     max = max.max(s);
                 }
@@ -286,7 +297,7 @@ mod tests {
         let exact = {
             let sum: f64 = (0..frames)
                 .map(|f| {
-                    let s = f64::from(wave.clip.samples[f * 2]);
+                    let s = f64::from(wave.clip.samples.sample(f * 2).unwrap());
                     s * s
                 })
                 .sum();
@@ -294,6 +305,29 @@ mod tests {
         };
         let summarised = wave.peak(0, 0, frames as u64).unwrap().rms();
         assert!((exact - summarised).abs() < 1e-4, "{exact} vs {summarised}");
+    }
+
+    #[test]
+    fn fine_peaks_span_reads_and_include_the_partial_final_block() {
+        let channels = 3;
+        let frames = 50_005;
+        let samples: Vec<i16> = (0..frames * channels)
+            .map(|index| (index % 65_536) as i16)
+            .collect();
+        let wave = Waveform::new(clip_of(samples.clone(), channels as u16, 48_000));
+        for channel in 0..channels {
+            let expected: Vec<_> = samples
+                .chunks(FINE_BLOCK as usize * channels)
+                .map(|block| {
+                    let mut fold = Fold::new();
+                    for &sample in block[channel..].iter().step_by(channels) {
+                        fold.sample(sample);
+                    }
+                    fold.finish().unwrap()
+                })
+                .collect();
+            assert_eq!(wave.fine[channel], expected, "channel {channel}");
+        }
     }
 
     #[test]

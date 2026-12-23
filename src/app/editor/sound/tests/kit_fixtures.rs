@@ -599,7 +599,13 @@ fn h3_sound_player_clip_is_the_subsound_of_its_id() {
     assert!(is_audible(&pcm.samples), "resolved H3 player row decoded to silence");
     let clip = decoded(&start.source).expect("the player's clip decodes");
     assert_eq!(clip.frames, pcm.frame_count() as u64);
-    assert!(clip.samples[..] == pcm.samples[..], "different PCM reached the player");
+    assert_eq!(clip.samples.len(), pcm.samples.len());
+    let chunk_samples = 128 * 1024 / size_of::<i16>();
+    for (index, expected) in pcm.samples.chunks(chunk_samples).enumerate() {
+        let start = index * chunk_samples;
+        let actual = clip.samples.read(start..start + expected.len());
+        assert!(actual.as_ref() == expected, "different PCM reached the player at sample {start}");
+    }
 }
 
 #[test]

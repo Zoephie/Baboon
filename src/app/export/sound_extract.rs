@@ -18,11 +18,12 @@
 //! and decoders of the process's [`MediaLibrary`].
 
 use std::collections::{HashMap, HashSet};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use blam_audio::media::decode::decode;
-use blam_audio::media::{BanksState, Clip, MediaLibrary, Wake, WwiseLibrary};
+use blam_audio::media::{BanksState, Clip, MediaLibrary, Pcm, Wake, WwiseLibrary};
 use blam_audio::wwise::{WwiseConfig, WwiseGraph, WwiseOutput, WwiseRuntime, wem_media};
 use blam_sim::sound::sound_banks::{BankRequest, BankScope};
 use blam_sim::sound::sound_commands::ExternalSourceBinding;
@@ -260,7 +261,7 @@ fn write_item(item: &ExtractItem, banks: &mut BatchBanks<'_>) -> Result<(), Stri
             let media = binding.media_for_language(&shown);
             let media = media.get(*row).ok_or_else(|| format!("{name} has no audio for {shown}"))?;
             let pcm = sounds.read(media).and_then(|bytes| ce_audio::decode_media_bytes(media, &bytes)).map_err(|error| format!("{error:#}"))?;
-            write_wav_pcm16(path, &pcm.samples, pcm.channels, pcm.sample_rate).map_err(|error| error.to_string())
+            write_wav_pcm16(path, &Pcm::from(pcm.samples), pcm.channels, pcm.sample_rate).map_err(|error| error.to_string())
         }
         // `with_named_recording` has put a recording, or why there is none, in
         // its place.
@@ -527,10 +528,10 @@ pub(in crate::app) fn reimport_base_dir_lang(
 
 /// Write interleaved 16-bit PCM as a canonical little-endian WAV, creating
 /// parent directories. Channel count and sample rate are preserved verbatim so
-/// a reimport sees the original geometry.
+/// a reimport sees the original geometry. Runs on a worker: PCM reads can block.
 pub(in crate::app) fn write_wav_pcm16(
     path: &Path,
-    samples: &[i16],
+    samples: &Pcm,
     channels: u16,
     sample_rate: u32,
 ) -> std::io::Result<()> {
@@ -554,7 +555,7 @@ pub(in crate::app) fn write_wav_pcm16(
         .and_then(|bytes| u32::try_from(bytes).ok())
         .filter(|bytes| bytes.checked_add(36).is_some())
         .ok_or_else(|| invalid("too much audio for one WAV file"))?;
-    let mut buf = Vec::with_capacity(44 + samples.len() * 2);
+    let mut buf = Vec::with_capacity(44);
     buf.extend_from_slice(b"RIFF");
     buf.extend_from_slice(&(36 + data_len).to_le_bytes());
     buf.extend_from_slice(b"WAVE");
@@ -568,10 +569,17 @@ pub(in crate::app) fn write_wav_pcm16(
     buf.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
     buf.extend_from_slice(b"data");
     buf.extend_from_slice(&data_len.to_le_bytes());
-    for sample in samples {
-        buf.extend_from_slice(&sample.to_le_bytes());
+    let mut writer = BufWriter::new(std::fs::File::create(path)?);
+    writer.write_all(&buf)?;
+    let channels = usize::from(channels);
+    let chunk_samples = (128 * 1024 / size_of::<i16>() / channels) * channels;
+    for start in (0..samples.len()).step_by(chunk_samples) {
+        let end = start + chunk_samples.min(samples.len() - start);
+        for sample in samples.try_read(start..end)?.iter() {
+            writer.write_all(&sample.to_le_bytes())?;
+        }
     }
-    std::fs::write(path, buf)
+    writer.flush()
 }
 
 #[cfg(test)]
@@ -676,7 +684,8 @@ mod tests {
     #[test]
     fn a_corrupt_sample_rate_is_refused_rather_than_wrapped() {
         let path = std::env::temp_dir().join(format!("baboon_wav_overflow_{}.wav", std::process::id()));
-        let error = write_wav_pcm16(&path, &[0, 1], 2, u32::MAX).expect_err("byte rate overflows");
+        let pcm = Pcm::from(vec![0, 1]);
+        let error = write_wav_pcm16(&path, &pcm, 2, u32::MAX).expect_err("byte rate overflows");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         assert!(!path.exists(), "nothing is written for a header that cannot be right");
     }
@@ -685,7 +694,8 @@ mod tests {
     fn wav_header_is_canonical_pcm16() {
         let dir = crate::core::test_kits::unique_temp_dir("wav-test");
         let path = dir.join("t.wav");
-        write_wav_pcm16(&path, &[0, 1, -1, 32767], 2, 44_100).unwrap();
+        let pcm = Pcm::from(vec![0, 1, -1, 32767]);
+        write_wav_pcm16(&path, &pcm, 2, 44_100).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(&bytes[8..12], b"WAVE");
@@ -704,7 +714,24 @@ mod tests {
             8
         );
         assert_eq!(bytes.len(), 44 + 8);
+        assert_eq!(&bytes[44..], &[0, 0, 1, 0, 255, 255, 255, 127]);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn wav_payload_preserves_order_across_reads_and_includes_trailing_samples() {
+        let dir = crate::core::test_kits::unique_temp_dir("wav-chunks");
+        let path = dir.join("t.wav");
+        // Cross two read boundaries and leave an incomplete final frame.
+        let samples: Vec<i16> = (0..131_075).map(|index| index as i16).collect();
+        let pcm = Pcm::from(samples.clone());
+        write_wav_pcm16(&path, &pcm, 3, 48_000).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.len(), 44 + samples.len() * size_of::<i16>());
+        for (index, (actual, expected)) in bytes[44..].as_chunks::<2>().0.iter().zip(samples).enumerate() {
+            assert_eq!(actual, &expected.to_le_bytes(), "sample {index}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

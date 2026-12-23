@@ -290,7 +290,25 @@ Withdrawing the last waiting session or audition now signals the running decoder
 
 Metal + paced virtual audio, default budget, 13 s idle. The initial sweep (`baboon-efficiency-1z3y06ly`) overlapped a release build and recorded one 256-frame underrun at Zanzibar's first turn. The first sample showing it had no pending decodes. Three isolated Zanzibar repeats (`baboon-efficiency-lald9xa7`) were clean. A separate eight-route paired sweep with no build running (`baboon-efficiency-vazaakol`, `c03d1569` vs `01fdee65` with the probe) showed zero holds and zero recorded underruns in both builds, no turn frames over 33 ms, and zero idle PCM, pins, queued/pending jobs and open sets across all 16 processes. Sanctuary reports traversal steps separately. Cause of the first miss remains unconfirmed.
 
-**Limits:** Playback begins after the entire clip validates and holds its full PCM extent while in use. A valid single-stream CE recording can still require large float planes. Plain Ogg fallback can collect a whole stream. Encoded input, Wwise packet reconstruction, opening banks and one-shot foreign reads can still complete before cancellation takes effect. The 256 MiB cache target is soft under live holds and uncollected replies. Codec-specific scratch, OS mappings, hardware-device timing and real underrun behavior remain open.
+### Bounded PCM for active recordings
+
+Engine `375bad54`. Clips through 4 MiB use their resident buffer. Larger decodes write to a private temporary file, prime two pages before publication and share eight 128 KiB PCM pages. A bounded queue holds weak references for a single asynchronous reader. Dropping the last owner cancels pending reads; an in-flight page can finish. Each device cursor can keep up to four additional pages alive after eviction (current, previous, loop start and successor). Scene workers hold windows during mixing. The clip cache budgets resident reservations and temporary bytes separately against its configured target. Active owners and pending deliveries can exceed these soft targets. Wider auditions have a separate bounded stereo fold. Waveform generation and WAV export read blocks without replacing playback pages.
+
+`audio-lifecycle-c3grm3p8`, three paired processes per title vs `d5d3e2f5` / engine `7af69d26`. 48/48 cases passed. All 277,700,244 interleaved samples and EOFs matched. Each long clip reserved 1 MiB for its shared pages. Its temporary file equals the old PCM size. No paced or unpaced misses occurred in the continuous probes. Maximum wait after a seek command was 73 µs. These data were recently written and likely in OS cache. All trials retired with zero cached PCM, pins, pending work and open sets.
+
+| Kit | Temporary MiB | Median process peak MiB, old → new | Median first preview ms, old → new |
+|---|---:|---:|---:|
+| CE | 15.75 | 28.14 → 16.25 | 94.26 → 96.40 |
+| H2 | 19.50 | 31.33 → 15.70 | 140.84 → 145.53 |
+| H3 | 31.26 | 68.48 → 45.25 | 193.74 → 191.69 |
+| ODST | 35.52 | 56.98 → 27.19 | 198.53 → 202.17 |
+| Reach | 54.17 | 75.83 → 25.84 | 301.25 → 308.99 |
+| H4 | 10.41 | 68.67 → 69.94 | 94.40 → 96.55 |
+| H2A | 9.95 | 45.42 → 43.42 | 87.09 → 89.41 |
+
+`paged-scenes-9_j6bbnr`: 21 engine checks passed including 35,994 Reach windows with zero dropouts. `baboon-efficiency-xtrvq7ov`: eight paired Metal routes recorded zero holds, zero virtual underruns and zero idle audio ownership after 13 seconds in both builds. Peak scene cache MiB: CE 4.11 → 4.11, H2 3.69 → 4.11, H3 11.49 → 8.45, ODST 12.64 → 11.66, Kiva 16.45 → 15.04, H4 14.83 → 10.66, Zanzibar 75.11 → 69.52 and Sanctuary 82.68 → 65.02. Scene content and scheduling can vary between runs.
+
+**Limits:** Playback still begins after validation. Disk space and file cache use increase. Device reads never wait on the file, but an unavailable page defers the next sample and can cause audible silence. Cold scene worker misses and exact waveform zoom reads can block. CE can retain one stream's float planes, plain Ogg fallback can collect a whole stream and foreign inputs can arrive as a full vector. Wwise packet reconstruction and bank opens can finish before cancellation. Physical-device timing, pressure testing and per-codec scratch remain open.
 
 ## Landed changes and remaining gates
 

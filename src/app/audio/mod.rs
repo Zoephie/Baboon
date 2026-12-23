@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use blam_audio::media::library::ForeignRead;
-use blam_audio::media::{Clip, ClipState, MediaLibrary, Wake};
+use blam_audio::media::{Clip, ClipState, MediaLibrary, Pcm, PcmCursor, Wake};
 use blam_sim::sound::sound_classes::{SoundClass, SoundTables};
 use blam_sim::sound::sound_definitions::{SoundDefinition, SoundParams};
 use blam_sim::sound::sound_ids::StableHasher;
@@ -375,7 +375,8 @@ const NO_SEEK: u64 = u64::MAX;
 /// play — reading and advancing [`PlaybackShared`] so the UI sees where it is
 /// and can move it.
 struct PcmSource {
-    samples: Arc<Vec<i16>>,
+    pages: PcmCursor,
+    stalled: bool,
     shared: Arc<PlaybackShared>,
     channels: u16,
     sample_rate: u32,
@@ -389,11 +390,13 @@ struct PcmSource {
 }
 
 impl PcmSource {
-    fn new(waveform: &Waveform, samples: Arc<Vec<i16>>, shared: Arc<PlaybackShared>, start: u64) -> Self {
+    fn new(waveform: &Waveform, samples: Arc<Pcm>, shared: Arc<PlaybackShared>, start: u64) -> Self {
         let channels = waveform.channels().min(2);
+        samples.prefetch(start as usize * usize::from(channels));
         Self {
+            pages: PcmCursor::new(samples),
+            stalled: false,
             frames: waveform.frames(),
-            samples,
             shared,
             channels,
             sample_rate: waveform.clip().sample_rate,
@@ -406,16 +409,47 @@ impl PcmSource {
     /// Channel `channel` at `cursor`, between its two nearest frames (the
     /// sample itself on a whole frame). `end` bounds the frame interpolated
     /// towards, so a region does not blend in what follows it.
-    fn sample_at(&self, channel: usize, end: u64) -> i16 {
+    fn sample_at(&mut self, channel: usize, end: u64) -> Option<i16> {
         let channels = self.channels as usize;
         let frame = self.cursor.floor() as u64;
-        let at = |frame: u64| f32::from(self.samples[frame as usize * channels + channel]);
+        let mut at = |frame: u64| self.pages.sample(frame as usize * channels + channel);
         let fraction = (self.cursor - frame as f64) as f32;
         if fraction == 0.0 {
-            return at(frame) as i16;
+            return at(frame);
         }
         let next = (frame + 1).min(end.saturating_sub(1)).max(frame);
-        (at(frame) + (at(next) - at(frame)) * fraction).round() as i16
+        let a = f32::from(at(frame)?);
+        Some((a + (f32::from(at(next)?) - a) * fraction).round() as i16)
+    }
+
+    /// Resolve transport changes at a frame boundary. On a cold seek keep
+    /// the exact source position until all channels are available.
+    fn ready(&mut self) -> bool {
+        let seek = self.shared.seek.swap(NO_SEEK, Ordering::Relaxed);
+        if seek != NO_SEEK {
+            self.cursor = seek.min(self.frames) as f64;
+        }
+        let (start, end) = self.shared.region(self.frames);
+        let looping = self.shared.looping.load(Ordering::Relaxed) && end > start;
+        if looping {
+            self.pages.prepare_loop(start as usize * usize::from(self.channels));
+        }
+        if self.cursor.floor() as u64 >= end {
+            if !looping {
+                self.shared.frame.store(end, Ordering::Relaxed);
+                return false;
+            }
+            self.cursor = start as f64;
+        }
+        if self.shared.speed() <= 0.0 {
+            self.out.fill(0);
+            return true;
+        }
+        for channel in 0..usize::from(self.channels) {
+            let Some(sample) = self.sample_at(channel, end) else { return false };
+            self.out[channel] = sample;
+        }
+        true
     }
 }
 
@@ -424,28 +458,12 @@ impl Iterator for PcmSource {
 
     fn next(&mut self) -> Option<i16> {
         if self.channel == 0 {
-            let seek = self.shared.seek.swap(NO_SEEK, Ordering::Relaxed);
-            if seek != NO_SEEK {
-                self.cursor = seek.min(self.frames) as f64;
-            }
-            // The end of the region (or of the sound): wrap to its start when
-            // looping, else stop there.
-            let (start, end) = self.shared.region(self.frames);
-            if self.cursor.floor() as u64 >= end {
-                if !self.shared.looping.load(Ordering::Relaxed) || end <= start {
-                    self.shared.frame.store(end, Ordering::Relaxed);
+            self.stalled = !self.ready();
+            if self.stalled {
+                if self.cursor.floor() as u64 >= self.shared.region(self.frames).1 || self.pages.failed() {
                     return None;
                 }
-                self.cursor = start as f64;
-            }
-            // At 0× the playhead holds still, silently.
-            let speed = self.shared.speed();
-            for channel in 0..self.channels as usize {
-                self.out[channel] = if speed > 0.0 {
-                    self.sample_at(channel, end)
-                } else {
-                    0
-                };
+                self.out.fill(0);
             }
         }
         let sample = self.out[self.channel as usize];
@@ -453,6 +471,9 @@ impl Iterator for PcmSource {
         // The frame is played once its last channel is out.
         if self.channel == self.channels {
             self.channel = 0;
+            if self.stalled {
+                return Some(sample);
+            }
             self.cursor += f64::from(self.shared.speed().max(0.0));
             self.shared
                 .frame
@@ -484,20 +505,20 @@ impl Source for PcmSource {
 /// original clip; for wider recordings only the loaded voice keeps the fold.
 struct PreparedPlay {
     waveform: Arc<Waveform>,
-    samples: Arc<Vec<i16>>,
+    samples: Arc<Pcm>,
 }
 
 impl PreparedPlay {
-    fn new(waveform: Arc<Waveform>) -> Self {
+    fn new(waveform: Arc<Waveform>) -> Result<Self, String> {
         let clip = waveform.clip();
         let channels = usize::from(clip.channels);
         let samples = if channels > 2 {
-            let valid = waveform.frames() as usize * channels;
-            Arc::new(blam_tags::audio::downmix_to_stereo(&clip.samples[..valid], channels))
+            Arc::new(clip.samples.stereo(waveform.frames() as usize, channels)?)
         } else {
             Arc::clone(&clip.samples)
         };
-        Self { waveform, samples }
+        samples.prefetch(0);
+        Ok(Self { waveform, samples })
     }
 }
 
@@ -510,7 +531,7 @@ struct Voice {
     label: Arc<str>,
     /// The sound as decoded, with its summaries.
     waveform: Arc<Waveform>,
-    samples: Arc<Vec<i16>>,
+    samples: Arc<Pcm>,
     shared: Arc<PlaybackShared>,
     sink: Option<Sink>,
     endpoint: u64,
@@ -592,6 +613,7 @@ impl Voice {
     /// finished one waits there.
     fn seek(&self, frame: u64) {
         let frame = frame.min(self.frames());
+        self.samples.prefetch(frame as usize * usize::from(self.waveform.channels().min(2)));
         self.shared.frame.store(frame, Ordering::Relaxed);
         if self.sink.as_ref().is_some_and(|sink| !sink.empty()) {
             self.shared.seek.store(frame, Ordering::Relaxed);
@@ -613,6 +635,7 @@ impl Voice {
         match region {
             Some((start, end)) => {
                 let (start, end) = (start.min(end).max(0.0), start.max(end).max(0.0));
+                self.samples.prefetch(((start * rate) as usize).saturating_mul(usize::from(self.waveform.channels().min(2))));
                 self.shared
                     .region_start
                     .store((start * rate) as u64, Ordering::Relaxed);
@@ -891,7 +914,11 @@ fn resolve_waveform(
         ClipSource::CampaignEvolved { sounds, tag, language, row } => decode_campaign_evolved(library, sounds, &tag, language.as_deref(), row),
         ClipSource::Nothing(reason) => return Err(reason.to_string()),
     }?;
-    Ok(previous.filter(|wave| Arc::ptr_eq(wave.clip(), &clip)).unwrap_or_else(|| summaries.get(clip)))
+    let waveform = previous.filter(|wave| Arc::ptr_eq(wave.clip(), &clip)).unwrap_or_else(|| summaries.get(clip));
+    if waveform.clip().samples.failed() {
+        return Err("could not read temporary PCM storage".into());
+    }
+    Ok(waveform)
 }
 
 /// No job identity keeps a kit or a mounted container alive.
@@ -1025,7 +1052,7 @@ impl AudioState {
                 22_050,
             ))),
         };
-        let voice = Voice::new(PreparedPlay::new(waveform), "shot".to_owned(), Some(owner), None, self.looping, self.speed.0);
+        let voice = Voice::new(PreparedPlay::new(waveform).unwrap(), "shot".to_owned(), Some(owner), None, self.looping, self.speed.0);
         voice.seek((voice.frames() as f64 * fraction) as u64);
         self.voice = Some(voice);
     }
@@ -1340,7 +1367,7 @@ impl AudioState {
         let library = scene::library(ctx);
         let summaries = Arc::clone(&self.jobs.summaries);
         self.spawn_job(ctx,
-            move || AudioDone::Play { request, decoded: resolve_waveform(&library, &summaries, source, previous, &wait).map(PreparedPlay::new) },
+            move || AudioDone::Play { request, decoded: resolve_waveform(&library, &summaries, source, previous, &wait).and_then(PreparedPlay::new) },
             move |error| AudioDone::Play { request, decoded: Err(error) },
         );
     }

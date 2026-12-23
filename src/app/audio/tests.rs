@@ -22,6 +22,35 @@ fn pcm_source(waveform: &Waveform, looping: bool) -> (PcmSource, Arc<PlaybackSha
     (source, shared)
 }
 
+#[test]
+fn paged_interpolation_wraps_across_evicted_loop_pages() {
+    let frames = 1_200_000;
+    let samples: Vec<i16> = (0..frames).flat_map(|i| {
+        let s = (i % 1000) as i16 * 2;
+        [s, -s]
+    }).collect();
+    let mut clip = waveform::clip_of(Vec::new(), 2, 48000);
+    let paged = Pcm::from(samples).stereo(frames, 2).unwrap();
+    assert!(paged.backing_bytes() > 0);
+    let mutable = Arc::get_mut(&mut clip).unwrap();
+    mutable.samples = Arc::new(paged);
+    mutable.frames = frames as u64;
+    let wave = Waveform::new(clip);
+    let shared = Arc::new(PlaybackShared::new(true, 0.5));
+    let start = 32767;
+    shared.region_start.store(start, Ordering::Relaxed);
+    shared.region_end.store(1_150_000, Ordering::Relaxed);
+    let mut source = PcmSource::new(&wave, wave.clip().samples.clone(), shared.clone(), start);
+    assert_eq!(source.by_ref().take(6).collect::<Vec<_>>(), [1534, -1534, 1535, -1535, 1536, -1536]);
+    // Displace the loop head from the shared cache using another reader.
+    for i in 4..36 {
+        assert!(wave.clip().samples.sample(i * 65536).is_some());
+    }
+    shared.seek.store(1_149_999, Ordering::Relaxed);
+    assert_eq!(source.by_ref().take(10).collect::<Vec<_>>(),
+        [1998, -1998, 1998, -1998, 1534, -1534, 1535, -1535, 1536, -1536]);
+}
+
 /// The source plays the shared buffer in order, reports where it is a
 /// whole frame at a time, takes a seek at the next frame boundary, and
 /// either ends or wraps at the end.
@@ -53,7 +82,7 @@ fn the_pcm_source_reports_position_seeks_and_loops() {
 /// player can move and read.
 #[test]
 fn a_stopped_voice_keeps_a_playhead_the_player_can_move() {
-    let voice = Voice::new(PreparedPlay::new(numbered(1000)), "x".to_owned(), None, None, false, 1.0);
+    let voice = Voice::new(PreparedPlay::new(numbered(1000)).unwrap(), "x".to_owned(), None, None, false, 1.0);
     voice.seek(250);
     let view = voice.view();
     assert_eq!(view.position, 0.25);
@@ -75,7 +104,7 @@ fn transport_from_another_tab_does_not_move_this_tab_s_sound() {
     let b = owner(1, "file:b.sound");
     let mut audio = AudioState {
         voice: Some(Voice::new(
-            PreparedPlay::new(numbered(1000)),
+            PreparedPlay::new(numbered(1000)).unwrap(),
             "a".to_owned(),
             Some(a.clone()),
             None,
@@ -198,7 +227,7 @@ fn the_source_plays_at_the_speed_set() {
 fn setting_the_speed_reaches_the_sound_playing() {
     let mut audio = AudioState {
         voice: Some(Voice::new(
-            PreparedPlay::new(numbered(100)),
+            PreparedPlay::new(numbered(100)).unwrap(),
             "a".to_owned(),
             None,
             None,
@@ -462,8 +491,8 @@ fn multichannel_play_uses_the_preview_but_owns_its_stereo_fold() {
     let voice = audio.voice.as_ref().unwrap();
     assert!(Arc::ptr_eq(&voice.waveform, &preview));
     let stereo = Arc::downgrade(&voice.samples);
-    let expected = blam_tags::audio::downmix_to_stereo(&preview.clip().samples, 4);
-    assert_eq!(voice.samples.as_slice(), expected.as_slice());
+    let expected = blam_tags::audio::downmix_to_stereo(&preview.clip().samples.read(0..4000), 4);
+    assert_eq!(voice.samples.read(0..voice.samples.len()).as_ref(), expected.as_slice());
     let mut pcm = PcmSource::new(&voice.waveform, voice.samples.clone(), voice.shared.clone(), 102);
     assert_eq!(pcm.channels(), 2);
     assert_eq!([pcm.next().unwrap(), pcm.next().unwrap()], [expected[204], expected[205]]);
@@ -478,7 +507,7 @@ fn multichannel_play_uses_the_preview_but_owns_its_stereo_fold() {
 #[test]
 fn stereo_play_shares_the_decoded_sample_buffer() {
     let waveform = numbered(4);
-    let prepared = PreparedPlay::new(waveform.clone());
+    let prepared = PreparedPlay::new(waveform.clone()).unwrap();
     assert!(Arc::ptr_eq(&prepared.samples, &waveform.clip().samples));
 }
 
@@ -543,6 +572,6 @@ fn a_pending_wwise_play_keeps_its_original_language_across_tabs() {
     let waveform = audio.preview_waveform(Some(&a), Some("event")).expect("French waveform");
     assert_eq!(waveform.clip().sample_rate, expected.sample_rate);
     assert_eq!(waveform.clip().channels, expected.channels);
-    assert_eq!(waveform.clip().samples.as_slice(), &expected.samples[..]);
+    assert_eq!(waveform.clip().samples.read(0..waveform.clip().samples.len()).as_ref(), &expected.samples[..]);
     assert!(audio.status_is_for(&a) && !audio.status_is_for(&b));
 }
