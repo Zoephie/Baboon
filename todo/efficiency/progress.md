@@ -4,6 +4,44 @@ The [checklist](README.md) is the acceptance contract. A change in this log clos
 
 ## What is now established
 
+### Imposter runs and camera turns
+
+`c5183369` against `5759c087`, M5 Metal at 2460 × 1568. The same 60-step Kiva turn repeated 24 times (`4jl8cm15`). At step 21 the ordered imposter list was cached every time. At 22 it missed every time. These misses occurred on 1,104 of 1,440 frames. The layer now sizes the nonresident subset once, copies native wide indices in bulk and widens narrow indices from bounded slices. An evicted list gives up its vectors only when uniquely owned. Each replacement has a fresh Arc identity so the upload ring cannot mistake new triangles for an older list. The eight-entry limit, selection, stipple, order and visible quality are unchanged.
+
+* Mean Kiva stage construction: 3.187 → 1.792 ms. Mean caller allocations in that phase: 462.53 → 448.96. The new median rebuild cost was 0.346 ms. Sanctuary had 268 rebuilds in 482 crossing frames; mean stage construction 1.359 → 0.605 ms. Neither Valhalla nor Zanzibar rebuilt an imposter run during those measured turns. This was one instrumented pair. Zanzibar audio underruns were 13 → 8; no such underruns on the other three routes.
+* `686en_in` compared every rebuilt index with the previous ordered iterator on 276 Kiva and 268 Sanctuary rebuilds. All matched. Queue traffic remains about 3.37 MB of frame indices per Kiva frame. This change saves CPU work, leaving the transfer volume effectively unchanged.
+* Six untraced pairs in each direction against the saved Baboon `23c6a2de` release-test baseline. `25532mc8` used the imposter and recipe changes; `rnpql9i1` reversed executable roles after the rain fix. Results below always read old → new. Each row covers 2,160 turns per role. Peak paired footprint deltas ranged from −124 to +106 MiB and −134 to +116 MiB respectively. No reliable process peak reduction.
+
+| Kiva | Median ms | p95 ms | p99 ms | Frames >33 ms | Worst ms |
+|---|---:|---:|---:|---:|---:|
+| First six | 19.54 → 19.76 | 26.97 → 25.02 | 30.78 → 29.74 | 8 → 0 | 42.84 → 32.79 |
+| Reversed six | 14.05 → 13.99 | 17.28 → 16.84 | 20.83 → 19.68 | 1 → 5 | 34.08 → 43.53 |
+
+All five slow candidate frames in the reversed run occurred in a single burst at steps 9–13. UI time reached 29.45 ms and encoding reached 31.43 ms on different frames. The CPU optimization does not resolve all stalls. In the first set, Valhalla p95 went from 17.08 to 16.89 ms and Zanzibar from 12.97 to 13.86 ms. Each had one candidate frame over 33 ms versus zero on control.
+
+**Rain regression:** The existing m30 ring test failed on the older `5fb10449` renderer and the first candidate. `16a5cc4d` shared flat backing for one-layer arrays; the rain hook checked the backing shape before requesting its array view. `30ad238a` uses the same view adaptation as ordinary materials. All 27 installed Reach and Sanctuary checks passed, including separate normal and HDR targets with weather enabled and neither pass when disabled. Seven opening and eviction comparisons passed (`scratch-compare-mhm8xo5e`). Single eight-route sweeps at 1280 × 720 (`o3hjosze`) and the 1024 MiB soft renderer budget at 2460 × 1568 (`dqd6fxnn`) had no held pictures or timed frames over 33 ms.
+
+### Retirement and process memory
+
+Ten reopens per game (`tn65gnp8`, `qwu41562`), including ten extra zone 0 → 5 round trips on Kiva. After the final 13 seconds of natural idle all tracked world and asset owners, views, queued mesh work, pending textures/pipelines, pipeline/module counts and logical GPU cache bytes were zero. No recorded audio underruns or held pictures. Kiva geometry at repeated handoffs stayed between 113.31 and 116.30 MiB. Reopening the document starts at the opening zone, not the measured Kiva turn.
+
+`jxy13l3g` also waited 13 seconds **before** every reopen. Kiva's physical footprint rose from 1,073 to 1,401 MiB between the third and eleventh idle samples despite zero tracked preview owners. `eh9r62md` repeated Kiva with allocator detail. Over eleven idle samples live malloc grew from 404.16 to 419.79 MiB, reserved from 1,978.84 to 1,986.84 MiB and Metal from 16.94 to 26.39 MiB. The process footprint fluctuated between 781.85 and 1,426.30 MiB. Live allocation count increased from 969,276 to 1,086,429. Attribute these surviving allocations by stack before declaring the lifecycle bounded.
+
+`8de513ee`, single close, 13 seconds natural idle (`toge22ja`), MiB rounded. The metrics overlap. One diagnostic `malloc_zone_pressure_relief` call after each reported sample returned zero bytes on all eight routes and did not change the immediate footprint. Left the production allocator policy alone.
+
+| Route | Rust net | malloc live | malloc reserved | Metal | Process footprint |
+|---|---:|---:|---:|---:|---:|
+| CE | 262 | 318 | 502 | 12 | 393 |
+| H2 | 311 | 379 | 739 | 12 | 594 |
+| H3 | 282 | 360 | 628 | 12 | 559 |
+| ODST | 306 | 388 | 1031 | 17 | 649 |
+| Kiva | 332 | 413 | 1993 | 17 | 1459 |
+| Valhalla | 300 | 374 | 795 | 12 | 600 |
+| Zanzibar | 303 | 376 | 1280 | 12 | 568 |
+| Sanctuary | 300 | 373 | 1116 | 12 | 769 |
+
+**Editor:** `ce7922e2` moves watch burst paths once, tracks previously serialized large history sizes for budget retries, and streams the TIFF encoder's output to atomic staging. The encoder still has its own seek buffer. Byte comparison and partial-write cleanup passed. `92ef84c3` fixed a timing-dependent tutorial assertion that assumed a worker could never answer before the first receive; it still checks worker count and the eventual image or error.
+
 ### Frame tails and job dispatch
 
 Apple M5, Metal, 2460 × 1568. All folder suffixes below refer to `baboon-efficiency-<suffix>` in local temporary storage. See [measurement options](measurements.md) and [cache inventory](cache-inventory.md).

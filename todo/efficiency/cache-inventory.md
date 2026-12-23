@@ -45,6 +45,14 @@ Source: `src/app/audio/{mod,scene,publisher}.rs`; engine `blam-audio/src/media/{
 
 ## Existing evidence and remaining work
 
+### Upgrading the executable
+
+`9vbbxzx2` (M5 Metal) used the `23c6a2de` source baseline and the `d1fa706c` engine candidate with identical translator version. Two launches of each per kit, sharing the same path and fresh per-route storage. On upgrade, CE/H2/H3/ODST/Reach/H4/H2A loaded 56/459/344/1074/1233/275/461 translations from disk and produced zero new translations. Each new executable initially had zero replay reads, wrote a separate recipe file and populated its replay table on its next run. Returning to the old executable still replayed its own list. All 28 processes passed. This verifies **isolation** between these builds; it does not make old recipe IDs portable. No changed-driver, changed-translator or Vulkan driver cache trial was run.
+
+`d9ed58b5` and `d1fa706c` bound JSON input to 16 MiB, reject lists beyond 8,192 entries, stream serialization into an exclusive temporary file and keep a previous complete file on failure. Unsupported multisample rows cannot be replayed into a single-sample key. Broken input is ignored until replaced; deleting by name after a parse failure could unlink a concurrent writer's replacement.
+
+Do not remove the executable stamp to share recipes. Stage IDs use Rust hashing, vertex and target IDs can be truncated, and fixed state and format numbers depend on code tables. A successful link can enter the ready cache before the live draw supplies a descriptor. Future cross-build sharing requires a versioned representation of the actual descriptor and comparison with the live request before adoption, including sample count and implicit defaults. Keep driver blobs separate. Size/mtime alone cannot distinguish builds that deliberately share both values.
+
 ### Isolated disk caches across fresh processes
 
 Follow-up on M5 Metal at 2460 × 1568: one seed pair and one measured pair per route per mode, using the same executable within each pair. The first three routes (H3, Reach, H4) used `159bfab7` plus timing probes, the rest `5759c087`. `xdra7y8d`, `_vouhws5` isolate translations; `ywp5386j`, `45ymqb2h` isolate recipes (local `baboon-efficiency-` folders). Each column compares empty → reused for that cache while reusing the other. Times are trace start to settled, in ms. The two columns are separate experiments.

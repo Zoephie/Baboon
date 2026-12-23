@@ -51,7 +51,7 @@ def parse(text):
     if usage:
         report["cpu_user_s"] = float(usage[2])
         report["cpu_system_s"] = float(usage[3])
-    for label in ["residency", "scene", "textures", "process_sample", "gate", "frame_storage", "load_workers", "load_hints", "read_phase"]:
+    for label in ["residency", "scene", "textures", "process_sample", "gate", "frame_storage", "load_workers", "load_hints", "read_phase", "relief"]:
         report[label] = [json.loads(line.split(label + " ", 1)[1])
                          for line in lines if label + " {" in line]
     for line in lines:
@@ -77,6 +77,12 @@ def parse(text):
 def trial(args, folder, exe, role, route, index):
     name = f"{route}-{index}-{role}"
     env = os.environ.copy()
+    env.pop("BABOON_MEMORY_DETAIL", None)
+    env.pop("BABOON_TEST_RELIEF", None)
+    if args.test_relief:
+        env["BABOON_TEST_RELIEF"] = "1"
+    if args.memory_detail:
+        env["BABOON_MEMORY_DETAIL"] = "1"
     env.pop("BLAM_BUFFER_FRAME_INDICES", None)
     env.pop("BLAM_SERIAL_PREPARE", None)
     if args.serial_prepare and role == "candidate":
@@ -137,6 +143,8 @@ def trial(args, folder, exe, role, route, index):
             shutil.copyfileobj(diagnostics, output)
     text = log.read_text(errors="replace")
     data = parse(text)
+    if args.test_relief and result.returncode == 0 and len(data["relief"]) != 1:
+        raise ValueError(f"missing allocator experiment: {log}")
     if args.upgrade:
         for kind, key in [("shaders", "BABOON_TEST_SHADER_DIR"), ("recipes", "BABOON_TEST_PIPELINE_DIR")]:
             data[kind + "_files"] = {p.name: p.stat().st_size for p in Path(env[key]).glob("*") if p.is_file()}
@@ -174,6 +182,8 @@ def main():
     parser.add_argument("--same-path", action="store_true",
                         help="run paired executables under one temporary pathname, alternating control first")
     parser.add_argument("--trace", action="store_true", help="enable allocator and phase accounting")
+    parser.add_argument("--memory-detail", action="store_true", help="include macOS malloc zone statistics and Metal allocation at phase marks")
+    parser.add_argument("--test-relief", action="store_true", help="ask macOS malloc for pressure relief once after the final idle sample")
     parser.add_argument("--completed", action="store_true", help="serialize submissions and wait on the current frame")
     parser.add_argument("--stages", action="store_true", help="request per-stage timestamps")
     parser.add_argument("--sustain", action="store_true", help="run 24 turns per timed camera")
@@ -192,6 +202,10 @@ def main():
     parser.add_argument("--budget", type=int, help="fixed renderer cache budget in MiB")
     parser.add_argument("--max-range-mib", type=int, default=4096, help="pressure trial safety cutoff for cumulative logical range reads")
     args = parser.parse_args()
+    if args.memory_detail and (not args.trace or sys.platform != "darwin"):
+        parser.error("--memory-detail requires --trace on macOS")
+    if args.test_relief and (not args.memory_detail or not args.natural_idle):
+        parser.error("--test-relief requires --memory-detail --natural-idle")
     if args.upgrade and not (args.trace and args.same_path and args.control and args.repeat >= 2):
         parser.error("--upgrade requires --trace --same-path --control <prior binary> --repeat 2 or more")
     if args.serial_prepare:
@@ -238,6 +252,8 @@ def main():
                     vertex_groups=os.getenv("BLAM_DISTINCT_VERTEX_GROUPS") != "0",
                     expanded_probes="BLAM_EXPANDED_PROBES" in os.environ,
                     size=args.size, trace=args.trace, same_path=args.same_path,
+                    memory_detail=args.memory_detail,
+                    test_relief=args.test_relief,
                     completed=args.completed, stages=args.stages, sustain=args.sustain, thread_cpu=args.thread_cpu,
                     buffered_control=args.buffered_control,
                     serial_prepare=args.serial_prepare,

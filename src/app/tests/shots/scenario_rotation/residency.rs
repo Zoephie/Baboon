@@ -173,6 +173,20 @@ impl Trace {
             row["driver_allocated"] = report.total_allocated_bytes.into();
             row["driver_reserved"] = report.total_reserved_bytes.into();
         }
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("BABOON_MEMORY_DETAIL").is_some() {
+            // SAFETY: malloc.h specifies a null zone for aggregate
+            // statistics and fills the caller-owned output structure.
+            let stats = unsafe {
+                let mut stats = std::mem::MaybeUninit::<libc::malloc_statistics_t>::zeroed();
+                libc::malloc_zone_statistics(std::ptr::null_mut(), stats.as_mut_ptr());
+                stats.assume_init()
+            };
+            row["malloc_live"] = stats.size_in_use.into();
+            row["malloc_reserved"] = stats.size_allocated.into();
+            row["malloc_blocks"] = stats.blocks_in_use.into();
+            row["metal_allocated"] = host(&h.ctx).and_then(|host| host.gpu().metal_allocated()).into();
+        }
         process::sample(self.start).add_to(&mut row);
         println!("residency {row}");
         if self.intervals && matches!(phase, "drained" | "zone0" | "zone5" | "closed" | "reopened" | "idle") {
@@ -295,6 +309,18 @@ impl Trace {
         if let Ok(seconds) = std::env::var("BABOON_IDLE_SECONDS") {
             Self::wait_idle(h, &seconds);
             self.mark(h, "idle");
+            #[cfg(target_os = "macos")]
+            if std::env::var_os("BABOON_TEST_RELIEF").is_some() {
+                unsafe extern "C" {
+                    fn malloc_zone_pressure_relief(zone: *mut libc::malloc_zone_t, goal: usize) -> usize;
+                }
+                let start = Instant::now();
+                // SAFETY: as documented in malloc/malloc.h, null and zero
+                // request maximal relief from all zones in this test process.
+                let bytes = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+                println!("relief {}", serde_json::json!({"bytes":bytes, "us":start.elapsed().as_micros()}));
+                self.mark(h, "after_relief");
+            }
         }
     }
 

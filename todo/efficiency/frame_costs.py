@@ -19,7 +19,7 @@ def summarize(path):
     if not marks:
         raise ValueError(f"expected --trace: {path}")
     drained = next(r for r in marks if r["phase"] == "drained")
-    idle = marks[-1]
+    idle = next((r for r in reversed(marks) if r["phase"] == "idle"), marks[-1])
     first = next(r for r in marks if r["phase"] == "settled")
     samples = row.get("world_cpu", [])
     expected = row["frames"] or len(row["frame_storage"])

@@ -1,5 +1,12 @@
 # Measuring MCC preview costs
 
+### Upgrade, retirement and imposter checks
+
+* `measure.py NEW --control OLD --same-path --upgrade --trace --repeat 2` shares fresh, per-route cache directories across distinct release test builds, in old/new/new/old order. Both must support the test folder overrides. `python3 -B todo/efficiency/check_upgrade.py FOLDER` checks the same-translator case. A translator version change requires a separate invalidation test.
+* `measure.py BIN --trace --reopen 10 --natural-idle --idle 13 --zones 10` exercises repeated closes. Add `--reopen-delay 13` to wait through each grace period. `check_retirement.py FOLDER ...` checks tracked render ownership and reports idle samples. The app, kit, audio host, shader library and offscreen device can outlive a tab.
+* `--memory-detail` records macOS all-zone malloc live bytes, reserved bytes and block count, plus the Metal device's current allocation. These overlap Rust and OS accounting. `--test-relief` issues one process-wide allocator pressure relief request in the test executable after the final natural idle sample; `after_relief` is an immediate follow-up. It never runs in a normal app.
+* The seventh `world_cpu` slot counts imposter run rebuilds **inside** stage construction. `frame_costs.py` reports them separately. Set `BLAM_VERIFY_IMPOSTER_INDICES=1` for an additional full index comparison on every rebuild. Keep this off for timing.
+
 ### Frame costs and idle reopen
 
 Use `--thread-cpu` on macOS or Linux and run `python3 -B todo/efficiency/frame_tails.py <folder>` on timed turns. `--threshold 25` changes the outlier cutoff in ms. Raw `caller` rows report UI, tessellation plus encoding, and the rest of the frame in caller CPU ns; then target setup, stage preparation and flush/accounting wall µs. `encode` wall time starts **after** tessellation. Worker CPU, descheduling and time blocked on synchronization cannot be distinguished by subtracting the CPU clock. Stage preparation includes binding and uploads. These timings overlap other columns. `wait` charges the preceding submission unless `--completed` serializes on the current one. `--stages` adds GPU queries and `--sustain` runs 24 turns per camera.
