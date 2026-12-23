@@ -89,6 +89,7 @@ impl Baboon {
         }
         self.kit_and_view(kit).close_tag_pane(key);
         self.kit_and_view(kit).forget_document(key);
+        self.close_auditions(self.model.kits[kit].id, Some(key));
         let folder_seeds = self.model.kits[kit].folder_seeds();
         let kit_state = &mut self.model.kits[kit];
         if kit_state.selected_key.as_deref() == Some(key) {
@@ -125,6 +126,7 @@ impl Baboon {
         both.close_tag_pane(key);
         both.drop_document(key);
         let id = self.model.kits[kit].id;
+        self.close_auditions(id, Some(key));
         self.close_tag_popups(id, |tag| tag == key);
         self.forget_dead_linked_steps();
     }
@@ -412,6 +414,7 @@ impl Baboon {
         self.views[id].navigation_hidden = false;
         self.model.kits[self.model.active].open_tabs.clear();
         self.kit_and_view(self.model.active).drop_all_documents();
+        self.close_auditions(id, None);
         self.model.kits[self.model.active].selected_key = None;
         self.model.kits[self.model.active].current_pane = None;
         self.close_tag_popups(id, |_| true);

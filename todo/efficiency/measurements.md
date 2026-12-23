@@ -1,5 +1,20 @@
 # Measuring MCC preview costs
 
+### Audio lifecycle
+
+`audio.py` takes prebuilt release library **test** executables from Baboon and `blam-audio`. Use the test binary paths from Cargo, with the matching sibling engine. The runner uses `~/Halo` unless `--kits` is supplied and runs each title in a fresh process. It requires actual content for the selected recordings. All output goes to a new temporary folder.
+
+```sh
+cargo test --release --lib --no-run
+cargo test --manifest-path ../blam-tags/Cargo.toml --release -p blam-audio --lib --no-run
+python3 -B todo/efficiency/audio.py "$APP_TEST" "$AUDIO_TEST" --repeat 3
+python3 -B todo/efficiency/measure.py "$APP_TEST" --trace --idle 13 --routes b30 h2 h3 odst kiva h4 h2amp sanctuary
+```
+
+Use the seven `BLAM_TEST_*` variables from `measure.py` pointing at each kit's `tags` directory for the engine's `cargo test --release -p blam-audio -- --ignored --nocapture --test-threads=1` in the engine checkout. Check that no kit was skipped. These include the seven `scene_kits` routes, the Reach seam check and external voice cases.
+
+`encoded_once` is input delivered to the decoder for the first successful load: inline pieces, FMOD subsound extent or WEM payload. It excludes metadata, file cache behavior, setup tables, source identity reads and codec scratch. `pcm_bytes` counts interleaved signed 16-bit samples. `summary_bytes` counts the capacities of the waveform peak arrays. Open sets are counts of library-owned lookup sets, not a sum of archive lengths or OS handles. The rotation trace records PCM, queued/running jobs and output-ring counters; its virtual reader has no hardware endpoint. An intentionally flushed endpoint in the separate primed transport benchmark expects one silent read.
+
 Run from the Baboon checkout with a matching sibling engine. The two Python runners take **already-built** release test binaries. Use the executable paths printed by the following commands. The engine test binary must have `test-support` enabled to switch off scratch target reuse.
 
 ```sh

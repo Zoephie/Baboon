@@ -21,7 +21,7 @@ pub(in crate::app) use mini_player::{
 };
 #[cfg(test)]
 pub(super) use player::clip_selection_id;
-pub(in crate::app) use player::forget_unplayable_previews;
+pub(in crate::app) use player::{forget_audition_deck, forget_unplayable_previews};
 use player::*;
 use std::fmt::Write as _;
 mod classes;
@@ -47,7 +47,9 @@ pub(in crate::app) use material_effects::*;
 
 /// Forget what each closed tab's page and player kept, once `is_open` says
 /// the tab is gone. Run every frame, so every way a tab closes counts.
-pub(in crate::app) fn forget_closed_players(ctx: &egui::Context, is_open: impl Fn(&str) -> bool) {
+pub(in crate::app) fn forget_closed_audition_players(
+    ctx: &egui::Context, is_open: impl Fn(Option<crate::app::kits::kit::KitId>, &str) -> bool,
+) {
     forget_closed_pages(ctx, &is_open);
     player::forget_closed_players(ctx, is_open);
 }

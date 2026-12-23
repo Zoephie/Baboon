@@ -142,6 +142,11 @@ impl Waveform {
         &self.clip
     }
 
+    #[cfg(test)]
+    pub(super) fn summary_bytes(&self) -> usize {
+        self.fine.iter().chain(&self.coarse).map(|peaks| peaks.capacity() * size_of::<Peak>()).sum()
+    }
+
     pub(in crate::app) fn channels(&self) -> u16 {
         self.clip.channels
     }

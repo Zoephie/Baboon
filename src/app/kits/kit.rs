@@ -437,6 +437,7 @@ impl Baboon {
         let Some(index) = self.model.kit_index(id) else {
             return;
         };
+        self.close_auditions(id, None);
         let stay_on_home = self.shell.home_open;
         let home_groups = self.shell.home_groups.clone();
         self.remember_closed_tag_keys(index, self.views[id].tabs_from_tree());

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use blam_audio::media::library::ForeignRead;
@@ -28,6 +28,8 @@ use crate::core::source::ce_audio::{self, CeSounds};
 pub(in crate::app) mod publisher;
 pub(in crate::app) mod scene;
 mod waveform;
+#[cfg(test)]
+mod lifecycle_kit_tests;
 pub(super) use waveform::{Waveform, channel_labels};
 
 #[derive(Clone)]
@@ -808,8 +810,37 @@ fn decode_campaign_evolved(
     })
 }
 
+/// Workers share the summaries of the exact decoded clip, without extending
+/// its lifetime. Only workers for the same clip wait on one another.
+#[derive(Default)]
+struct Waveforms {
+    by_clip: Mutex<HashMap<usize, Arc<Mutex<Weak<Waveform>>>>>,
+}
+
+impl Waveforms {
+    fn get(&self, clip: Arc<Clip>) -> Arc<Waveform> {
+        let key = Arc::as_ptr(&clip) as usize;
+        let slot = {
+            let mut map = self.by_clip.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.retain(|_, slot| Arc::strong_count(slot) > 1 || slot.try_lock().is_ok_and(|wave| wave.strong_count() != 0));
+            Arc::clone(map.entry(key).or_default())
+        };
+        let mut known = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(wave) = known.upgrade() {
+            // The live waveform itself holds the clip, so the address cannot
+            // have been reused by a new decode or another kit.
+            debug_assert!(Arc::ptr_eq(wave.clip(), &clip));
+            return wave;
+        }
+        let wave = Arc::new(Waveform::new(clip));
+        *known = Arc::downgrade(&wave);
+        wave
+    }
+}
+
 fn resolve_waveform(
     library: &MediaLibrary,
+    summaries: &Waveforms,
     source: ClipSource,
     previous: Option<Arc<Waveform>>,
 ) -> Result<Arc<Waveform>, String> {
@@ -823,7 +854,7 @@ fn resolve_waveform(
         ClipSource::CampaignEvolved { sounds, tag, language, row } => decode_campaign_evolved(library, sounds, &tag, language.as_deref(), row),
         ClipSource::Nothing(reason) => return Err(reason.to_string()),
     }?;
-    Ok(previous.filter(|wave| Arc::ptr_eq(wave.clip(), &clip)).unwrap_or_else(|| Arc::new(Waveform::new(clip))))
+    Ok(previous.filter(|wave| Arc::ptr_eq(wave.clip(), &clip)).unwrap_or_else(|| summaries.get(clip)))
 }
 
 /// No job identity keeps a kit or a mounted container alive.
@@ -869,6 +900,7 @@ enum AudioDone {
 }
 
 struct AudioJobs {
+    summaries: Arc<Waveforms>,
     send: Sender<AudioDone>,
     receive: Receiver<AudioDone>,
     #[cfg(test)]
@@ -879,6 +911,7 @@ impl Default for AudioJobs {
     fn default() -> Self {
         let (send, receive) = mpsc::channel();
         Self {
+            summaries: Arc::default(),
             send,
             receive,
             #[cfg(test)]
@@ -901,6 +934,7 @@ pub(super) struct AudioState {
     regions: HashMap<SoundOwner, (String, (f64, f64))>,
     play: Option<PendingPlay>,
     next_request: u64,
+    release_at: Option<std::time::Instant>,
     jobs: AudioJobs,
     scene: scene::SceneAudio,
     #[cfg(test)]
@@ -980,8 +1014,9 @@ impl AudioState {
             .as_ref()
             .is_none_or(|status_owner| status_owner == owner)
     }
-    pub(super) fn follow_tabs(&mut self, is_open: impl Fn(&SoundOwner) -> bool) {
-        let closed = |owner: &Option<SoundOwner>| owner.as_ref().is_some_and(|owner| !is_open(owner));
+    fn forget_auditions(&mut self, is_closed: impl Fn(&SoundOwner) -> bool) {
+        let before = self.previews.len() + usize::from(self.voice.is_some()) + usize::from(self.play.is_some());
+        let closed = |owner: &Option<SoundOwner>| owner.as_ref().is_some_and(&is_closed);
         if self.play.as_ref().is_some_and(|play| closed(&play.owner)) {
             self.cancel_play();
         }
@@ -993,8 +1028,15 @@ impl AudioState {
             self.status_owner = None;
         }
         self.pending.retain(|request| !closed(&request.owner));
-        self.previews.retain(|owner, _| is_open(owner));
-        self.regions.retain(|owner, _| is_open(owner));
+        self.previews.retain(|owner, _| !is_closed(owner));
+        self.regions.retain(|owner, _| !is_closed(owner));
+        if before > 0 && self.previews.is_empty() && self.voice.is_none() && self.play.is_none() {
+            self.release_at = Some(std::time::Instant::now() + Duration::from_secs(10));
+        }
+    }
+
+    pub(super) fn follow_tabs(&mut self, is_open: impl Fn(&SoundOwner) -> bool) {
+        self.forget_auditions(|owner| !is_open(owner));
         self.scene.follow_tabs(|key| is_open(&SoundOwner { kit: key.kit, key: key.key.clone() }));
     }
 
@@ -1013,6 +1055,11 @@ impl AudioState {
     #[cfg(test)]
     pub(in crate::app) fn benchmark_media(&self) -> blam_audio::media::MediaStats {
         self.scene.benchmark_media()
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn benchmark_pressure(&self) -> (blam_audio::media::library::MediaPressure, (u64, u64, usize)) {
+        self.scene.benchmark_pressure()
     }
 
     pub(super) fn process_scene(&mut self, ctx: &egui::Context, prefs: &mut scene::SceneSoundPrefs) {
@@ -1037,6 +1084,16 @@ impl AudioState {
         while let Ok(done) = self.jobs.receive.try_recv() {
             self.apply_job(done, ctx);
         }
+        if let Some(deadline) = self.release_at {
+            if self.play.is_some() || self.voice.is_some() || !self.previews.is_empty() {
+                self.release_at = None;
+            } else if std::time::Instant::now() >= deadline {
+                self.release_at = None;
+                scene::release_unused_auditions(ctx);
+            } else {
+                ctx.request_repaint_after(deadline.saturating_duration_since(std::time::Instant::now()));
+            }
+        }
         if self.speed.0 > 0.0 && self.voice.as_ref().is_some_and(|voice| voice.owner.is_some()) && self.is_playing() {
             pace::pace(ctx, Pace::Sound);
         }
@@ -1045,6 +1102,15 @@ impl AudioState {
     fn set_status(&mut self, owner: Option<SoundOwner>, status: Status) {
         self.status = Some(status);
         self.status_owner = owner;
+    }
+
+    fn replace_voice(&mut self, voice: Option<Voice>, ctx: &egui::Context) {
+        if let Some(owner) = self.voice.as_ref().and_then(|voice| voice.owner.as_ref())
+            && voice.as_ref().and_then(|voice| voice.owner.as_ref()) != Some(owner)
+        {
+            crate::app::editor::forget_audition_deck(ctx, owner);
+        }
+        self.voice = voice;
     }
 
     fn cancel_play(&mut self) {
@@ -1187,9 +1253,10 @@ impl AudioState {
         self.previews.insert(owner.clone(), PreviewEntry { preview: Preview { clip, state }, request, language });
         if pending {
             let library = scene::library(ctx);
+            let summaries = Arc::clone(&self.jobs.summaries);
             let for_error = owner.clone();
             self.spawn_job(ctx,
-                move || AudioDone::Preview { request, owner, decoded: resolve_waveform(&library, source, previous) },
+                move || AudioDone::Preview { request, owner, decoded: resolve_waveform(&library, &summaries, source, previous) },
                 move |error| AudioDone::Preview { request, owner: for_error, decoded: Err(error) },
             );
         }
@@ -1229,8 +1296,9 @@ impl AudioState {
             start: None, opening: false, prepared: None,
         });
         let library = scene::library(ctx);
+        let summaries = Arc::clone(&self.jobs.summaries);
         self.spawn_job(ctx,
-            move || AudioDone::Play { request, decoded: resolve_waveform(&library, source, previous).map(PreparedPlay::new) },
+            move || AudioDone::Play { request, decoded: resolve_waveform(&library, &summaries, source, previous).map(PreparedPlay::new) },
             move |error| AudioDone::Play { request, decoded: Err(error) },
         );
     }
@@ -1299,7 +1367,7 @@ impl AudioState {
             }
             AudioDone::Output { request, opened } => {
                 if let Some(play) = self.play.take_if(|play| play.id == request) {
-                    self.finish_output(play, opened);
+                    self.finish_output(play, opened, ctx);
                 }
             }
             AudioDone::Extracted(status) => self.set_status(None, status),
@@ -1333,7 +1401,7 @@ impl AudioState {
         if let Some(reason) = unplayable(&prepared.waveform) {
             let owner = play.owner.clone();
             self.play = None;
-            self.voice = None;
+            self.replace_voice(None, ctx);
             self.set_status(owner, Status::warning(reason));
             return;
         }
@@ -1341,14 +1409,14 @@ impl AudioState {
         self.open_output(None, ctx);
     }
 
-    fn finish_output(&mut self, play: PendingPlay, opened: Result<Output, String>) {
+    fn finish_output(&mut self, play: PendingPlay, opened: Result<Output, String>, ctx: &egui::Context) {
         let new_voice = play.prepared.is_some();
-        if new_voice {
-            self.voice = None;
-        }
         let output = match opened {
             Ok(output) => output,
             Err(error) => {
+                if new_voice {
+                    self.replace_voice(None, ctx);
+                }
                 self.set_status(play.owner, Status::error(error));
                 return;
             }
@@ -1358,7 +1426,7 @@ impl AudioState {
             let region = voice.owner.as_ref().and_then(|owner| self.regions.get(owner))
                 .filter(|(clip, _)| voice.clip.as_deref() == Some(clip.as_str())).map(|(_, region)| *region);
             voice.set_region(region);
-            self.voice = Some(voice);
+            self.replace_voice(Some(voice), ctx);
         }
         if let Some(voice) = &mut self.voice {
             if let Some(reason) = voice.unplayable() {
@@ -1429,9 +1497,26 @@ pub(in crate::app) enum AudioCommand {
 }
 
 impl super::Baboon {
+    /// End audition ownership at a committed close, even if no UI pass follows.
+    /// `None` closes every audition in the kit.
+    pub(in crate::app) fn close_auditions(&mut self, kit: KitId, key: Option<&str>) {
+        let matches = |candidate: &str| key.is_none_or(|key| key == candidate);
+        self.audio.forget_auditions(|owner| owner.kit == kit && matches(&owner.key));
+        crate::app::editor::forget_closed_audition_players(&self.egui_ctx, |owner_kit, tag| {
+            owner_kit != Some(kit) || !matches(tag)
+        });
+    }
+
     pub(in crate::app) fn apply_audio_command(&mut self, command: AudioCommand) {
         match command {
-            AudioCommand::Queue(requests) => self.audio.pending.extend(requests),
+            AudioCommand::Queue(requests) => {
+                let kits = &self.model.kits;
+                self.audio.pending.extend(requests.into_iter().filter(|request| {
+                    request.owner.as_ref().is_none_or(|owner| {
+                        kits.iter().any(|kit| kit.id == owner.kit && kit.open_tabs.contains(&owner.key))
+                    })
+                }));
+            }
         }
     }
 }

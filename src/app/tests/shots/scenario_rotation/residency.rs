@@ -117,11 +117,17 @@ impl Trace {
         let forms = crate::core::source::store::forms().stats();
         let shaders = host(&h.ctx).map(|host| host.shaders().stats()).unwrap_or_default();
         let audio = h.app.audio.benchmark_media();
+        let (pcm, (underruns, missing_frames, ready_frames)) = h.app.audio.benchmark_pressure();
         let mut row = serde_json::json!({
             "texture_requested": requested,
             "modules": gpu.modules, "module_source_bytes": gpu.module_source_bytes,
             "pcm_bytes": audio.cached_bytes, "pcm_pinned": audio.pinned, "pcm_pending": audio.pending,
             "pcm_evictions": audio.evictions, "pcm_decodes": audio.decodes,
+            "pcm_pinned_bytes": pcm.pinned_bytes, "pcm_peak_bytes": pcm.peak_bytes,
+            "audio_encoded_bytes": pcm.encoded_bytes, "audio_fmod_sets": pcm.fmod_sets, "audio_package_sets": pcm.package_sets,
+            "pcm_queued": pcm.queued, "pcm_running": pcm.running, "pcm_peak_jobs": pcm.peak_jobs,
+            "pcm_cancelled": pcm.cancelled, "pcm_discarded": pcm.discarded, "pcm_deferred": pcm.deferred,
+            "audio_underruns": underruns, "audio_missing_frames": missing_frames, "audio_ready_frames": ready_frames,
             "live_assets": self.owners.iter().filter(|o| o.assets.strong_count() > 0).count(),
             "live_levels": self.owners.iter().filter(|o| o.level.strong_count() > 0).count(),
             "shader_texts": shaders.texts, "shader_bytes": shaders.text_bytes, "shader_translated": shaders.translated,

@@ -239,12 +239,43 @@ Four untraced default trials per route, same executable path and reversed roles 
 | Zanzibar | 3,869 → 3,849 | 9.36 → 9.30 |
 | Sanctuary | 3,284 → 3,259 | crossing max 21.04 → 21.13 |
 
+## Audio read-ahead and retirement
+
+Engine `724ad7da` and `5b09c03a`, [reproduction commands](measurements.md#audio-lifecycle). One live request anticipates up to three queued pieces in addition to the playing piece. Starting a piece exposes one more position. Replacement and cancellation withdraw interest without cancelling another queue, another session, a Wwise source or a world's explicit readiness request. The separate best-effort `MediaLibrary::prefetch` lane allows eight jobs; required requests can bypass this limit. Session replies are protected through delivery. Already running work can finish but an abandoned session response is discarded. A ready replacement does not inherit a previous wait's timeout.
+
+The editor keys its audition state and decks by kit and tab. Simultaneous previews of the same decoded clip share one weakly indexed waveform summary. Closing a tab releases its ownership; moving or hiding it preserves playback. The last scene mixer is allowed to retire, followed by a ten-second grace period before inactive library cleanup. An audition-only close can also schedule cleanup. PCM held by a voice, waveform or sample borrower survives. Bank and package lookup sets can reopen on demand.
+
+### Long recordings
+
+`audio-lifecycle-xvqqisd3`: three trials per installed title, each with two simultaneous audition owners, a region seek and sample-checked wrap, and a scene request for that same recording. The scene deliberately uses the audition recording's identity; the separate scene tests exercise native routing and FMOD submission lengths. Every run decoded once for the three consumers, released all PCM after retirement, reopened and decoded once more, matched the sampled regions and released everything again. Final ready, pinned, pending, queued, running, cached PCM and open set counts were zero. The 21 recording trials and six queue/transport trials all passed.
+
+| Kit | Length s | Encoded MiB | PCM MiB | One shared summary MiB | Median first / warm / reopen ms |
+|---|---:|---:|---:|---:|---:|
+| CE | 93.62 | 0.668 | 15.75 | 0.247 | 100.3 / 0.061 / 94.4 |
+| H2 | 106.48 | 1.427 | 19.50 | 0.306 | 142.9 / 0.056 / 141.4 |
+| H3 | 170.74 | 1.691 | 31.26 | 0.490 | 190.4 / 0.058 / 187.0 |
+| ODST | 193.98 | 1.790 | 35.52 | 0.557 | 197.4 / 0.061 / 193.8 |
+| Reach | 295.86 | 2.883 | 54.17 | 0.850 | 304.0 / 0.057 / 302.4 |
+| H4 | 56.85 | 0.803 | 10.41 | 0.163 | 96.6 / 26.893 / 93.3 |
+| H2A | 54.31 | 1.111 | 9.95 | 0.156 | 88.1 / 14.924 / 84.2 |
+
+Cold here means first library request in a new process. OS caches are uncontrolled. Timings include the preview jobs, and warm Wwise playback still resolves its event even on a PCM hit.
+
+### Queue, output and scenes
+
+- The deterministic two-owner cancellation benchmark queues 96 distinct two-second pieces. Eager explicit requests decoded 96 clips (18,441,120 bytes); the new window decoded four (768,012 bytes) with identical output samples. Median time to render the tested prefix was 27.49 → 1.36 ms. This compares schedules in one binary, not entire scene performance.
+- The real render worker fed a primed, device-free stereo consumer, with a two-block fill target and four-block capacity at the widest layout. Steady, after seek submission and after reset each consumed 524,288 frames without underruns in all three runs. Reset intentionally discarded 4,096 samples and returned a silent 1,024-frame block. This primed benchmark does not test physical deadlines.
+- `audio-scenes-pko9t2rl`: all 21 opt-in engine cases passed. Reach Forge had zero dropout windows in 35,994 checks. The H2A Relic test previously reported zero Wwise starts despite audible output on both the old and new engines. Counting unique starts throughout the run instead of only the final rotating history found 284 voices; peak 0.1950 and RMS 0.02189 were unchanged. Some silence-named Wwise posts still report `UnsupportedCodec`, separate from media decode failures.
+- `baboon-efficiency-mavgy9yd`: the virtual paced reader recorded no underruns through drain. All 3,240 turn frames and 482 Sanctuary steps completed without held pictures at the default budget. Peak decoded cache MiB: CE 4.11, H2 5.23, Guardian 9.45, ODST 12.40, Kiva 21.39, H4 14.66, Zanzibar 75.59, Sanctuary 83.80. Every 13-second idle sample had zero cached PCM, pins, pending jobs and open FMOD/Wwise sets.
+
+**Limits:** This bounds recording lookahead and the mix ring. A single long Vorbis, Opus, FMOD or WEM recording still decodes to its full PCM extent. The 256 MiB cache target is soft under live holds and uncollected replies. Codec scratch, OS mappings, hardware-device timing and real underrun behavior remain open. Superseded audition replies cannot reopen a closed tab, but an already dispatched independent audition job can still finish.
+
 ## Landed changes and remaining gates
 
 | Scope | Changes | Remaining evidence or work |
 |---|---|---|
 | P1–P5, D1–D5 | Engine `aa3a8663` provides metadata and per-mesh reads with synthetic tests; the complete reader hydrates declared ranges for export. `af0034ef` bounds and validates shader disk work and excludes unsaved document inputs. App `ac71ef03` uses metadata for non-text listing facts. | No matching 360 blob set was available. Verify actual mesh upload, picking, source remount and export against matching content before routing live monolithic geometry through the selective path. New persistent geometry/texture caches need measured warm conversion costs, a format and invalidation tests. |
 | E1–E7 | Engine `ca0b2ec9`, `b60fd837`, `d19cbf57`, `f5dcd492`: shared lightmap skims, direct loose offsets, classic bitmap gaps, fewer geometry copies, bounded texture worker reservations and ready jobs, texture inventory, single worker-pool initialization. | Quantify cancellation and transition peaks; measure pressure, reuse, paging, staging and CPU/GPU overlap. Driver-resident bytes and persistent geometry duplication remain unaccounted. |
-| E8–E10 | Engine `57eabd75`, `b7830510`, `f5dcd492`: scratch targets, planner and visibility reuse, packed frame bindings, upload breakdown and a one-frame predecessor for gapless seams. | Verify motion and idle on each backend; test long sound streams, seek and callback behavior, resize and snapshot stress. |
+| E8–E10 | Engine `57eabd75`, `b7830510`, `f5dcd492`: scratch targets, planner and visibility reuse, packed frame bindings, upload breakdown and a one-frame predecessor for gapless seams. See the audio lifecycle results above. | Verify motion and idle on each backend; measure codec scratch and physical output timing, resize and snapshot stress. |
 | A1–A7, E11 | App `d04d7671`, `03a82f15`, `ac71ef03`: borrowed catalogue subsets, thumbnail cancellation, cheaper bulk jobs, live-data-aware undo accounting, search field filtering. CLI owns its source buffer. [Tool trace](tools.md) separates runtime from generator work. | Measure full refresh, scrolling, multi-pane edit/undo, recovery, canceled bulk jobs, application baseline and device recreation. Verify standalone tools and bindings independently. |
 | V1–V5 | Paired and instrumented runners cover seven games. | Reconcile process and driver memory at matched times, ten-cycle lifecycle and pressure checks, matched Sapien captures, native Windows backend runs and console budgets. No console-equivalent memory claim. |

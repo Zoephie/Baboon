@@ -32,6 +32,7 @@ fn a_long_view_is_ruled_at_whole_minutes() {
 }
 use crate::app::audio::{AudioState, SoundOwner, SoundRequest, SoundRequests, Waveform};
 use crate::app::editor::sound::tests::support::click_and_capture;
+use crate::app::kits::kit::KitId;
 use blam_audio::media::Clip;
 use blam_sim::sound::sound_ids::MediaId;
 use blam_sim::sound::sound_media::MediaSource;
@@ -78,7 +79,7 @@ fn sound_picker_search_keeps_groups_counts_and_original_indices() {
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     result =
-                        draw_clip_selector(ui, "sound_test", "tag", &clips, &order, 0, 240.0);
+                        draw_clip_selector(ui, "sound_test", (None, "tag"), &clips, &order, 0, 240.0);
                 });
             },
         );
@@ -133,10 +134,12 @@ fn clips_of(duration: Option<f64>) -> Vec<PlayerClip> {
         .collect()
 }
 
+const PLAYER_KEY: PlayerKey<'static> = (Some(KitId(1)), "test");
+
 fn owner() -> SoundOwner {
     SoundOwner {
-        kit: crate::app::kits::kit::KitId(1),
-        key: "test".to_owned(),
+        kit: PLAYER_KEY.0.unwrap(),
+        key: PLAYER_KEY.1.to_owned(),
     }
 }
 
@@ -229,6 +232,7 @@ impl Harness {
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
+                    edit.kit = PLAYER_KEY.0;
                     edit.sound.requests = SoundRequests::new(queued, Some(owner()));
                     edit.sound.playback = playback.clone();
                     edit.sound.preview = preview.clone();
@@ -1092,7 +1096,7 @@ fn closing_a_tab_forgets_its_pending_waveform() {
 
 fn stored_view(h: &Harness) -> Option<View> {
     h.ctx
-        .data(|data| data.get_temp::<(String, View)>(clip_view_id("test")))
+        .data(|data| data.get_temp::<(String, View)>(clip_view_id(PLAYER_KEY)))
         .map(|(_, view)| view)
 }
 
@@ -1208,7 +1212,7 @@ fn the_overview_strip_scrolls_a_zoomed_view() {
     assert!(strip(&h).is_none(), "an overview strip on an unzoomed view");
     h.ctx.data_mut(|data| {
         data.insert_temp(
-            clip_view_id("test"),
+            clip_view_id(PLAYER_KEY),
             (
                 "id-a".to_owned(),
                 View {
@@ -1241,7 +1245,7 @@ fn a_zoomed_view_follows_the_playhead_until_panned() {
     h.playback = Some(view);
     h.ctx.data_mut(|data| {
         data.insert_temp(
-            clip_view_id("test"),
+            clip_view_id(PLAYER_KEY),
             (
                 "id-a".to_owned(),
                 View {
@@ -1261,7 +1265,7 @@ fn a_zoomed_view_follows_the_playhead_until_panned() {
 
     h.ctx.data_mut(|data| {
         data.insert_temp(
-            clip_view_id("test"),
+            clip_view_id(PLAYER_KEY),
             (
                 "id-a".to_owned(),
                 View {
@@ -1287,7 +1291,7 @@ fn a_close_zoom_draws_the_samples() {
     h.playback = Some(sound(1, 2000, |_, f| if f % 2 == 0 { 8000 } else { -8000 }));
     h.ctx.data_mut(|data| {
         data.insert_temp(
-            clip_view_id("test"),
+            clip_view_id(PLAYER_KEY),
             (
                 "id-a".to_owned(),
                 View {
@@ -1327,7 +1331,8 @@ fn command_wheel_zooms() {
     assert!(view.span < 2.0, "Ctrl/Cmd + wheel did not zoom: {view:?}");
 }
 
-/// Closing a tab forgets what its player kept; another tab's stays.
+/// Closing a tab forgets what its player kept, even when another kit has
+/// the same tag open.
 #[test]
 fn closing_a_tab_forgets_its_player() {
     let mut h = Harness::new();
@@ -1341,39 +1346,53 @@ fn closing_a_tab_forgets_its_player() {
     let kept = |h: &Harness| {
         h.ctx.data(|data| {
             (
-                data.get_temp::<String>(clip_selection_id("test", "test"))
+                data.get_temp::<String>(selection_id_for("test", PLAYER_KEY))
                     .is_some(),
-                data.get_temp::<(String, f64, f64)>(clip_region_id("test"))
+                data.get_temp::<(String, f64, f64)>(clip_region_id(PLAYER_KEY))
                     .is_some(),
             )
         })
     };
     assert_eq!(kept(&h), (true, true), "nothing was kept to forget");
-    // A second tab's player, seeded as drawing it would leave it.
+    let other = (Some(KitId(2)), "test");
+    register_player(&h.ctx, "test", other);
+    let deck = |key| Arc::new(PlayerDeck {
+        selection_id: selection_id_for("test", key),
+        region_id: clip_region_id(key),
+        order: Vec::new(),
+        clips: Vec::new(),
+        language: None,
+        document_revision: (1, 1),
+        tags: None,
+        kit: key.0,
+    });
     h.ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<std::collections::HashSet<(String, String)>>(players_id())
-            .insert(("other".to_owned(), "other".to_owned()));
-        data.insert_temp(clip_selection_id("other", "other"), "clip".to_owned());
-        data.insert_temp(clip_region_id("other"), ("clip".to_owned(), 0.25, 0.75));
+        data.insert_temp(selection_id_for("test", other), "other clip".to_owned());
+        data.insert_temp(clip_region_id(other), ("other clip".to_owned(), 0.25, 0.75));
+        data.insert_temp(deck_id(PLAYER_KEY), deck(PLAYER_KEY));
+        data.insert_temp(deck_id(other), deck(other));
     });
     let other_kept = |h: &Harness| {
         h.ctx.data(|data| {
             (
-                data.get_temp::<String>(clip_selection_id("other", "other"))
-                    .is_some(),
-                data.get_temp::<(String, f64, f64)>(clip_region_id("other"))
-                    .is_some(),
+                data.get_temp::<String>(selection_id_for("test", other)).as_deref() == Some("other clip"),
+                data.get_temp::<(String, f64, f64)>(clip_region_id(other))
+                    == Some(("other clip".to_owned(), 0.25, 0.75)),
             )
         })
     };
 
-    forget_closed_players(&h.ctx, |tag_key| tag_key == "test" || tag_key == "other");
+    forget_closed_players(&h.ctx, |_, _| true);
     assert_eq!(kept(&h), (true, true), "an open tab's player was forgotten");
     assert_eq!(other_kept(&h), (true, true), "another open tab's player was forgotten");
 
-    forget_closed_players(&h.ctx, |tag_key| tag_key == "other");
+    forget_closed_players(&h.ctx, |kit, tag| (kit, tag) == other);
     assert_eq!(kept(&h), (false, false), "a closed tab's player was kept");
     assert_eq!(other_kept(&h), (true, true), "closing one tab forgot another tab's player");
+    h.ctx.data(|data| {
+        assert!(data.get_temp::<Arc<PlayerDeck>>(deck_id(PLAYER_KEY)).is_none());
+        assert!(data.get_temp::<Arc<PlayerDeck>>(deck_id(other)).is_some());
+    });
 }
 
 /// Stop clears the region as well as rewinding, from the button or Enter.
@@ -1745,11 +1764,11 @@ fn a_dialogue_row_plays_through_the_player() {
 #[test]
 fn a_clip_without_audio_still_supersedes_a_play_from_the_dialogue_or_mini_player() {
     let ctx = egui::Context::default();
-    let selection_id = clip_selection_id("dialogue", "test");
+    let selection_id = selection_id_for("dialogue", PLAYER_KEY);
     let silent = "ref:1:silent";
     let deck = PlayerDeck {
         selection_id,
-        region_id: clip_region_id("test"),
+        region_id: clip_region_id(PLAYER_KEY),
         order: vec![0, 1],
         clips: vec![("ref:0:old".to_owned(), Some(start("old"))), (silent.to_owned(), None)],
         language: None,
@@ -1766,6 +1785,7 @@ fn a_clip_without_audio_still_supersedes_a_play_from_the_dialogue_or_mini_player
         } else {
             let mut sinks = EditSinks::default();
             let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
+            edit.kit = PLAYER_KEY.0;
             edit.sound.requests = requests;
             let clips =
                 [PlayerClip { id: silent.to_owned(), name: "silent".to_owned(), group: None, duration: None }];
@@ -1784,10 +1804,10 @@ fn a_clip_without_audio_still_supersedes_a_play_from_the_dialogue_or_mini_player
 #[test]
 fn the_mini_player_plays_the_clip_it_skips_to() {
     let ctx = egui::Context::default();
-    let selection_id = clip_selection_id("sound", "test");
+    let selection_id = selection_id_for("sound", PLAYER_KEY);
     let deck = PlayerDeck {
         selection_id,
-        region_id: clip_region_id("test"),
+        region_id: clip_region_id(PLAYER_KEY),
         order: vec![0, 1],
         clips: vec![("a".to_owned(), Some(start("first"))), ("b".to_owned(), Some(start("second")))],
         language: None,
@@ -1821,8 +1841,8 @@ fn a_deck_is_of_the_source_it_was_built_from() {
     let kit = kit_reader(&root, GameId::Halo3);
     let again = kit_reader(&root, GameId::Halo3);
     let deck = PlayerDeck {
-        selection_id: clip_selection_id("sound", "test"),
-        region_id: clip_region_id("test"),
+        selection_id: selection_id_for("sound", PLAYER_KEY),
+        region_id: clip_region_id(PLAYER_KEY),
         order: Vec::new(),
         clips: Vec::new(),
         language: None,

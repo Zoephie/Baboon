@@ -118,19 +118,20 @@ impl Baboon {
         // are reaped even when idle.
         // Playback carries on in another tab, under the mini player, and is
         // disposed of once its tab is closed, whichever way that happened.
-        // Checked against the open tabs rather than hooked into each close
-        // path, so a close confirmed after the save prompt counts and a
-        // cancelled one does not.
+        // Committed closes clear auditions immediately. Reconcile against the
+        // open tabs here as well for layout and document changes.
         let kits = &self.model.kits;
-        self.audio.follow_tabs(|owner| {
+        let is_open = |kit_id, key: &str| {
             kits.iter()
-                .find(|kit| kit.id == owner.kit)
-                .is_some_and(|kit| kit.open_tabs.contains(&owner.key))
-        });
-        // And the players forget what they kept for a tab that is gone.
-        crate::app::editor::forget_closed_players(ctx, |tag_key| {
-            kits.iter()
-                .any(|kit| kit.open_tabs.iter().any(|key| key == tag_key))
+                .find(|kit| kit.id == kit_id)
+                .is_some_and(|kit| kit.open_tabs.iter().any(|tab| tab == key))
+        };
+        let is_open_in_any_kit = |key: &str| {
+            kits.iter().any(|kit| kit.open_tabs.iter().any(|tab| tab == key))
+        };
+        self.audio.follow_tabs(|owner| is_open(owner.kit, &owner.key));
+        crate::app::editor::forget_closed_audition_players(ctx, |kit, key| {
+            kit.map_or_else(|| is_open_in_any_kit(key), |kit| is_open(kit, key))
         });
         // Each play carries where its own tab's sound is read from; the active
         // kit would be the wrong one whenever a pane of a second kit is open.

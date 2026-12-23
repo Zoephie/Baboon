@@ -103,13 +103,13 @@ fn track_height(channels: Option<u16>) -> f32 {
 fn draw_clip_selector(
     ui: &mut Ui,
     id_salt: &str,
-    tag_key: &str,
+    key: PlayerKey<'_>,
     clips: &[PlayerClip],
     order: &[usize],
     selected: usize,
     width: f32,
 ) -> Option<usize> {
-    let popup_id = ui.make_persistent_id(("clip_player_combo", id_salt, tag_key));
+    let popup_id = ui.make_persistent_id(("clip_player_combo", id_salt, key));
     let title = clips
         .get(selected)
         .map(clip_title)
@@ -174,12 +174,13 @@ pub(super) fn draw_clip_player(
     languages: &[LanguageChoice],
     play: &mut dyn FnMut(usize) -> Option<ClipStart>,
 ) -> usize {
-    register_player(ui.ctx(), id_salt, edit.tag_key);
+    let key = player_key(edit);
+    register_player(ui.ctx(), id_salt, key);
     // Whether a text field had the keyboard as the frame began. Asked after
     // the transport row is drawn, the answer misses an Enter that confirmed a
     // typed volume or speed: the box gives the keyboard up while handling it.
     let keyboard_busy = ui.ctx().egui_wants_keyboard_input();
-    let selection_id = clip_selection_id(id_salt, edit.tag_key);
+    let selection_id = selection_id_for(id_salt, key);
     let stored = ui.data(|data| data.get_temp::<String>(selection_id));
     // Listed, stepped through and defaulted in display order: groups as the
     // tag has them, names numerically within each (1, 2 … 10, not 1, 10, 2).
@@ -276,7 +277,7 @@ pub(super) fn draw_clip_player(
                     .clamp(160.0, 360.0),
             };
             if let Some(index) =
-                draw_clip_selector(ui, id_salt, edit.tag_key, clips, &order, selected, width)
+                draw_clip_selector(ui, id_salt, key, clips, &order, selected, width)
             {
                 choose = Some(index);
             }
@@ -332,7 +333,7 @@ pub(super) fn draw_clip_player(
         }
         let width = (ui.available_width() - 90.0).clamp(160.0, 420.0);
         if let Some(index) =
-            draw_clip_selector(ui, id_salt, edit.tag_key, clips, &order, selected, width)
+            draw_clip_selector(ui, id_salt, key, clips, &order, selected, width)
         {
             choose = Some(index);
         }
@@ -368,8 +369,8 @@ pub(super) fn draw_clip_player(
     // Changing clip while this tab's sound plays carries on with the new one.
     if let Some(index) = choose.filter(|index| *index != selected) {
         // A region belongs to the clip it was drawn on.
-        if stored_region(ui, edit.tag_key, &clips[selected].id).is_some() {
-            ui.data_mut(|data| data.remove::<(String, f64, f64)>(clip_region_id(edit.tag_key)));
+        if stored_region(ui, key, &clips[selected].id).is_some() {
+            ui.data_mut(|data| data.remove::<(String, f64, f64)>(clip_region_id(key)));
             edit.sound.requests
                 .push_for_clip(SoundAction::SetRegion(None), clips[selected].id.clone());
         }
@@ -392,7 +393,7 @@ pub(super) fn draw_clip_player(
     // changed.
     let wanted = match preview.as_ref().map(|preview| &preview.state) {
         None => true,
-        Some(PreviewState::Failed(_)) => preview_due_again(ui, edit.tag_key, edit.document_revision),
+        Some(PreviewState::Failed(_)) => preview_due_again(ui, key, edit.document_revision),
         Some(PreviewState::Pending | PreviewState::Ready(_)) => false,
     };
     if loaded.is_none() && wanted {
@@ -460,7 +461,7 @@ pub(super) fn draw_clip_player(
 
     // The region and the status; without a header, the transport, time,
     // zoom, volume and speed too.
-    let has_region = stored_region(ui, edit.tag_key, &clip.id).is_some();
+    let has_region = stored_region(ui, key, &clip.id).is_some();
     if !in_header || has_region || edit.sound.status.is_some() {
         ui.horizontal(|ui| {
             if !in_header {
@@ -472,7 +473,7 @@ pub(super) fn draw_clip_player(
                 draw_play_time(ui, position, duration);
                 if let (Some(waveform), Some(duration)) = (waveform.as_ref(), duration) {
                     let min_span = min_view_span(Some(waveform.clip().sample_rate), track_width);
-                    let view = load_view(ui, edit.tag_key, &clip.id, duration, min_span);
+                    let view = load_view(ui, key, &clip.id, duration, min_span);
                     let around =
                         loaded.map_or(view.start + view.span / 2.0, |playback| playback.position);
                     let mut zoomed = None;
@@ -494,12 +495,12 @@ pub(super) fn draw_clip_player(
                         zoomed = Some(View::fit(duration));
                     }
                     if let Some(view) = zoomed {
-                        store_view(ui, edit.tag_key, &clip.id, view, duration);
+                        store_view(ui, key, &clip.id, view, duration);
                     }
                 }
             }
             // Read after Stop, which clears it.
-            if let Some((start, end)) = stored_region(ui, edit.tag_key, &clip.id) {
+            if let Some((start, end)) = stored_region(ui, key, &clip.id) {
                 ui.label(
                     RichText::new(format!(
                         "{} \u{2013} {} ({})",
@@ -595,8 +596,14 @@ impl PlayerDeck {
     }
 }
 
-pub(super) fn deck_id(tag_key: &str) -> egui::Id {
-    egui::Id::unique(("sound_player_deck", tag_key))
+pub(super) fn deck_id(key: PlayerKey<'_>) -> egui::Id {
+    egui::Id::unique(("sound_player_deck", key))
+}
+
+/// The mini player no longer needs the displaced voice's source handles,
+/// even if that voice's full player is hidden and won't draw again.
+pub(in crate::app) fn forget_audition_deck(ctx: &egui::Context, owner: &crate::app::audio::SoundOwner) {
+    ctx.data_mut(|data| data.remove::<std::sync::Arc<PlayerDeck>>(deck_id((Some(owner.kit), &owner.key))));
 }
 
 /// Keep the tab's [`PlayerDeck`] while its sound is the one loaded: built
@@ -615,15 +622,10 @@ fn publish_deck(
     if !card {
         return;
     }
-    let id = deck_id(edit.tag_key);
+    let key = player_key(edit);
+    let id = deck_id(key);
     if edit.sound.playback.is_none() {
-        // Only this workspace's deck: a same-named tab in another workspace
-        // may be the one playing.
-        ui.data_mut(|data| {
-            if data.get_temp::<std::sync::Arc<PlayerDeck>>(id).is_some_and(|deck| deck.belongs_to(edit.kit)) {
-                data.remove::<std::sync::Arc<PlayerDeck>>(id);
-            }
-        });
+        ui.data_mut(|data| data.remove::<std::sync::Arc<PlayerDeck>>(id));
         return;
     }
     let fresh = ui
@@ -640,8 +642,8 @@ fn publish_deck(
         return;
     }
     let deck = PlayerDeck {
-        selection_id: clip_selection_id(id_salt, edit.tag_key),
-        region_id: clip_region_id(edit.tag_key),
+        selection_id: selection_id_for(id_salt, key),
+        region_id: clip_region_id(key),
         order: order.to_vec(),
         clips: clips
             .iter()

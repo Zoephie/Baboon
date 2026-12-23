@@ -78,7 +78,7 @@ pub(super) fn draw_zoom_menu(
         return;
     };
     let min_span = min_view_span(Some(waveform.clip().sample_rate), track_width).min(duration);
-    let view = load_view(ui, edit.tag_key, clip_id, duration, min_span);
+    let view = load_view(ui, player_key(edit), clip_id, duration, min_span);
     let around = loaded.map_or(view.start + view.span / 2.0, |playback| playback.position);
     let whole = view.whole(duration);
     let closest = view.span <= min_span + 1e-9;
@@ -136,7 +136,7 @@ pub(super) fn draw_zoom_menu(
         });
     });
     if let Some(view) = zoomed {
-        store_view(ui, edit.tag_key, clip_id, view, duration);
+        store_view(ui, player_key(edit), clip_id, view, duration);
     }
 }
 
@@ -204,8 +204,13 @@ pub(in crate::app::editor) fn take_button_marks(ctx: &egui::Context) -> Vec<(Str
 
 /// Where a tab's player keeps the id of its selected clip. Not tied to the
 /// widget's place in the layout: the tab and the player are what it belongs to.
+pub(super) fn selection_id_for(id_salt: &str, key: PlayerKey<'_>) -> egui::Id {
+    egui::Id::unique(("clip_player_selection", id_salt, key))
+}
+
+#[cfg(test)]
 pub(in crate::app::editor) fn clip_selection_id(id_salt: &str, tag_key: &str) -> egui::Id {
-    egui::Id::unique(("clip_player_selection", id_salt, tag_key))
+    selection_id_for(id_salt, (None, tag_key))
 }
 
 /// Select clip `index` in the player `id_salt` of this tab and play it — for a
@@ -221,7 +226,10 @@ pub(in crate::app::editor::sound) fn play_clip_now(
     let Some(clip) = clips.get(index) else {
         return;
     };
-    select_clip(ctx, &mut edit.sound.requests, clip_selection_id(id_salt, edit.tag_key), &clip.id);
+    let key = player_key(edit);
+    register_player(ctx, id_salt, key);
+    let selection = selection_id_for(id_salt, key);
+    select_clip(ctx, &mut edit.sound.requests, selection, &clip.id);
     queue_play(edit, clips, index, play);
 }
 
@@ -309,8 +317,9 @@ pub(super) fn clip_title(clip: &PlayerClip) -> String {
 
 /// Stop and rewind, clearing the region on `clip`: a stop starts over.
 pub(super) fn stop(ui: &Ui, edit: &mut FieldEditContext<'_>, clip: &str) {
-    if stored_region(ui, edit.tag_key, clip).is_some() {
-        ui.data_mut(|data| data.remove::<(String, f64, f64)>(clip_region_id(edit.tag_key)));
+    let key = player_key(edit);
+    if stored_region(ui, key, clip).is_some() {
+        ui.data_mut(|data| data.remove::<(String, f64, f64)>(clip_region_id(key)));
         edit.sound.requests
             .push_for_clip(SoundAction::SetRegion(None), clip.to_owned());
     }
@@ -355,7 +364,7 @@ pub(super) fn request_preview(
 ) {
     let (document, revision) = edit.document_revision;
     ui.data_mut(|data| {
-        data.get_temp_mut_or_default::<PreviewsAsked>(previews_asked_id(edit.tag_key))
+        data.get_temp_mut_or_default::<PreviewsAsked>(previews_asked_id(player_key(edit)))
             .insert(document, revision);
     });
     if let Some(start) = play(index) {

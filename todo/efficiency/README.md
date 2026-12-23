@@ -103,7 +103,11 @@ For E1–E11, track completion separately:
 - [ ] E7 shaders and pipelines
 - [ ] E8 frame resources
 - [ ] E9 simulation and frame CPU
-- [ ] E10 audio
+- [ ] E10 audio — [measurements and remaining limits](progress.md#audio-read-ahead-and-retirement)
+  - [x] Bound queued recording lookahead, coalesce shared decodes and cancel withdrawn work.
+  - [x] Verify seek, region wrap, simultaneous owners, close, reload and inactive PCM release on seven MCC kits.
+  - [x] Exercise the render ring and endpoint reset with a device-free consumer; check real scene loops and missing media.
+  - [ ] Measure physical endpoint timing and per-codec scratch/peak allocation. Individual recordings still decode whole.
 - [ ] E11 supporting libraries and tools
 
 ## 6. Reduce Baboon's incremental editor cost

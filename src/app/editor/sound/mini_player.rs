@@ -97,7 +97,7 @@ pub(in crate::app) fn draw_sound_mini_player(cx: &Ctx<'_>, audio: &AudioState) {
 
     // The tab's clips, when its player left them, and which one plays.
     let deck = ctx
-        .data(|data| data.get_temp::<Arc<PlayerDeck>>(deck_id(&owner.key)))
+        .data(|data| data.get_temp::<Arc<PlayerDeck>>(deck_id((Some(owner.kit), &owner.key))))
         .filter(|deck| deck.belongs_to(Some(owner.kit)));
     let current = deck.as_ref().and_then(|deck| {
         let id = playback.clip.as_deref()?;

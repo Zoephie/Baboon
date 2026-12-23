@@ -230,6 +230,119 @@ fn play(source: ClipSource) -> SoundAction {
 }
 
 #[test]
+fn reentering_audition_cancels_the_pending_idle_sweep() {
+    let ctx = egui::Context::default();
+    let mut audio = AudioState::default();
+    let tab = owner(3, "file:idle.sound");
+    for _ in 0..2 {
+        SoundRequests::new(&mut audio.pending, Some(tab.clone())).preview_clip(play(tone("idle", 1024)), "clip".into());
+        audio.process(&ctx);
+        audio.wait_for_audio_jobs();
+        assert!(audio.release_at.is_none());
+        assert_eq!(scene::library(&ctx).stats().decodes, 1);
+        audio.follow_tabs(|_| false);
+        assert!(audio.release_at.is_some());
+    }
+    audio.release_at = Some(std::time::Instant::now());
+    audio.process(&ctx);
+    assert!(audio.release_at.is_none());
+    let library = scene::library(&ctx);
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while library.stats().cached_bytes != 0 {
+        assert!(std::time::Instant::now() < until, "unused PCM was not released");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn committed_close_clears_only_that_tabs_audition_before_a_reopen() {
+    let mut app = crate::app::Baboon::for_test();
+    let ctx = app.egui_ctx.clone();
+    let key = "file:shared.sound";
+    let a = SoundOwner { kit: app.model.active_kit_id(), key: key.to_owned() };
+    app.kit_and_view(0).open_tag_pane(key);
+    let b = SoundOwner { kit: app.add_kit(), key: key.to_owned() };
+    app.kit_and_view(1).open_tag_pane(key);
+    app.audio.silent_output = true;
+
+    for tab in [&a, &b] {
+        let mut requests = SoundRequests::new(&mut app.audio.pending, Some(tab.clone()));
+        requests.push_for_clip(SoundAction::SetRegion(Some((0.2, 0.8))), "clip".into());
+        requests.preview_clip(play(tone("shared", 1000)), "clip".into());
+    }
+    SoundRequests::new(&mut app.audio.pending, Some(b.clone()))
+        .play_clip(play(tone("shared", 1000)), "clip".into());
+    app.audio.process(&ctx);
+    app.audio.wait_for_audio_jobs();
+    let shared = app.audio.preview_waveform(Some(&a), Some("clip")).unwrap();
+    assert!(Arc::ptr_eq(&shared, &app.audio.preview_waveform(Some(&b), Some("clip")).unwrap()));
+    let retained = Arc::downgrade(&shared);
+    drop(shared);
+
+    SoundRequests::new(&mut app.audio.pending, Some(a.clone()))
+        .play_clip(play(tone("replacement", 2000)), "clip".into());
+    let request = app.audio.pending.pop_front().unwrap();
+    app.audio.process_request(request, &ctx);
+    SoundRequests::new(&mut app.audio.pending, Some(a.clone())).push_back(SoundAction::Stop);
+    SoundRequests::new(&mut app.audio.pending, Some(b.clone())).push_back(SoundAction::Seek(0.4));
+
+    app.close_tab_without_history_in(0, key);
+    assert!(app.audio.play.is_none());
+    assert!(app.audio.preview_for(&a).is_none());
+    assert!(!app.audio.regions.contains_key(&a));
+    assert_eq!(app.audio.status_text(), None);
+    assert_eq!(app.audio.pending.len(), 1);
+    assert!(app.audio.preview_for(&b).is_some());
+    assert!(app.audio.regions.contains_key(&b));
+    assert!(app.audio.playback(Some(&b)).unwrap().playing);
+    assert!(retained.upgrade().is_some(), "the surviving owner still holds its summary");
+
+    let mut drawn_before_close = VecDeque::new();
+    SoundRequests::new(&mut drawn_before_close, Some(a.clone()))
+        .play_clip(play(tone("stale", 1000)), "clip".into());
+    app.apply_audio_command(AudioCommand::Queue(drawn_before_close));
+    assert_eq!(app.audio.pending.len(), 1);
+
+    app.kit_and_view(0).open_tag_pane(key);
+    app.audio.process(&ctx);
+    app.audio.wait_for_audio_jobs();
+    assert!(app.audio.preview_for(&a).is_none(), "the old decode reached the reopened tab");
+    assert_eq!(app.audio.playback(Some(&b)).unwrap().position, 0.4);
+}
+
+#[test]
+fn removing_a_kit_releases_its_voice_and_leaves_the_other_kits_preview() {
+    let mut app = crate::app::Baboon::for_test();
+    let ctx = app.egui_ctx.clone();
+    let key = "file:shared.sound";
+    let a = SoundOwner { kit: app.model.active_kit_id(), key: key.to_owned() };
+    app.kit_and_view(0).open_tag_pane(key);
+    let b = SoundOwner { kit: app.add_kit(), key: key.to_owned() };
+    app.kit_and_view(1).open_tag_pane(key);
+    app.audio.silent_output = true;
+
+    SoundRequests::new(&mut app.audio.pending, Some(a.clone()))
+        .play_clip(play(tone("a", 1000)), "clip".into());
+    // Labels do not identify decoded audio. Use different PCM here so
+    // removing A should release its waveform even though B remains open.
+    SoundRequests::new(&mut app.audio.pending, Some(b.clone()))
+        .preview_clip(play(tone("b", 2000)), "clip".into());
+    app.audio.process(&ctx);
+    app.audio.wait_for_audio_jobs();
+    assert!(app.audio.playback(Some(&a)).unwrap().playing, "the background kit stays audible");
+    app.move_tab_to_window(a.kit, key, None);
+    assert!(app.audio.playback(Some(&a)).unwrap().playing, "moving the tab keeps its voice");
+    let waveform = Arc::downgrade(&app.audio.playback(Some(&a)).unwrap().waveform);
+
+    app.remove_kit(a.kit);
+    assert!(app.audio.now_playing().is_none());
+    assert!(app.audio.preview_for(&a).is_none());
+    assert!(app.audio.status_text().is_none());
+    assert!(waveform.upgrade().is_none());
+    assert!(app.audio.preview_for(&b).is_some());
+}
+
+#[test]
 fn seek_queued_after_play_becomes_its_start_and_stays_inside_its_region() {
     let ctx = egui::Context::default();
     let a = owner(1, "file:a.sound");

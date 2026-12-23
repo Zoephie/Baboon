@@ -492,9 +492,9 @@ pub(super) fn page_state(ui: &Ui, edit: &FieldEditContext<'_>) -> Arc<Mutex<Page
 
 /// Let go of the recordings of every closed tab, which hold its source open,
 /// once `is_open` says the tab is gone.
-pub(super) fn forget_closed_pages(ctx: &egui::Context, is_open: impl Fn(&str) -> bool) {
+pub(super) fn forget_closed_pages(ctx: &egui::Context, is_open: impl Fn(Option<KitId>, &str) -> bool) {
     ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<PageSounds>(page_sounds_id()).retain(|(_, key, _)| is_open(key));
+        data.get_temp_mut_or_default::<PageSounds>(page_sounds_id()).retain(|(kit, key, _)| is_open(*kit, key));
     });
 }
 
@@ -540,7 +540,7 @@ pub(super) fn page_recordings(
             Err(LoadError::Cancelled) => None,
         };
         // The tab's deck was made while its clips had nothing to play.
-        ui.data_mut(|data| data.remove::<Arc<PlayerDeck>>(deck_id(edit.tag_key)));
+        ui.data_mut(|data| data.remove::<Arc<PlayerDeck>>(deck_id((edit.kit, edit.tag_key))));
     }
     if let Some(found) = &page.found {
         return found.clone();

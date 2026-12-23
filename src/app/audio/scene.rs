@@ -640,6 +640,7 @@ enum Message {
     Pin(Option<PlaybackKey>),
     /// FMOD or Wwise files changed; none named: any may have.
     BanksChanged(Vec<PathBuf>),
+    ReleaseUnused,
     RetryOutput,
     End,
 }
@@ -676,6 +677,8 @@ struct HubInner {
     /// Tests: the worlds playing, their owners, and the frames consumed.
     #[cfg(test)]
     played: (usize, usize, u64),
+    #[cfg(test)]
+    output_counts: (u64, u64, usize),
 }
 
 impl HubInner {
@@ -692,6 +695,8 @@ impl HubInner {
             paced: false,
             #[cfg(test)]
             played: (0, 0, 0),
+            #[cfg(test)]
+            output_counts: (0, 0, 0),
         }
     }
 
@@ -890,6 +895,24 @@ pub(in crate::app) fn edit_prefs(ctx: &egui::Context, edit: impl FnOnce(&mut Sce
 /// uses the same ones. Its threads start with the first request.
 pub(in crate::app) fn library(ctx: &egui::Context) -> MediaLibrary {
     hub(ctx).with(|hub| hub.library.clone())
+}
+
+/// Audition-only sessions need not start the scene runtime. When it does
+/// run, let it handle the same one-shot deadline as the last scene close.
+pub(super) fn release_unused_auditions(ctx: &egui::Context) {
+    let library = hub(ctx).with(|hub| {
+        if matches!(hub.runtime, RuntimeLink::Running(_)) {
+            hub.send(Message::ReleaseUnused);
+            None
+        } else {
+            Some(hub.library.clone())
+        }
+    });
+    if let Some(library) = library {
+        crate::app::shell::worker::spawn_background("release inactive recordings", move || {
+            library.release_inactive();
+        });
+    }
 }
 
 /// The scene's status line, if it has one.
@@ -1604,6 +1627,8 @@ struct Runtime {
     retiring: Vec<WorldId>,
     /// When the last retire command was sent.
     retired_at: f64,
+    /// One idle cleanup after the mixer exits. A quick reopen cancels it.
+    release_at: Option<f64>,
     feedback: Vec<PlaybackFeedback>,
     /// When a page was last to be heard.
     heard_at: f64,
@@ -1637,6 +1662,7 @@ impl Runtime {
             outbox: Outbox::default(),
             retiring: Vec::new(),
             retired_at: 0.0,
+            release_at: None,
             feedback: Vec::new(),
             heard_at: 0.0,
             checked_at: None,
@@ -1681,7 +1707,10 @@ impl Runtime {
         }
         let playing = self.pages.iter().any(PageWorld::plays);
         let letting_go = self.device.is_some() || (self.pages.is_empty() && self.mixer.is_some());
-        (playing || letting_go).then_some(SLOW_TURN)
+        if playing || letting_go {
+            return Some(SLOW_TURN);
+        }
+        self.release_at.map(|at| Duration::from_secs_f64((at - self.started.elapsed().as_secs_f64()).max(0.0)))
     }
 
     /// One turn (module documentation). `false`: the app is done with it.
@@ -1714,6 +1743,11 @@ impl Runtime {
                 Message::RetryOutput => {
                     self.recovery.rearm();
                     self.checked_at = None;
+                }
+                Message::ReleaseUnused => {
+                    if self.mixer.is_none() && self.pages.is_empty() {
+                        self.release_at = Some(now);
+                    }
                 }
                 Message::End => return false,
             }
@@ -2105,7 +2139,18 @@ impl Runtime {
     /// and its threads go too.
     fn let_go(&mut self, now: f64) {
         let ended = self.pages.is_empty() && self.retiring.is_empty() && self.outbox.is_empty();
-        if !ended || self.mixer.is_none() || now - self.retired_at <= RETIRE_LINGER_SECONDS {
+        if !ended {
+            self.release_at = None;
+            return;
+        }
+        if self.mixer.is_none() {
+            if self.release_at.is_some_and(|at| now >= at) {
+                self.release_at = None;
+                self.library.release_inactive();
+            }
+            return;
+        }
+        if now - self.retired_at <= RETIRE_LINGER_SECONDS {
             return;
         }
         self.detach();
@@ -2114,6 +2159,7 @@ impl Runtime {
             self.paced = None;
         }
         self.mixer = None;
+        self.release_at = Some(now + OUTPUT_IDLE_SECONDS);
         self.outbox.clear();
         self.recovery = OutputRecovery::default();
     }
@@ -2173,9 +2219,17 @@ impl Runtime {
         #[cfg(test)]
         {
             let playing: Vec<&SoundWorld> = self.pages.iter().filter(|page| page.plays()).filter_map(|page| page.world.as_ref()).collect();
-            let frames = self.mixer.as_ref().map_or(0, |mixer| mixer.control.progress().consumed_frames);
+            let progress = self.mixer.as_ref().map(|mixer| (mixer.control.progress(), mixer.output.ready_frames()));
+            let frames = progress.as_ref().map_or(0, |(progress, _)| progress.consumed_frames);
             let played = (playing.len(), playing.iter().map(|world| world.plan().owners.len()).sum(), frames);
-            self.hub.with(|hub| hub.played = played);
+            self.hub.with(|hub| {
+                hub.played = played;
+                if let Some((p, ready)) = progress {
+                    hub.output_counts = (p.underruns, p.underrun_frames, ready);
+                } else {
+                    hub.output_counts.2 = 0;
+                }
+            });
         }
         if wake {
             answer(&self.ctx);
@@ -2260,6 +2314,13 @@ impl SceneAudio {
     pub(super) fn benchmark_media(&self) -> blam_audio::media::MediaStats {
         let library = self.hub.as_ref().map(|hub| hub.with(|hub| hub.library.clone()));
         library.map(|library| library.stats()).unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(super) fn benchmark_pressure(&self) -> (blam_audio::media::library::MediaPressure, (u64, u64, usize)) {
+        let Some(hub) = &self.hub else { return Default::default() };
+        let (library, counts) = hub.with(|hub| (hub.library.clone(), hub.output_counts));
+        (library.pressure(), counts)
     }
 }
 
@@ -3115,6 +3176,31 @@ mod tests {
         let hub = hub(&ctx);
         let library = library(&ctx);
         Runtime::new(ctx, hub, SceneSoundPrefs::default(), library)
+    }
+
+    #[test]
+    fn last_scene_sweeps_inactive_pcm_after_the_reopen_grace_period() {
+        use blam_audio::media::ClipState;
+        use blam_sim::sound::sound_media::{MediaRef, PlannedMedia};
+        let mut runtime = runtime();
+        runtime.library = MediaLibrary::new(LibraryConfig { workers: 0, budget: 1 << 20 });
+        runtime.mixer = Some(Mixer::start(runtime.library.clone()));
+        let tone = |frames| PlannedMedia {
+            media: Arc::new(MediaRef::synthetic("idle", frames, 1, MIX_RATE, 440.0)), localized: None,
+        };
+        let ClipState::Ready(audition) = runtime.library.clip(&tone(1024), None) else { panic!("missing audition") };
+        drop(runtime.library.clip(&tone(2048), None));
+        runtime.let_go(1.0);
+        assert!(runtime.mixer.is_none());
+        assert!(runtime.wait().is_some());
+        runtime.let_go(OUTPUT_IDLE_SECONDS);
+        assert_eq!(runtime.library.stats().cached_bytes, 6144);
+        runtime.let_go(1.0 + OUTPUT_IDLE_SECONDS);
+        assert_eq!(runtime.library.stats().cached_bytes, 2048);
+        assert_eq!(audition.frames, 1024);
+        assert!(runtime.wait().is_none());
+        drop(audition);
+        assert_eq!(runtime.library.release_inactive(), 2048);
     }
 
     fn plan(id: u64, game: GameId) -> Arc<SoundPlan> {

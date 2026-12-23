@@ -1,6 +1,14 @@
 //! The timeline's stored view and region per clip, and the per-tag ids the player keeps its state under.
 
 use super::*;
+use crate::app::kits::kit::KitId;
+
+/// A player's state follows its tab across layouts and windows.
+pub(in crate::app::editor::sound) type PlayerKey<'a> = (Option<KitId>, &'a str);
+
+pub(super) fn player_key<'a>(edit: &FieldEditContext<'a>) -> PlayerKey<'a> {
+    (edit.kit, edit.tag_key)
+}
 
 /// The part of a clip the timeline shows, in seconds. `follow` pages it
 /// along with the playhead while playing; panning or zooming by hand turns
@@ -55,16 +63,16 @@ impl View {
 /// document's id: two workspaces can have the same tag open.
 pub(super) type PreviewsAsked = std::collections::HashMap<u64, u64>;
 
-pub(super) fn previews_asked_id(tag_key: &str) -> egui::Id {
-    egui::Id::unique(("clip_player_previews_asked", tag_key))
+pub(super) fn previews_asked_id(key: PlayerKey<'_>) -> egui::Id {
+    egui::Id::unique(("clip_player_previews_asked", key))
 }
 
 /// Whether a preview that failed is to be asked for again: the document was
 /// edited or reimported since, or the kit's files changed
 /// ([`forget_unplayable_previews`]).
-pub(super) fn preview_due_again(ui: &Ui, tag_key: &str, (document, revision): (u64, u64)) -> bool {
+pub(super) fn preview_due_again(ui: &Ui, key: PlayerKey<'_>, (document, revision): (u64, u64)) -> bool {
     ui.data_mut(|data| {
-        let asked = data.get_temp_mut_or_default::<PreviewsAsked>(previews_asked_id(tag_key));
+        let asked = data.get_temp_mut_or_default::<PreviewsAsked>(previews_asked_id(key));
         asked.get(&document) != Some(&revision)
     })
 }
@@ -76,63 +84,61 @@ pub(super) fn preview_due_again(ui: &Ui, tag_key: &str, (document, revision): (u
 /// being opened again.
 pub(in crate::app) fn forget_unplayable_previews(ctx: &egui::Context) {
     ctx.data_mut(|data| {
-        let tag_keys: Vec<String> = data
-            .get_temp_mut_or_default::<HashSet<(String, String)>>(players_id())
-            .iter()
-            .map(|(_, tag_key)| tag_key.clone())
-            .collect();
-        for tag_key in &tag_keys {
-            data.remove::<PreviewsAsked>(previews_asked_id(tag_key));
+        let players = data.get_temp_mut_or_default::<HashSet<RegisteredPlayer>>(players_id());
+        let ids: Vec<_> = players.iter().map(|(_, kit, tag)| previews_asked_id((*kit, tag))).collect();
+        for id in ids {
+            data.remove::<PreviewsAsked>(id);
         }
     });
 }
 
-pub(super) fn was_playing_id(tag_key: &str) -> egui::Id {
-    egui::Id::unique(("clip_player_was_playing", tag_key))
+pub(super) fn was_playing_id(key: PlayerKey<'_>) -> egui::Id {
+    egui::Id::unique(("clip_player_was_playing", key))
 }
 
-pub(super) fn drag_anchor_id(tag_key: &str) -> egui::Id {
-    egui::Id::unique(("clip_player_drag_anchor", tag_key))
+pub(super) fn drag_anchor_id(key: PlayerKey<'_>) -> egui::Id {
+    egui::Id::unique(("clip_player_drag_anchor", key))
 }
 
 /// Whether the lanes drag under way has gone far enough across to draw a
 /// region.
-pub(super) fn drag_widened_id(tag_key: &str) -> egui::Id {
-    egui::Id::unique(("clip_player_drag_widened", tag_key))
+pub(super) fn drag_widened_id(key: PlayerKey<'_>) -> egui::Id {
+    egui::Id::unique(("clip_player_drag_widened", key))
 }
 
 /// Whether the press held on the timeline scrubs (`true`) or selects.
-pub(super) fn scrub_gesture_id(tag_key: &str) -> egui::Id {
-    egui::Id::unique(("clip_player_scrub_gesture", tag_key))
+pub(super) fn scrub_gesture_id(key: PlayerKey<'_>) -> egui::Id {
+    egui::Id::unique(("clip_player_scrub_gesture", key))
 }
 
-/// Every player drawn, as (player, tab), so a closed tab's can be forgotten.
-pub(super) fn players_id() -> egui::Id {
+/// Every player drawn, as (player salt, kit, tag), so a closed tab's can be forgotten.
+type RegisteredPlayer = (String, Option<KitId>, String);
+
+fn players_id() -> egui::Id {
     egui::Id::unique("clip_players")
 }
 
-pub(super) fn register_player(ctx: &egui::Context, id_salt: &str, tag_key: &str) {
+pub(super) fn register_player(ctx: &egui::Context, id_salt: &str, (kit, tag): PlayerKey<'_>) {
     ctx.data_mut(|data| {
         // Looked up by borrowed names: this runs for every player drawn,
         // every frame, and is almost always already there.
-        let players = data.get_temp_mut_or_default::<HashSet<(String, String)>>(players_id());
-        if !players.iter().any(|(salt, key)| salt == id_salt && key == tag_key) {
-            players.insert((id_salt.to_owned(), tag_key.to_owned()));
+        let players = data.get_temp_mut_or_default::<HashSet<RegisteredPlayer>>(players_id());
+        if !players.iter().any(|(salt, owner, key)| salt == id_salt && *owner == kit && key == tag) {
+            players.insert((id_salt.to_owned(), kit, tag.to_owned()));
         }
     });
 }
 
-/// Forget what each closed tab's player kept — its selection, region, view
-/// and the rest — once `is_open` says the tab is gone. Run every frame,
-/// like the audio state's own check, so every way a tab closes counts.
-pub(in crate::app) fn forget_closed_players(ctx: &egui::Context, is_open: impl Fn(&str) -> bool) {
+/// Forget each closed tab's selection, region, view and deck. Called on
+/// committed close and during reconciliation with the open tabs.
+pub(in crate::app) fn forget_closed_players(ctx: &egui::Context, is_open: impl Fn(Option<KitId>, &str) -> bool) {
     // Only the closed ones are copied out, not the whole set every frame.
     // `is_open` reads the app's kits, never the context, so it is safe to
     // call while the context's data is locked.
-    let closed: Vec<(String, String)> = ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<HashSet<(String, String)>>(players_id())
+    let closed: Vec<RegisteredPlayer> = ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<HashSet<RegisteredPlayer>>(players_id())
             .iter()
-            .filter(|(_, tag_key)| !is_open(tag_key))
+            .filter(|(_, kit, tag)| !is_open(*kit, tag))
             .cloned()
             .collect()
     });
@@ -140,31 +146,32 @@ pub(in crate::app) fn forget_closed_players(ctx: &egui::Context, is_open: impl F
         return;
     }
     ctx.data_mut(|data| {
-        for (id_salt, tag_key) in &closed {
-            data.remove::<String>(clip_selection_id(id_salt, tag_key));
-            data.remove::<(String, f64, f64)>(clip_region_id(tag_key));
-            data.remove::<(String, View)>(clip_view_id(tag_key));
-            data.remove::<PreviewsAsked>(previews_asked_id(tag_key));
-            data.remove::<bool>(was_playing_id(tag_key));
-            data.remove::<f64>(drag_anchor_id(tag_key));
-            data.remove::<bool>(scrub_gesture_id(tag_key));
-            data.remove::<bool>(drag_widened_id(tag_key));
-            data.remove::<std::sync::Arc<PlayerDeck>>(deck_id(tag_key));
+        for (id_salt, kit, tag) in &closed {
+            let key = (*kit, tag.as_str());
+            data.remove::<String>(selection_id_for(id_salt, key));
+            data.remove::<(String, f64, f64)>(clip_region_id(key));
+            data.remove::<(String, View)>(clip_view_id(key));
+            data.remove::<PreviewsAsked>(previews_asked_id(key));
+            data.remove::<bool>(was_playing_id(key));
+            data.remove::<f64>(drag_anchor_id(key));
+            data.remove::<bool>(scrub_gesture_id(key));
+            data.remove::<bool>(drag_widened_id(key));
+            data.remove::<std::sync::Arc<PlayerDeck>>(deck_id(key));
         }
-        let players = data.get_temp_mut_or_default::<HashSet<(String, String)>>(players_id());
+        let players = data.get_temp_mut_or_default::<HashSet<RegisteredPlayer>>(players_id());
         for player in &closed {
             players.remove(player);
         }
     });
 }
 
-pub(super) fn clip_view_id(tag_key: &str) -> egui::Id {
-    egui::Id::unique(("clip_player_view", tag_key))
+pub(super) fn clip_view_id(key: PlayerKey<'_>) -> egui::Id {
+    egui::Id::unique(("clip_player_view", key))
 }
 
 /// The view a tab's player has on `clip`: the whole clip until zoomed.
-pub(in crate::app::editor::sound) fn load_view(ui: &Ui, tag_key: &str, clip: &str, duration: f64, min_span: f64) -> View {
-    ui.data(|data| data.get_temp::<(String, View)>(clip_view_id(tag_key)))
+pub(in crate::app::editor::sound) fn load_view(ui: &Ui, key: PlayerKey<'_>, clip: &str, duration: f64, min_span: f64) -> View {
+    ui.data(|data| data.get_temp::<(String, View)>(clip_view_id(key)))
         .filter(|(view_clip, _)| view_clip == clip)
         .map(|(_, view)| view.clamped(duration, min_span))
         .unwrap_or_else(|| View::fit(duration))
@@ -174,12 +181,12 @@ pub(in crate::app::editor::sound) fn load_view(ui: &Ui, tag_key: &str, clip: &st
 /// clip shows by default, and a length not known yet (a referenced sound
 /// before its preview decodes) would otherwise be kept as a zero-length view
 /// that the real length later clamps to the narrowest zoom.
-pub(super) fn store_view(ui: &Ui, tag_key: &str, clip: &str, view: View, duration: f64) {
+pub(super) fn store_view(ui: &Ui, key: PlayerKey<'_>, clip: &str, view: View, duration: f64) {
     ui.data_mut(|data| {
         if duration <= 0.0 || view.whole(duration) {
-            data.remove::<(String, View)>(clip_view_id(tag_key));
+            data.remove::<(String, View)>(clip_view_id(key));
         } else {
-            data.insert_temp(clip_view_id(tag_key), (clip.to_owned(), view));
+            data.insert_temp(clip_view_id(key), (clip.to_owned(), view));
         }
     });
 }
@@ -195,13 +202,13 @@ pub(super) fn min_view_span(sample_rate: Option<u32>, width: f32) -> f64 {
 
 /// Where a tab's player keeps its region: the clip it is on, and its start
 /// and end in seconds.
-pub(super) fn clip_region_id(tag_key: &str) -> egui::Id {
-    egui::Id::unique(("clip_player_region", tag_key))
+pub(super) fn clip_region_id(key: PlayerKey<'_>) -> egui::Id {
+    egui::Id::unique(("clip_player_region", key))
 }
 
 /// The region a tab's player has on `clip`, if any.
-pub(super) fn stored_region(ui: &Ui, tag_key: &str, clip: &str) -> Option<(f64, f64)> {
-    ui.data(|data| data.get_temp::<(String, f64, f64)>(clip_region_id(tag_key)))
+pub(super) fn stored_region(ui: &Ui, key: PlayerKey<'_>, clip: &str) -> Option<(f64, f64)> {
+    ui.data(|data| data.get_temp::<(String, f64, f64)>(clip_region_id(key)))
         .filter(|(region_clip, _, _)| region_clip == clip)
         .map(|(_, start, end)| (start, end))
 }
