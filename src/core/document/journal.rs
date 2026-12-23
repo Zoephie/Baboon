@@ -74,6 +74,25 @@ impl StepState {
 /// Even a full 64-step stack can then retain only 4 MiB of these encodings.
 const MAX_CACHED_ENCODING: usize = 64 * 1024;
 
+/// The step serialized successfully, but does not fit the caller's budget.
+#[derive(Debug)]
+pub(crate) struct StepOverBudget;
+
+fn fit_encoding(
+    bytes: Option<Arc<Vec<u8>>>, byte_budget: usize,
+) -> Result<Option<Arc<Vec<u8>>>, StepOverBudget> {
+    if bytes.as_ref().is_some_and(|bytes| bytes.len() > byte_budget) {
+        return Err(StepOverBudget);
+    }
+    Ok(bytes)
+}
+
+#[derive(Default)]
+struct LargeEncoding {
+    len: usize,
+    bytes: Weak<Vec<u8>>,
+}
+
 /// Shared by the journal and its captures. Large encodings are owned only by
 /// the captures using them; a small edit to a large shared tag must not pin
 /// another copy of the entire tag for the lifetime of the step.
@@ -81,33 +100,39 @@ const MAX_CACHED_ENCODING: usize = 64 * 1024;
 struct StepCache {
     /// A small encoding, or `None` inside when the tag cannot be serialized.
     encoded: OnceLock<Option<Arc<Vec<u8>>>>,
-    /// Reuse a large encoding if another capture is still using it. The lock
-    /// also prevents concurrent captures from serializing this step together.
-    recent: Mutex<Weak<Vec<u8>>>,
+    /// Reuse a large encoding while another capture has it, and remember its
+    /// length once the bytes are gone. The lock serializes attempts per step.
+    recent: Mutex<LargeEncoding>,
 }
 
 impl StepCache {
-    fn bytes(&self, tag: &TagFile) -> Option<Arc<Vec<u8>>> {
+    fn bytes(
+        &self, byte_budget: usize, encode: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Result<Option<Arc<Vec<u8>>>, StepOverBudget> {
         if let Some(encoded) = self.encoded.get() {
-            return encoded.clone();
+            return fit_encoding(encoded.clone(), byte_budget);
         }
         let mut recent = self.recent.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(encoded) = self.encoded.get() {
-            return encoded.clone();
+            return fit_encoding(encoded.clone(), byte_budget);
         }
-        if let Some(encoded) = recent.upgrade() {
-            return Some(encoded);
+        // The tag is immutable, but the budget can change between captures.
+        if recent.len > byte_budget {
+            return Err(StepOverBudget);
         }
-        let encoded = tag.write_to_bytes().ok().map(Arc::new);
+        if let Some(encoded) = recent.bytes.upgrade() {
+            return Ok(Some(encoded));
+        }
+        let encoded = encode().map(Arc::new);
         match &encoded {
             Some(bytes) if bytes.capacity() > MAX_CACHED_ENCODING => {
-                *recent = Arc::downgrade(bytes);
+                *recent = LargeEncoding { len: bytes.len(), bytes: Arc::downgrade(bytes) };
             }
             _ => {
                 let _ = self.encoded.set(encoded.clone());
             }
         }
-        encoded
+        fit_encoding(encoded, byte_budget)
     }
 }
 
@@ -177,18 +202,24 @@ impl Snapshot {
         Self::with_id(id, StepState::Bytes(bytes), label)
     }
 
-    /// The bytes this step restores, for something that persists it (the
-    /// recovery file). Captures share an encoding while it is in use; only
-    /// small encodings stay cached with the step. `None` when the tag cannot
-    /// be serialized; such a step lives only in memory.
     pub(crate) fn bytes(&self) -> Option<Arc<Vec<u8>>> {
+        self.bytes_within(usize::MAX).ok().flatten()
+    }
+
+    /// The bytes this step restores, if they fit the remaining disk budget.
+    /// Captures share encodings in use; only small encodings stay cached.
+    /// `Ok(None)` is an unserializable step, which lives only in memory.
+    pub(crate) fn bytes_within(
+        &self, byte_budget: usize,
+    ) -> Result<Option<Arc<Vec<u8>>>, StepOverBudget> {
         match &self.state {
-            StepState::Bytes(bytes) => Some(Arc::clone(bytes)),
-            StepState::Tag(tag) => self.cache.bytes(tag),
+            StepState::Bytes(bytes) => fit_encoding(Some(Arc::clone(bytes)), byte_budget),
+            StepState::Tag(tag) => self.cache.bytes(byte_budget, || tag.write_to_bytes().ok()),
         }
     }
 
-    /// Whether [`Self::bytes`] is guaranteed to answer without serializing.
+    /// Whether [`Self::bytes_within`] is guaranteed to answer without
+    /// serializing, for any budget.
     pub(crate) fn has_bytes(&self) -> bool {
         match &self.state {
             StepState::Bytes(_) => true,
@@ -747,6 +778,29 @@ mod tests {
             let _ = doc.step(true, unparsed).unwrap().unwrap();
         }
         assert!(Arc::ptr_eq(&doc.share().0, &latest));
+    }
+
+    #[test]
+    fn an_oversized_encoding_keeps_only_its_length_and_retries_when_it_can_fit() {
+        let cache = StepCache::default();
+        let len = MAX_CACHED_ENCODING;
+        let encode = || {
+            let mut bytes = Vec::with_capacity(len * 2);
+            bytes.resize(len, 1);
+            Some(bytes)
+        };
+
+        assert!(matches!(cache.bytes(len - 1, encode), Err(StepOverBudget)));
+        assert!(cache.recent.lock().unwrap().bytes.upgrade().is_none());
+        assert!(matches!(
+            cache.bytes(len - 1, || panic!("the length is already known")),
+            Err(StepOverBudget),
+        ));
+
+        let bytes = cache.bytes(len, encode).unwrap().unwrap();
+        assert_eq!(bytes.len(), len, "the disk budget is based on length, not capacity");
+        let shared = cache.bytes(len, || panic!("the bytes are still live")).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&bytes, &shared));
     }
 
     #[test]

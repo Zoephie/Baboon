@@ -2,6 +2,9 @@
 //! It owns export transformation and file-output preparation; interactive UI and document lifecycle management belong elsewhere.
 
 use super::*;
+use blam_tags::bitmap::BitmapError;
+use blam_tags::io::atomic::{self, Commit};
+use std::io::BufWriter;
 
 pub(in crate::app) fn extract_bitmap_images(
     source: &TagSource,
@@ -59,7 +62,6 @@ pub(in crate::app) fn write_bitmap_images(
     fs::create_dir_all(output)?;
     let stem = tag_file_stem(entry);
     let mut count = 0usize;
-    let mut tiff = Vec::new();
     for (index, image) in bitmap.iter().enumerate() {
         let suffix = if bitmap.len() == 1 {
             String::new()
@@ -71,14 +73,20 @@ pub(in crate::app) fn write_bitmap_images(
             index,
             claimed,
         );
-        // Encoded first and swapped in whole: a failure mid-encode would
-        // otherwise leave a truncated TIFF over whatever was there.
-        tiff.clear();
-        image.write_tiff(&mut tiff)?;
-        crate::core::fs_atomic::write_atomic(&path, &tiff)?;
+        write_bitmap_tiff(&path, |writer| image.write_tiff(writer))?;
         count += 1;
     }
     Ok(count)
+}
+
+fn write_bitmap_tiff(
+    path: &Path,
+    encode: impl FnOnce(&mut BufWriter<fs::File>) -> Result<(), BitmapError>,
+) -> anyhow::Result<()> {
+    atomic::create_parent_dir(path)?;
+    // The TIFF encoder already buffers its output for seeking. Send those bytes
+    // to the staging file instead of copying them into a second full buffer.
+    atomic::replace_file(path, Commit::Rename, |writer| Ok(encode(writer)?), |_| Ok(()))
 }
 
 /// `<stem>.tif`: the name a bitmap tag's source image is written under.
@@ -169,6 +177,44 @@ pub(in crate::app) fn write_bitmap_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_bitmap_tiff_matches_the_buffered_encoding() {
+        let dir = crate::core::test_kits::guarded_temp_dir("bitmap-tiff");
+        let path = dir.path().join("image.tiff");
+        let plate = blam_tags::bitmap::ColorPlate {
+            width: 256,
+            height: 128,
+            rgba: [22, 56, 184, 93].repeat(256 * 128),
+        };
+        let mut expected = Vec::new();
+        plate.write_tiff(&mut expected).unwrap();
+        fs::write(&path, b"old image").unwrap();
+
+        write_bitmap_tiff(&path, |writer| plate.write_tiff(writer)).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn failed_staged_bitmap_tiff_preserves_the_existing_file() {
+        use std::io::Write as _;
+
+        let dir = crate::core::test_kits::guarded_temp_dir("bitmap-tiff-failure");
+        let path = dir.path().join("image.tiff");
+        fs::write(&path, b"old image").unwrap();
+
+        let error = write_bitmap_tiff(&path, |writer| {
+            writer.write_all(b"partial image")?;
+            writer.flush()?;
+            Err(BitmapError::Tiff("encode interrupted".into()))
+        })
+        .unwrap_err();
+
+        assert!(matches!(error.downcast_ref::<BitmapError>(), Some(BitmapError::Tiff(_))));
+        assert_eq!(fs::read(&path).unwrap(), b"old image");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     // Recovering a bitmap tag's source image to a folder the user picks.
     // `BLAM_TEST_HCEEK` names a Halo CE kit's `tags` folder.

@@ -2,6 +2,7 @@
 //! clearing stashed overlays.
 
 use super::*;
+use crate::core::document::journal::StepOverBudget;
 
 impl Baboon {
     /// This kit's project as it stands, or why one tag of it would not
@@ -494,15 +495,16 @@ impl HistoryCandidate<'_> {
         }
     }
 
-    fn encode(self) -> Option<HistoryStep> {
-        match self {
-            Self::Live(step) => Some(HistoryStep {
-                bytes: step.bytes()?,
+    fn encode(self, byte_budget: usize) -> Result<Option<HistoryStep>, StepOverBudget> {
+        Ok(match self {
+            Self::Live(step) => step.bytes_within(byte_budget)?.map(|bytes| HistoryStep {
+                bytes,
                 id: step.id,
                 label: step.label.clone(),
             }),
+            Self::Awaiting(step) if step.bytes.len() > byte_budget => return Err(StepOverBudget),
             Self::Awaiting(step) => Some(step.clone()),
-        }
+        })
     }
 }
 
@@ -540,7 +542,7 @@ fn capture_history(
                     let mut steps: Vec<_> = stack
                         .into_iter()
                         .rev()
-                        .filter_map(HistoryCandidate::encode)
+                        .filter_map(|step| step.encode(usize::MAX).ok().flatten())
                         .take(step_limit)
                         .collect();
                     steps.reverse();
@@ -579,12 +581,11 @@ fn capture_history(
             continue;
         }
         let (revision, stacks) = &trails[identity];
-        let Some(step) = stacks[stack][position].encode() else {
-            continue;
+        let step = match stacks[stack][position].encode(remaining) {
+            Ok(Some(step)) => step,
+            Ok(None) => continue,
+            Err(StepOverBudget) => break,
         };
-        if step.bytes.len() > remaining {
-            break;
-        }
         remaining -= step.bytes.len();
         let entry = history.entry(identity.to_owned()).or_insert_with(|| TagHistory {
             revision: *revision,
@@ -762,6 +763,31 @@ mod tests {
     }
 
     #[test]
+    fn a_live_step_over_budget_can_be_captured_when_newer_history_no_longer_uses_the_space() {
+        let live = unencoded_step(2);
+        let len = live.state.test_bytes().len();
+        let mut journals = [JournalCapture {
+            identity: "live".to_owned(),
+            undo: vec![restored_step(1, 0), live, restored_step(3, 1)],
+            redo: Vec::new(),
+            revision: 5,
+        }];
+        let awaiting = BTreeMap::new();
+        for _ in 0..2 {
+            let history = capture_history(&journals, &awaiting, 3, len);
+            assert_eq!(history["live"].undo.len(), 1);
+            assert_eq!(history["live"].undo[0].id, 3);
+        }
+
+        journals[0].undo.truncate(2);
+        let history = capture_history(&journals, &awaiting, 3, len);
+        assert_eq!(history["live"].undo.len(), 2);
+        assert_eq!(history["live"].undo[0].id, 1);
+        assert_eq!(history["live"].undo[1].id, 2);
+        assert_eq!(history["live"].undo[1].bytes.len(), len);
+    }
+
+    #[test]
     fn an_unserializable_step_does_not_count_toward_depth() {
         let mut tag = blam_tags::TagFile::new(crate::core::test_kits::test_definition_path(
             "halo3_mcc/render_model.json",
@@ -805,7 +831,7 @@ mod tests {
             }];
             let journal = &journals[0];
             let [undo, redo] = [&journal.undo, &journal.redo].map(|stack| {
-                stack.iter().filter_map(|step| HistoryCandidate::Live(step).encode()).collect()
+                stack.iter().filter_map(|step| HistoryCandidate::Live(step).encode(usize::MAX).ok().flatten()).collect()
             });
             let mut untrimmed = awaiting.clone();
             untrimmed.insert(journal.identity.clone(), TagHistory { undo, redo, revision: journal.revision });

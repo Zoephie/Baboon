@@ -4,7 +4,7 @@
 //! for the burst to go quiet (Tool and Explorer write in bursts), then take
 //! the files and look at the ones they care about themselves.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -51,10 +51,9 @@ struct Pending {
     /// When the OS last reported anything at all, reads included: proof
     /// the watch is still running.
     last_heard: Option<Instant>,
-    burst: Burst,
-    /// `burst.paths` as a set: a checkout or batch import names tens of
-    /// thousands of files, too many to search a list for each.
-    seen: HashSet<PathBuf>,
+    incomplete: bool,
+    /// Each path is stored once, with its first-seen position in the burst.
+    path_indices: HashMap<PathBuf, usize>,
 }
 
 impl Pending {
@@ -65,8 +64,8 @@ impl Pending {
         match event {
             // An error or a rescan request (the OS dropped events when its
             // buffer overflowed) may have hidden a change, so it counts as one.
-            Err(_) => self.burst.incomplete = true,
-            Ok(event) if event.need_rescan() => self.burst.incomplete = true,
+            Err(_) => self.incomplete = true,
+            Ok(event) if event.need_rescan() => self.incomplete = true,
             // Reads are not changes, nor are Git's own records.
             Ok(event)
                 if matches!(event.kind, EventKind::Access(_))
@@ -76,14 +75,40 @@ impl Pending {
             }
             Ok(event) => {
                 for path in event.paths {
-                    if !inside_git(&path) && self.seen.insert(path.clone()) {
-                        self.burst.paths.push(path);
+                    if !inside_git(&path) {
+                        let index = self.path_indices.len();
+                        self.path_indices.entry(path).or_insert(index);
                     }
                 }
             }
         }
         self.last_change = Some(now);
         true
+    }
+
+    fn take_ready(&mut self, quiet: Duration) -> Option<(HashMap<PathBuf, usize>, bool)> {
+        let last_change = self.last_change?;
+        if last_change.elapsed() < quiet {
+            return None;
+        }
+
+        self.last_change = None;
+        Some((std::mem::take(&mut self.path_indices), std::mem::take(&mut self.incomplete)))
+    }
+
+    #[cfg(test)]
+    fn settled(&mut self, quiet: Duration) -> Option<Burst> {
+        self.take_ready(quiet).map(Burst::from_pending)
+    }
+}
+
+impl Burst {
+    fn from_pending((indices, incomplete): (HashMap<PathBuf, usize>, bool)) -> Self {
+        let mut paths = vec![PathBuf::new(); indices.len()];
+        for (path, index) in indices {
+            paths[index] = path;
+        }
+        Self { paths, incomplete }
     }
 }
 
@@ -132,15 +157,8 @@ impl FolderWatch {
     /// Once per burst, when there were changes and none for `quiet` since:
     /// what changed.
     pub(crate) fn settled(&self, quiet: Duration) -> Option<Burst> {
-        let mut pending = self.pending.lock().ok()?;
-        match pending.last_change {
-            Some(at) if at.elapsed() >= quiet => {
-                pending.last_change = None;
-                pending.seen.clear();
-                Some(std::mem::take(&mut pending.burst))
-            }
-            _ => None,
-        }
+        let ready = self.pending.lock().ok()?.take_ready(quiet)?;
+        Some(Burst::from_pending(ready))
     }
 }
 
@@ -201,13 +219,61 @@ mod tests {
     }
 
     #[test]
-    fn a_rescan_request_means_anything_may_have_changed() {
+    fn a_burst_keeps_first_seen_path_order_and_deduplicates_until_settled() {
         let mut pending = Pending::default();
-        let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
-        assert!(pending.note(Ok(rescan)), "a rescan request may hide a change");
-        assert!(pending.burst.incomplete);
-        assert!(pending.burst.paths.is_empty());
+        let first = notify::Event::new(EventKind::Any)
+            .add_path(PathBuf::from("z.model"))
+            .add_path(PathBuf::from(".git/index"))
+            .add_path(PathBuf::from("a.model"))
+            .add_path(PathBuf::from("z.model"));
+        assert!(pending.note(Ok(first)));
+        assert!(pending.settled(Duration::MAX).is_none(), "the burst is still pending");
 
+        let second = notify::Event::new(EventKind::Any)
+            .add_path(PathBuf::from("a.model"))
+            .add_path(PathBuf::from("A.model"));
+        assert!(pending.note(Ok(second)));
+        let burst = pending.settled(Duration::ZERO).unwrap();
+        assert_eq!(burst.paths, ["z.model", "a.model", "A.model"].map(PathBuf::from));
+        assert!(!burst.incomplete);
+        assert!(pending.settled(Duration::ZERO).is_none());
+
+        let repeat = notify::Event::new(EventKind::Any).add_path(PathBuf::from("z.model"));
+        assert!(pending.note(Ok(repeat)));
+        let burst = pending.settled(Duration::ZERO).unwrap();
+        assert_eq!(burst.paths, [PathBuf::from("z.model")]);
+    }
+
+    #[test]
+    fn a_rescan_request_marks_the_burst_incomplete_without_adding_paths() {
+        let mut pending = Pending::default();
+        let change = notify::Event::new(EventKind::Any).add_path(PathBuf::from("a.model"));
+        assert!(pending.note(Ok(change)));
+        let rescan = notify::Event::new(EventKind::Other)
+            .set_flag(notify::event::Flag::Rescan)
+            .add_path(PathBuf::from("rescan.model"));
+        assert!(pending.note(Ok(rescan)), "a rescan request may hide a change");
+        let burst = pending.settled(Duration::ZERO).unwrap();
+        assert!(burst.incomplete);
+        assert_eq!(burst.paths, [PathBuf::from("a.model")]);
+    }
+
+    #[test]
+    fn an_error_alone_settles_as_an_incomplete_burst() {
+        let mut pending = Pending::default();
+        assert!(pending.note(Err(notify::Error::generic("watch error"))));
+        let burst = pending.settled(Duration::ZERO).unwrap();
+        assert!(burst.incomplete);
+        assert!(burst.paths.is_empty());
+        assert!(pending.settled(Duration::ZERO).is_none());
+
+        let change = notify::Event::new(EventKind::Any).add_path(PathBuf::from("a.model"));
+        assert!(pending.note(Ok(change)));
+        assert!(!pending.settled(Duration::ZERO).unwrap().incomplete);
+    }
+
+    #[test]
+    fn a_read_is_heard_without_starting_a_burst() {
         let mut pending = Pending::default();
         let read = notify::Event::new(EventKind::Access(notify::event::AccessKind::Any)).add_path(PathBuf::from("a.model"));
         assert!(!pending.note(Ok(read)), "a read is not a change");
