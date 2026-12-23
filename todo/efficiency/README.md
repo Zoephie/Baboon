@@ -148,6 +148,7 @@ Paths here are under `app/src/`. Run each test both alone and with a level open.
   - [x] Keep one owned path per watch burst and restore first-seen order outside the watcher lock.
   - [x] Borrow cached and touched entries and [verify group label reuse](progress.md#editor-catalogue-and-history) against the old tree on seven kits.
 - [ ] **A2 — Browse and inspect.** Budget `app/browser/{thumbnails,thumbnail_library}.rs`, `app/ui_kit/`, material previews, images, fonts and icons. Virtualize large grids and blocks, cancel obsolete thumbnail work and release hidden textures. Check huge folders, fast scrolling, DPI changes and multiple windows.
+  - [x] [Profile live allocations](progress.md#live-allocation-stacks-after-cold-reopens), share identical font files, map read-only macOS system fonts, and retire closed layout reports.
   - [x] Index saved dependency changes once for thumbnail invalidation and check latest-version ordering.
 - [ ] **A3 — Documents and undo.** Measure `core/document/{journal,apply}.rs`, `core/recovery.rs`, `app/documents/undo.rs`, comparisons and scenario history. Count unique modified payloads versus shared snapshots. Avoid full copies on scalar edits. Test large block edits, undo/redo, recovery, save-as, external reload and unsaved dependencies. Never evict the only copy of user work.
   - [x] Skip known oversized history encodings until the remaining recovery budget can hold them.

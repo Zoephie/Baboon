@@ -4,6 +4,36 @@ The [checklist](README.md) is the acceptance contract. A change in this log clos
 
 ## What is now established
 
+### Live allocation stacks after cold reopens
+
+Apple M5 Metal. `reach-stacks-fsp28vm8` used the `1031bda2` control with `MallocStackLogging=lite`, stopped by its parent at `before_reopen`. `idle-stacks-fms38iwk` used the new barrier and an experimental worker pool, subsequently removed. Counts below group live records containing each symbol, so they overlap. Compare within each process. The native report includes VM mappings; its byte totals are not malloc live bytes.
+
+| Stack | Old idle 2 → 5, blocks | New idle 2 → 5, blocks | Change |
+|---|---:|---:|---|
+| `draw_tree_node_lazy` | 90,754 → 120,154 | 213 → 213 | `e3573b30`: opt in to row-position recording only in tests that consume it. This growth was test-only. |
+| `document_layout_diff` | 108 → 192 | 50 → 50 | `a300cd6b`: replace the global per-document report table and egui job slots with kit view entries released on close and reload. Share the current schema with added-field previews. |
+| `TagBlockData` | 49,108 → 58,294 | 49,100 → 58,274 | The first measured turn uses zone 5; reopens start in the opening zone. Some changes in the hot set remain. |
+
+The `read_foundation_fonts` stack included 221,058,256 bytes, of which 197,018,528 were under CJK fallbacks. The two Chinese fallbacks selected the same 66,902,744-byte Songti file. Identical paths now share one `Arc`. Regular system font files on the read-only macOS root volume use file mappings; writable volumes and failures keep owned reads. No font families were removed. The new native stack still includes 154,145,840 bytes of fonts, including mappings.
+
+`c979a42d` sweeps expired tag and runtime form entries on explicit trim, after releasing evicted strong references. `4e8493be` represents released owner IDs as exact 64-ID bitmaps, preserving holes and out-of-order releases. The latter still costs one map entry per occupied block.
+
+`t6sabon5`, one matched release-test pair per game, 13 s natural idle, no stack logging. Live malloc and physical footprint in MiB. The old H2A run recorded one audio underrun; no new run did. These are separate overlapping measurements. The test recorder correction contributes to the measured heap reduction.
+
+| Route | Live malloc old → new | Footprint old → new |
+|---|---:|---:|
+| CE | 316.8 → 106.6 | 389.1 → 183.1 |
+| H2 | 380.1 → 170.3 | 595.3 → 285.1 |
+| H3 | 359.5 → 147.6 | 561.8 → 349.9 |
+| ODST | 385.3 → 177.8 | 611.9 → 416.5 |
+| Reach Kiva | 417.2 → 189.8 | 1321.8 → 1246.9 |
+| H4 | 375.8 → 161.5 | 615.6 → 413.1 |
+| H2A | 371.2 → 154.4 | 569.5 → 387.7 |
+
+`082vds8z`, ten Reach reopens after 13 s idle each, final worker policy. The first and last idle samples had 904,809 and 864,949 live blocks. From sample 3 to 11, malloc live was 194.15 → 195.61 MiB and net Rust bytes were 115.00 → 115.49 MiB. Reserved malloc stabilized at 1,772.22 MiB. Footprint varied from 636.86 to 1,269.94 MiB. No held pictures, audio underruns or tracked preview owners after idle. The old sustained increase in block count did not recur. Process footprint, residual live growth and cancellation still require separate investigation.
+
+**Rejected experiment:** `s_dnp7oh`, six alternating same-binary pairs per route at 2460 × 1568. A persistent preparation pool reduced median process user CPU on Kiva (21.06 → 19.39 s) but increased p95 (21.75 → 22.14 ms), p99 (25.10 → 26.56 ms) and median paired peak footprint (+53.08 MiB, range −101.67 to +128.81). Both roles had one frame over 33 ms. H4 p95 was 12.62 → 12.70 ms and H3 12.01 → 12.07 ms. Removed the experiment and its dependency. The existing scheduler remains in production. `scratch-compare-e9hslc54`: all seven opening/eviction comparisons passed after removal.
+
 ### Imposter runs and camera turns
 
 `c5183369` against `5759c087`, M5 Metal at 2460 × 1568. The same 60-step Kiva turn repeated 24 times (`4jl8cm15`). At step 21 the ordered imposter list was cached every time. At 22 it missed every time. These misses occurred on 1,104 of 1,440 frames. The layer now sizes the nonresident subset once, copies native wide indices in bulk and widens narrow indices from bounded slices. An evicted list gives up its vectors only when uniquely owned. Each replacement has a fresh Arc identity so the upload ring cannot mistake new triangles for an older list. The eight-entry limit, selection, stipple, order and visible quality are unchanged.

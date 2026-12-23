@@ -77,6 +77,7 @@ def parse(text):
 def trial(args, folder, exe, role, route, index):
     name = f"{route}-{index}-{role}"
     env = os.environ.copy()
+    env.pop("BABOON_STACK_BARRIER", None)
     env.pop("BABOON_MEMORY_DETAIL", None)
     env.pop("BABOON_TEST_RELIEF", None)
     if args.test_relief:

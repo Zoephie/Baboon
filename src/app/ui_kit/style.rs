@@ -323,11 +323,51 @@ pub(in crate::app) const FOUNDATION_BOLD: &str = "foundation_bold";
 /// Name of the last-resort face appended to every family for glyph coverage.
 const GLYPH_FALLBACK: &str = "glyph_fallback";
 
+/// Only map immutable system fonts. Files on writable volumes (including
+/// user-installed fonts) must remain valid if replaced while the app runs.
+#[cfg(target_os = "macos")]
+fn system_font_mapping(path: &str) -> Option<memmap2::Mmap> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt as _;
+    if !path.starts_with("/System/Library/Fonts/") {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.dev() != std::fs::metadata("/").ok()?.dev() {
+        return None;
+    }
+    let mut volume = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: query the open file, not a path that can be redirected
+    // between the check and the mapping. fstatfs fills volume on success.
+    let volume = unsafe {
+        if libc::fstatfs(file.as_raw_fd(), volume.as_mut_ptr()) != 0 {
+            return None;
+        }
+        volume.assume_init()
+    };
+    if volume.f_flags & libc::MNT_RDONLY as u32 == 0 {
+        return None;
+    }
+    // SAFETY: the backing file is on the read-only macOS system volume.
+    // OS updates replace the boot snapshot rather than mutating its files.
+    unsafe { memmap2::Mmap::map(&file) }.ok()
+}
+
+fn system_font(path: &str) -> Option<std::sync::Arc<FontData>> {
+    #[cfg(target_os = "macos")]
+    if let Some(mapping) = system_font_mapping(path) {
+        return Some(std::sync::Arc::new(FontData::from_blob(std::sync::Arc::new(mapping), 0)));
+    }
+    std::fs::read(path).ok().map(|bytes| std::sync::Arc::new(FontData::from_owned(bytes)))
+}
+
 /// System CJK faces are fallbacks, shared between contexts rather than reading
 /// the large font collections again whenever a preview creates its own fonts.
 fn cjk_font_fallbacks() -> &'static [(String, std::sync::Arc<FontData>)] {
     static FONTS: std::sync::OnceLock<Vec<(String, std::sync::Arc<FontData>)>> = std::sync::OnceLock::new();
     FONTS.get_or_init(|| {
+        let mut loaded = std::collections::HashMap::new();
         [
             ("cjk_japanese", &[
                 r"C:\Windows\Fonts\YuGothR.ttc",
@@ -359,12 +399,8 @@ fn cjk_font_fallbacks() -> &'static [(String, std::sync::Arc<FontData>)] {
                 "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
             ][..]),
         ].into_iter().filter_map(|(name, paths)| {
-            paths.iter().find_map(|path| std::fs::read(path).ok()).map(|bytes| {
-                // egui (0.38, emilk/egui#8804) puts every fallback glyph on
-                // the primary face's baseline, so these faces need no offset.
-                let data = FontData::from_owned(bytes);
-                (name.to_owned(), std::sync::Arc::new(data))
-            })
+            let data = paths.iter().find_map(|&path| loaded.entry(path).or_insert_with(|| system_font(path)).clone())?;
+            Some((name.to_owned(), data))
         }).collect()
     })
 }
@@ -415,13 +451,10 @@ fn read_foundation_fonts() -> FontDefinitions {
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         r"C:\Windows\Fonts\seguisym.ttf",
     ] {
-        let Ok(bytes) = std::fs::read(path) else {
+        let Some(data) = system_font(path) else {
             continue;
         };
-        fonts.font_data.insert(
-            GLYPH_FALLBACK.to_owned(),
-            std::sync::Arc::new(FontData::from_owned(bytes)),
-        );
+        fonts.font_data.insert(GLYPH_FALLBACK.to_owned(), data);
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts
                 .families
@@ -456,15 +489,12 @@ fn read_foundation_fonts() -> FontDefinitions {
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     ]
     .iter()
-    .any(|path| match std::fs::read(path) {
-        Ok(bytes) => {
-            fonts.font_data.insert(
-                FOUNDATION_BOLD.to_owned(),
-                std::sync::Arc::new(FontData::from_owned(bytes)),
-            );
+    .any(|path| match system_font(path) {
+        Some(data) => {
+            fonts.font_data.insert(FOUNDATION_BOLD.to_owned(), data);
             true
         }
-        Err(_) => false,
+        None => false,
     });
 
     let regular = fonts
@@ -1345,6 +1375,13 @@ mod tests {
     #[test]
     fn installed_cjk_fallbacks_render_in_text_fields_labels_and_headers() {
         let definitions = foundation_fonts();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let (Some(simplified), Some(traditional)) = (
+            definitions.font_data.get("cjk_chinese_simplified"),
+            definitions.font_data.get("cjk_chinese_traditional"),
+        ) {
+            assert!(std::sync::Arc::ptr_eq(simplified, traditional));
+        }
         let samples: Vec<_> = [
             ("cjk_japanese", "日本語ひらがなカタカナ"),
             ("cjk_chinese_simplified", "简体中文汉语"),

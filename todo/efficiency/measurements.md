@@ -1,5 +1,9 @@
 # Measuring MCC preview costs
 
+### Allocation stacks on macOS
+
+`python3 -B todo/efficiency/idle_stacks.py --binary BIN --route kiva --cycles 5` runs the release test binary with `MallocStackLogging=lite`. The test pauses at each `before_reopen` until the parent acknowledges it. The parent records native `malloc_history -allByCount` snapshots at idle 1, 2 and 5 in a new temporary folder. Allow several hundred MiB of disk space. Leave raw stacks local. Use `python3 -B todo/efficiency/idle_stacks.py --compare DIR/bycount2 DIR/bycount5 | rustfilt` to group by the last four frames, or pass `--depth N`. Compare the same process; mangled crate IDs can change between builds. The stack summaries can include VM mappings. Run ordinary memory and frame-time controls without stack logging.
+
 ### Upgrade, retirement and imposter checks
 
 * `measure.py NEW --control OLD --same-path --upgrade --trace --repeat 2` shares fresh, per-route cache directories across distinct release test builds, in old/new/new/old order. Both must support the test folder overrides. `python3 -B todo/efficiency/check_upgrade.py FOLDER` checks the same-translator case. A translator version change requires a separate invalidation test.
