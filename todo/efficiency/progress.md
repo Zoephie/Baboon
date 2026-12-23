@@ -27,6 +27,27 @@ After settle, the eight candidate traces recorded zero further module creation o
 
 The translator version changed and the first candidate trace did substantial compilation. Its Kiva process peak rose from 3,301 to 3,517 MB. Local reductions in the table cannot establish a process-wide saving.
 
+Five alternating same-path release pairs without tracing, `baboon-efficiency-kamwjg87`, 2460 × 1568, `1a2604ff` → `0f585bc4` sources. All 80 processes passed with zero held pictures. Median per-run frame and p95 times in ms. Peak is the median of paired process footprint differences in MiB, with range.
+
+| Route | Median | p95 | Peak Δ MiB (range) |
+|---|---:|---:|---:|
+| b30 | 4.08 → 4.05 | 5.11 → 5.11 | +0.73 (−1.53 to +6.86) |
+| H2 | 3.78 → 3.75 | 4.89 → 4.89 | +10.70 (−10.62 to +67.59) |
+| Guardian | 8.88 → 9.19 | 10.15 → 10.35 | +6.11 (−10.64 to +45.17) |
+| sc100 | 11.56 → 11.25 | 16.14 → 12.82 | −7.89 (−28.36 to −1.39) |
+| Kiva | 13.57 → 13.36 | 15.81 → 16.14 | +37.27 (−91.19 to +119.14) |
+| Valhalla | 7.52 → 7.40 | 9.78 → 9.27 | −6.95 (−31.80 to −1.77) |
+| Zanzibar | 6.79 → 6.35 | 9.79 → 9.38 | −23.09 (−353.42 to +283.95) |
+| Sanctuary crossing | — | — | −11.81 (−321.42 to +284.62) |
+
+Over 33 ms: control sc100 twice and Zanzibar once; candidate Kiva once (36.29 ms), Valhalla once (42.69 ms, including 22.35 ms prepare). Investigate Guardian and these tails before claiming frame parity. A 1024 MiB renderer stress pass (`baboon-efficiency-9uwszw2p`) completed all routes with one Zanzibar frame at 36.23 ms. This is a soft cache budget. The single 1280 × 720 pair after `05cb1db0` (`baboon-efficiency-3bjk5loe`) had no holds or timed frames over 33 ms; Zanzibar p95 rose from 4.70 to 5.63 ms. Sanctuary checks crossing stalls separately.
+
+### Kit refresh and schema ownership
+
+`05cb1db0` borrows catalogue entries for exact and folded refresh lookups and scans touched rows by position. The output remains owned. Saved search text and its lookup key share one allocation. Existing tests exercise partial reads, case variants, refresh worker counts, changed fingerprints and saved text across sources. A filesystem inventory estimates 2.94–25.88 MiB for two absolute spellings and one relative spelling per nonhidden file across the seven kits. This includes non-tags and excludes allocator overhead; it is a scale estimate only. Measure changed and unchanged refresh separately with a real isolated index.
+
+E11 source audit at engine `264fd007`: embedded layouts, old names and typed decode plans are already shared. The build-time definitions plan is separate from runtime field bindings. `src/app/kits/kit.rs` keeps source names and merged editor names with different lookup precedence. Measure these and the first Reach alias scan (`blam-tags-core/src/tag_files/old_names.rs`) before changing lifetimes. Standalone shell and Python import costs remain separate. A3: byte-backed undo still enters a slice reader that copies into owned storage. Preserve retry and all-participant rollback before changing its ownership.
+
 ### Console mechanisms and the active editor
 
 The [inventory](ida/README.md) covers 49 local `~/Halo` database files in 17 reports, including [September 2004 Halo 2](ida/h2-xbox-2004.md) and its identical copy. Duplicate IDBs of the same executable count once as evidence. No original IDB or source kit was edited. See [H2A console paging](h2a-xbox360.md), [tiers](h2a-mips.md), and the [MCC dispatch check](ida/h2a-mcc.md). The game-specific findings supersede proposals in earlier notes.

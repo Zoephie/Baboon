@@ -16,16 +16,19 @@ def summarize(folder):
     print("| Route | Control peak MiB | Candidate peak MiB | Paired Δ MiB | Median frame ms C → N | p95 ms C → N | >33 ms C → N |")
     print("|---|---:|---:|---:|---:|---:|---:|")
     for route in manifest["routes"]:
+        crossing = route in {"bridge", "sanctuary", "m10_walk"}
         def trial(index, role):
             file = folder / f"{route}-{index}-{role}.json"
             result = json.loads(file.read_text())
-            if not result["ok"] or result["holds"] or not result["frames"]:
+            if not result["ok"] or result["holds"] or (not crossing and not result["frames"]):
                 raise ValueError(f"failed or incomplete trial: {file}")
             return result
         runs = [(trial(i, "control"), trial(i, "candidate")) for i in range(pairs)]
         if any(a["frames"] != b["frames"] or a["adapter"] != b["adapter"] for a, b in runs):
             raise ValueError(f"mismatched samples: {route}")
         def times(key, combine=median):
+            if crossing:
+                return "n/a"
             return " → ".join(f"{combine(pair[role][key] for pair in runs):.2f}" for role in (0, 1))
         if "peak memory footprint" in runs[0][0]:
             old, new = [[pair[role]["peak memory footprint"] / 2**20 for pair in runs] for role in (0, 1)]

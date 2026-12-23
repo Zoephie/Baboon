@@ -113,13 +113,17 @@ def trial(args, folder, exe, role, route, index):
     with log.open("wb") as output, tempfile.TemporaryFile(dir=folder) as diagnostics:
         result = subprocess.run(command, cwd=ROOT, env=env, stdout=output,
                                 stderr=subprocess.STDOUT if timeline else diagnostics,
-                                timeout=600 + args.idle + 480 * args.zones + 240 * args.reopen)
+                                timeout=600 + args.idle + 480 * args.zones + (240 + args.reopen_delay) * args.reopen)
         if not timeline:
             output.write(b"\n")
             diagnostics.seek(0)
             shutil.copyfileobj(diagnostics, output)
     text = log.read_text(errors="replace")
     data = parse(text)
+    if args.reopen_delay and result.returncode == 0:
+        phases = [r["phase"] for r in data["residency"] if r["phase"] in {"before_reopen", "reopened"}]
+        if phases != ["before_reopen", "reopened"] * args.reopen:
+            raise ValueError(f"delayed reopen markers missing; rebuild the instrumented binary: {log}")
     if args.natural_idle and any(r["phase"] == "trimmed" for r in data["residency"]):
         raise ValueError("binary forced source-table trim; natural idle requires an instrumented build")
     if args.load_threads and (not data["load_workers"] or any(job["threads"] != args.load_threads for job in data["load_workers"])):
