@@ -26,7 +26,7 @@ use blam_tags::tag_files::tag_group_editing::{
     catch_edit_unwind, caught_edit_panic, set_field_from_input, set_field_value,
 };
 use blam_tags::tag_function::editing_halo2;
-use blam_tags::{H2Function, TagField, TagFieldData, TagFile};
+use blam_tags::{H2Function, TagField, TagFieldData, TagFieldType, TagFile};
 
 use crate::core::document::ops::{
     BlockOp, FunctionDataOp, H2ShaderParamOp, PendingFieldEdit, ShaderOp, ShaderParamOp, ObjectiveEdit, ObjectiveOp, StringListOp,
@@ -238,16 +238,18 @@ pub(crate) fn apply_deferred_ops(
             *edits_per_path.entry(edit.path.clone()).or_insert(0) += 1;
         }
     }
-    // The value each edit left in `ops.pending` was parsed to here, if it
-    // was, so applying it does not parse it again.
+    // Keep parsed values and definitive input errors beside the remaining
+    // edits so they report in order without parsing again.
     let mut parsed = Vec::with_capacity(ops.pending.len());
     let mut unchanged = Vec::new();
     for edit in std::mem::take(&mut ops.pending) {
-        let current_and_parsed = (edits_per_path.is_empty() || edits_per_path.get(&edit.path) == Some(&1))
-            .then(|| parse_against_current(doc.tag(), &edit, game))
-            .flatten();
+        let current_and_parsed = if edits_per_path.is_empty() || edits_per_path.get(&edit.path) == Some(&1) {
+            parse_against_current(doc.tag(), &edit, game)
+        } else {
+            Ok(None)
+        };
         let value = match current_and_parsed {
-            Some((true, _)) => {
+            Ok(Some((true, _))) => {
                 unchanged.push(FieldEditOutcome {
                     path: edit.path,
                     input: edit.input,
@@ -255,8 +257,9 @@ pub(crate) fn apply_deferred_ops(
                 });
                 continue;
             }
-            Some((false, value)) => Some(value),
-            None => None,
+            Ok(Some((false, value))) => Ok(Some(value)),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
         };
         ops.pending.push(edit);
         parsed.push(value);
@@ -296,7 +299,7 @@ pub(crate) fn apply_deferred_ops(
 fn apply_halo5_ops(
     doc: &mut TagDocument,
     ops: DeferredOps,
-    parsed: Vec<Option<TagFieldData>>,
+    parsed: Vec<Result<Option<TagFieldData>, String>>,
     label: &str,
     unchanged: Vec<FieldEditOutcome>,
     game: Option<crate::core::game::GameId>,
@@ -369,7 +372,7 @@ pub(crate) fn apply_ops_to_tag(
     ops: DeferredOps,
     game: Option<crate::core::game::GameId>,
 ) -> Result<(), String> {
-    let parsed = ops.pending.iter().map(|_| None).collect();
+    let parsed = ops.pending.iter().map(|_| Ok(None)).collect();
     let applied = apply_ops_to(tag, &mut Dirty::default(), ops, parsed, game);
     match applied.outcomes.into_iter().find_map(|outcome| outcome.result.err()) {
         Some(error) => Err(error),
@@ -377,13 +380,13 @@ pub(crate) fn apply_ops_to_tag(
     }
 }
 
-/// Apply `ops` to `tag`. `parsed` runs beside `ops.pending`: the value each
-/// field edit was already parsed to, if it was.
+/// Apply `ops` to `tag`. `parsed` runs beside `ops.pending`: a value or input
+/// error already determined, or `Ok(None)` to parse at the time of the edit.
 fn apply_ops_to(
     tag: &mut TagFile,
     dirty: &mut Dirty,
     ops: DeferredOps,
-    parsed: Vec<Option<TagFieldData>>,
+    parsed: Vec<Result<Option<TagFieldData>, String>>,
     game: Option<crate::core::game::GameId>,
 ) -> AppliedDeferredOps {
     let targets = match block_edit_targets(&ops) {
@@ -442,22 +445,41 @@ fn apply_ops_to(
     }
 }
 
-/// Whether `edit` leaves the field unchanged, and the value it parses to. `None` when
-/// the path does not resolve, the field holds no value, or the input does not
-/// parse; the edit then applies (and fails) as usual.
+/// Whether `edit` leaves the field unchanged, and the value it parses to.
+/// A backed numeric scalar's parse error is definitive before a mutable
+/// lookup would copy the shared blocks on its path. Leave other failures to
+/// the setter, which may need to report a path or absent sub-chunk first.
 fn parse_against_current(
     tag: &TagFile,
     edit: &PendingFieldEdit,
     game: Option<crate::core::game::GameId>,
-) -> Option<(bool, TagFieldData)> {
+) -> Result<Option<(bool, TagFieldData)>, String> {
     let root = tag.root();
-    let field = root.field_path(&edit.path)?;
-    let parsed = parse_gui_field_value_in_game(&field, &edit.input, game).ok()?;
-    let unchanged = match &parsed {
-        TagFieldData::Data(bytes) => field.as_data()? == bytes.as_slice(),
-        _ => same_stored_value(field.value()?, &parsed),
+    let Some(field) = root.field_path(&edit.path) else {
+        return Ok(None);
     };
-    Some((unchanged, parsed))
+    let parsed = match parse_gui_field_value_in_game(&field, &edit.input, game) {
+        Ok(value) => value,
+        Err(error) if is_backed_numeric_scalar(&field) => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let unchanged = match &parsed {
+        TagFieldData::Data(bytes) => field.as_data().map(|current| current == bytes.as_slice()),
+        _ => field.value().map(|current| same_stored_value(current, &parsed)),
+    };
+    Ok(unchanged.map(|unchanged| (unchanged, parsed)))
+}
+
+fn is_backed_numeric_scalar(field: &TagField<'_>) -> bool {
+    use TagFieldType::*;
+    matches!(
+        field.field_type(),
+        CharInteger | ShortInteger | LongInteger | Int64Integer
+            | ByteInteger | WordInteger | DwordInteger | QwordInteger
+            | Angle | Real | RealSlider | RealFraction
+            | CharBlockIndex | ShortBlockIndex | LongBlockIndex
+            | CustomCharBlockIndex | CustomShortBlockIndex | CustomLongBlockIndex
+    ) && field.value().is_some()
 }
 
 /// Whether two values of a field store the same thing. The option names an
@@ -697,19 +719,17 @@ pub(crate) fn apply_pending_edits(
     dirty: &mut Dirty,
     game: Option<crate::core::game::GameId>,
 ) -> AppliedFieldEdits {
-    let parsed = std::iter::repeat_with(|| None).take(edits.len()).collect();
+    let parsed = std::iter::repeat_with(|| Ok(None)).take(edits.len()).collect();
     apply_parsed_pending_edits(tag, edits, parsed, dirty, game)
 }
 
-/// [`apply_pending_edits`], where `parsed[i]`, when set, is the value
-/// `edits[i]` was already parsed to against this tag, set without parsing
-/// the input again. The values come from the tag as it stood before the
-/// batch, for paths no other edit in it names, so the edits before can only
-/// have changed other fields' values.
+/// [`apply_pending_edits`], reusing values and input errors already parsed
+/// for paths no other edit in the batch names. Other edits parse in order
+/// so they see any previous changes to their field.
 fn apply_parsed_pending_edits(
     tag: &mut TagFile,
     edits: Vec<PendingFieldEdit>,
-    parsed: Vec<Option<TagFieldData>>,
+    parsed: Vec<Result<Option<TagFieldData>, String>>,
     dirty: &mut Dirty,
     game: Option<crate::core::game::GameId>,
 ) -> AppliedFieldEdits {
@@ -717,12 +737,13 @@ fn apply_parsed_pending_edits(
     let mut outcomes = Vec::with_capacity(edits.len());
     let mut parsed = parsed.into_iter();
     for edit in edits {
-        let value = parsed.next().flatten();
+        let value = parsed.next().unwrap_or(Ok(None));
         // A setter refuses before it writes; a panic part-way may have
         // changed the tag, so it counts as a change.
         let result = caught_edit_panic(|| match value {
-            Some(value) => set_field_value(tag, &edit.path, value).map_err(|error| error.to_string()),
-            None => apply_field_edit_in_game(tag, &edit.path, &edit.input, game),
+            Ok(Some(value)) => set_field_value(tag, &edit.path, value).map_err(|error| error.to_string()),
+            Ok(None) => apply_field_edit_in_game(tag, &edit.path, &edit.input, game),
+            Err(error) => Err(error),
         })
         .unwrap_or_else(|panic| {
             dirty.touch();
@@ -1331,6 +1352,30 @@ mod tests {
         apply_deferred_ops(&mut doc, ops, "Edit", None);
         let after = format!("{:?}", doc.tag().root().field_path(&path).unwrap().value().unwrap());
         assert_eq!(after, before, "the second edit puts the value back");
+    }
+
+    #[test]
+    fn an_invalid_scalar_leaves_its_block_shared_when_another_edit_lands() {
+        fn first_node_bytes(tag: &TagFile) -> &[u8] {
+            tag.root().field_path("nodes").unwrap().as_block().unwrap().element(0).unwrap().raw()
+        }
+
+        let mut doc = document();
+        apply_deferred_ops(&mut doc, block_add("nodes"), "Add node", None);
+        let before = doc.share().0;
+        let path = "nodes[0]/inverse scale";
+        let mut ops = field_edit("node list checksum", "42");
+        ops.pending.extend(field_edit(path, "bad number").pending);
+
+        let applied = apply_deferred_ops(&mut doc, ops, "Edit fields", None);
+
+        assert!(applied.committed.is_some());
+        assert!(applied.failure.is_none());
+        assert!(applied.outcomes[0].result.is_ok());
+        assert_eq!(applied.outcomes[1].path, path);
+        assert_eq!(applied.outcomes[1].result, Err("expected f32 value".to_owned()));
+        assert_eq!(applied.status, Some(format!("Edit failed for {path}: expected f32 value")));
+        assert!(std::ptr::eq(first_node_bytes(&before), first_node_bytes(doc.tag())));
     }
 
     #[test]

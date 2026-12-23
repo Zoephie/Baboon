@@ -143,7 +143,7 @@ impl StashReads {
             let mut parsed = Vec::with_capacity(asked.len());
             for (digest, bytes) in asked {
                 cx.cancel.check()?;
-                parsed.push((digest, parse_stashed(&bytes)));
+                parsed.push((digest, parse_stashed(bytes)));
             }
             Ok(parsed)
         });
@@ -164,7 +164,7 @@ impl StashReads {
     pub(super) fn tag(&self, overlay: &CampaignProjectOverlay) -> ParsedStash {
         match self.parsed.get(&overlay.digest) {
             Some(parsed) => parsed.clone(),
-            None => parse_stashed(&overlay.bytes),
+            None => parse_stashed(Arc::clone(&overlay.bytes)),
         }
     }
 
@@ -202,8 +202,8 @@ impl StashReads {
     }
 }
 
-fn parse_stashed(bytes: &[u8]) -> ParsedStash {
-    TagFile::read_from_bytes(bytes).map_err(|error| error.to_string())
+fn parse_stashed(bytes: Arc<Vec<u8>>) -> ParsedStash {
+    TagFile::read_from_shared(bytes).map_err(|error| error.to_string())
 }
 
 /// The stashed tags opening `snapshot` makes documents of at once: every new

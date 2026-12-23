@@ -388,6 +388,7 @@ impl TagDocument {
     /// Undo (`redo` false) or redo one step, giving its label. `None`:
     /// nothing to undo. `Err`: the step's bytes would not parse with `parse`;
     /// nothing changed. A step that was saved at counts as unmodified again.
+    #[cfg(test)]
     pub(crate) fn step(
         &mut self, redo: bool, parse: impl FnOnce(&[u8]) -> Result<TagFile, String>,
     ) -> Option<Result<(Committed, String), String>> {

@@ -37,10 +37,17 @@ pub(crate) enum StepState {
 impl StepState {
     /// The tag this step restores: shared as it is for a [`Self::Tag`], parsed
     /// with `parse` from a [`Self::Bytes`].
+    #[cfg(test)]
     pub(crate) fn to_tag<E>(&self, parse: impl FnOnce(&[u8]) -> Result<TagFile, E>) -> Result<Arc<TagFile>, E> {
+        self.to_tag_shared(|bytes| parse(&bytes))
+    }
+
+    /// Let the parser share the snapshot's backing buffer without moving it
+    /// out of the journal before the parse succeeds.
+    pub(crate) fn to_tag_shared<E>(&self, parse: impl FnOnce(Arc<Vec<u8>>) -> Result<TagFile, E>) -> Result<Arc<TagFile>, E> {
         match self {
             Self::Tag(tag) => Ok(Arc::clone(tag)),
-            Self::Bytes(bytes) => parse(bytes).map(Arc::new),
+            Self::Bytes(bytes) => parse(Arc::clone(bytes)).map(Arc::new),
         }
     }
 
@@ -58,7 +65,7 @@ impl StepState {
     pub(crate) fn test_tag(&self) -> TagFile {
         match self {
             Self::Tag(tag) => TagFile::clone(tag),
-            Self::Bytes(bytes) => TagFile::read_from_bytes(bytes).expect("a test step parses"),
+            Self::Bytes(bytes) => TagFile::read_from_shared(Arc::clone(bytes)).expect("a test step parses"),
         }
     }
 }

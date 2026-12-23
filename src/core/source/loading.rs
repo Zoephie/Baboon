@@ -649,6 +649,7 @@ pub fn read_tag_at_path(
 
 /// [`single_tag_file_backend::read_tag_from_bytes`], a Halo 5 tag read with
 /// the bundled definitions.
+#[cfg(test)]
 pub fn read_tag_from_bytes(
     bytes: &[u8],
     game: Option<GameId>,
@@ -666,6 +667,16 @@ pub(crate) fn read_tag_from_vec(
     group_tag: u32,
 ) -> Result<TagFile> {
     single_tag_file_backend::read_tag_from_vec(bytes, game, definitions_root, group_tag, crate::core::bundled::definitions_root())
+}
+
+/// Read a journal snapshot while sharing its input buffer.
+pub(crate) fn read_tag_from_shared(
+    bytes: Arc<Vec<u8>>,
+    game: Option<GameId>,
+    definitions_root: Option<&Path>,
+    group_tag: u32,
+) -> Result<TagFile> {
+    single_tag_file_backend::read_tag_from_shared(bytes, game, definitions_root, group_tag, crate::core::bundled::definitions_root())
 }
 
 /// [`single_tag_file_backend::probe_tag_group`], a Halo 5 tag's group named
@@ -1603,7 +1614,7 @@ mod tests {
     }
 
     /// Undo and redo snapshot a document as `write_to_bytes` and restore it
-    /// through `read_tag_from_bytes`. A classic (Halo CE / Halo 2) document
+    /// through `read_tag_from_shared`. A classic (Halo CE / Halo 2) document
     /// snapshots in classic format, which only the classic reader with the
     /// game's layout can parse; the MCC reader refuses it.
     #[test]
@@ -1633,18 +1644,18 @@ mod tests {
         )
         .expect("a classic tag");
         apply_field_edit(&mut tag, "left stereo gain", "-3").unwrap();
-        let snapshot = tag.write_to_bytes().expect("snapshot");
+        let snapshot = Arc::new(tag.write_to_bytes().expect("snapshot"));
 
         assert!(
             TagFile::read_from_bytes(&snapshot).is_err(),
             "the MCC reader cannot parse a classic snapshot"
         );
         assert!(
-            crate::core::source::read_tag_from_bytes(&snapshot, None, None, group).is_err(),
+            read_tag_from_shared(Arc::clone(&snapshot), None, None, group).is_err(),
             "a classic snapshot needs the game to find its layout"
         );
-        let restored = crate::core::source::read_tag_from_bytes(
-            &snapshot,
+        let restored = read_tag_from_shared(
+            Arc::clone(&snapshot),
             Some(GameId::Halo2),
             Some(&locate_definitions_root()),
             group,
@@ -1659,7 +1670,7 @@ mod tests {
             _ => None,
         };
         assert_eq!(gain(&restored), Some(-3.0), "the edit survives the round trip");
-        assert_eq!(restored.write_to_bytes().unwrap(), snapshot);
+        assert_eq!(restored.write_to_bytes().unwrap().as_slice(), snapshot.as_slice());
     }
 
     /// A session written before the chosen folder was recorded holds the

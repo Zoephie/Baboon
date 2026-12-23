@@ -57,8 +57,8 @@ impl Baboon {
         let source = kit.source.as_ref();
         let stepped = kit.parsed_tags.get_mut(key).and_then(|doc| {
             let group_tag = doc.tag().group().tag;
-            let stepped = doc.step(redo, |bytes| {
-                parse_step(source, group_tag, bytes).map_err(|error| error.to_string())
+            let stepped = doc.step_with(redo, |state| {
+                state.to_tag_shared(|bytes| parse_step(source, group_tag, bytes)).map_err(|error| error.to_string())
             })?;
             Some(stepped.map(|step| (step, doc.id, doc.journal.last_step_lost_its_opposite())))
         });
@@ -83,17 +83,20 @@ impl Baboon {
     }
 
     /// The tag a journal step of `key` in kit `index` restores: the version
-    /// it holds, shared, or its bytes parsed by [`Self::reparse_snapshot`].
+    /// it holds, shared, or its bytes parsed as the open document's group.
     fn restore_step(&self, index: usize, key: &str, state: &StepState) -> anyhow::Result<Arc<TagFile>> {
-        state.to_tag(|bytes| self.reparse_snapshot(index, key, bytes))
+        state.to_tag_shared(|bytes| {
+            let kit = &self.model.kits[index];
+            let group_tag = kit.parsed_tags.get(key).map(|doc| doc.tag().group().tag).context("no open tag to restore")?;
+            parse_step(kit.source.as_ref(), group_tag, bytes)
+        })
     }
 
-    /// Parse a journal step's bytes of `key` in kit `index` the way its
-    /// document was read (see [`parse_step`]).
+    /// Simulate replacing an open document with a fresh parse in tests.
+    #[cfg(test)]
     pub(in crate::app) fn reparse_snapshot(&self, index: usize, key: &str, bytes: &[u8]) -> anyhow::Result<TagFile> {
-        let kit = &self.model.kits[index];
-        let group_tag = kit.parsed_tags.get(key).map(|doc| doc.tag().group().tag).context("no open tag to restore")?;
-        parse_step(kit.source.as_ref(), group_tag, bytes)
+        let state = StepState::Bytes(Arc::new(bytes.to_vec()));
+        self.restore_step(index, key, &state).map(Arc::unwrap_or_clone)
     }
 
     /// Carry out one action of the user over one or several documents of a
@@ -404,9 +407,9 @@ impl Baboon {
 /// game and definitions of the kit's `source`, as the open document's group.
 /// Classic (Halo CE / Halo 2) bytes are in classic format, which
 /// `read_from_bytes` can't parse, so they go through the layout.
-fn parse_step(source: Option<&LoadedSourceData>, group_tag: u32, bytes: &[u8]) -> anyhow::Result<TagFile> {
+fn parse_step(source: Option<&LoadedSourceData>, group_tag: u32, bytes: Arc<Vec<u8>>) -> anyhow::Result<TagFile> {
     let definitions_root = source.and_then(|source| source.source.definitions_root());
-    crate::core::source::read_tag_from_bytes(bytes, source.and_then(|source| source.game), definitions_root, group_tag)
+    crate::core::source::read_tag_from_shared(bytes, source.and_then(|source| source.game), definitions_root, group_tag)
 }
 
 /// One document's part of a linked step, taken.
@@ -608,12 +611,54 @@ mod tests {
             .unwrap()
             .journal
             .push_undo_bytes_for_test(b"not a tag".to_vec(), "Broken");
+        let doc = &app.model.kits[0].parsed_tags[KEY];
+        let before = doc.share().0;
+        let revision = doc.journal.revision();
+        let bytes = doc.journal.stacks().0.last().unwrap().bytes().unwrap();
         app.undo_current_tag();
         assert!(app.model.status.text().starts_with("Undo failed"), "{}", app.model.status);
-        let journal = &app.model.kits[0].parsed_tags[KEY].journal;
+        let doc = &app.model.kits[0].parsed_tags[KEY];
+        assert!(Arc::ptr_eq(&doc.share().0, &before));
+        let journal = &doc.journal;
+        assert_eq!(journal.revision(), revision);
         assert!(journal.can_undo(), "the broken step is still there");
         assert!(!journal.can_redo(), "nothing was stepped past");
-        assert_eq!(journal.peek_undo().map(|state| state.test_bytes()), Some(b"not a tag".to_vec()));
+        assert!(Arc::ptr_eq(&journal.stacks().0.last().unwrap().bytes().unwrap(), &bytes));
+    }
+
+    #[test]
+    fn byte_backed_undo_and_redo_share_the_snapshot_payload() {
+        let definition = crate::core::test_kits::test_definition_path("halo3_mcc/bitmap.json");
+        let mut previous = TagFile::new(&definition).unwrap();
+        let payload = vec![0x71; 20_000];
+        previous.root_mut().field_path_mut("processed pixel data").unwrap()
+            .set(TagFieldData::Data(payload.clone())).unwrap();
+        let bytes = Arc::new(previous.write_to_bytes().unwrap());
+        let mut document = TagDocument::modified(TagFile::new(&definition).unwrap());
+        document.journal.restore(
+            vec![Snapshot::new(StepState::Bytes(Arc::clone(&bytes)), "Pixels".to_owned())],
+            Vec::new(),
+        );
+        document.note_history_replaced();
+        let mut app = Baboon::for_test();
+        app.model.kits[0].parsed_tags.insert(KEY.to_owned(), document);
+        app.model.kits[0].selected_key = Some(KEY.to_owned());
+
+        let assert_shared = |app: &Baboon| {
+            let root = app.model.kits[0].parsed_tags[KEY].tag().root();
+            let field = root.field_path("processed pixel data").unwrap();
+            let restored = field.as_data().unwrap();
+            assert_eq!(restored, payload.as_slice());
+            let offset = (restored.as_ptr() as usize).checked_sub(bytes.as_ptr() as usize)
+                .expect("pixels start inside the snapshot's buffer");
+            assert!(offset <= bytes.len() - restored.len(), "pixels end inside the buffer");
+        };
+        app.undo_current_tag();
+        assert_shared(&app);
+        app.redo_current_tag();
+        assert_eq!(app.model.status.text(), "Redo: Pixels");
+        app.undo_current_tag();
+        assert_shared(&app);
     }
 
     /// What one action did to two tags is undone and redone in both or in
@@ -669,6 +714,22 @@ mod tests {
         let encoded = Snapshot::restored(undo.id, undo.bytes().unwrap(), undo.label.clone());
         doc.journal.restore(vec![encoded], Vec::new());
         doc.note_history_replaced();
+
+        // A failure in the second document must not step the first, even
+        // after the first document's byte-backed snapshot has been parsed.
+        let doc = app.model.kits[active].parsed_tags.get_mut(&keys[1]).unwrap();
+        let original = doc.journal.stacks().0.last().unwrap().clone();
+        let broken = Snapshot::restored(original.id, Arc::new(b"not a tag".to_vec()), original.label.clone());
+        doc.journal.restore(vec![broken], Vec::new());
+        let revisions = keys.each_ref().map(|key| app.model.kits[active].parsed_tags[key].journal.revision());
+        app.undo_current_tag();
+        assert_eq!(values(&app), [7, 8]);
+        assert_eq!(
+            keys.each_ref().map(|key| app.model.kits[active].parsed_tags[key].journal.revision()),
+            revisions,
+        );
+        assert!(app.model.status.text().starts_with("Could not restore the linked step"));
+        app.model.kits[active].parsed_tags.get_mut(&keys[1]).unwrap().journal.restore(vec![original], Vec::new());
 
         app.undo_current_tag();
         assert_eq!(values(&app), before, "{}", app.model.status);
