@@ -378,6 +378,33 @@ At Sanctuary step 176, targets dropped 149.05 → 134.34, frame buffers 29.94 �
 
 `5ms0fr97`: five alternating ordinary pairs each on Zanzibar and Sanctuary, zero holds at 1 GiB. `atlw1zpj` and `fvy6fvxr`: full 1 GiB and default sweeps, each with 3,240 turn frames and 482 crossing steps; no holds or turns over 33 ms. In four more default pairs (`oq_byqd4`) median p95 ms was ODST 14.23 → 13.20, H4 9.28 → 8.98, Zanzibar 9.75 → 9.19 and Kiva 15.54 → 15.74. CPU and process peaks varied; no general timing claim. `scratch-compare-p9gz7xly` passed seven opening pixel comparisons against the saved renderer plus candidate redraws after eviction. Sanctuary's separate fog/imposter test passed on Metal. Other backends, actual hardware residency and remaining over-budget demand are open.
 
+## Packed probes and cluster grouping
+
+Engine `86b8e617` and `5fb10449` compared to Baboon `29b26a22` / engine `44479394`. Apple M5 Metal, 2460 × 1568. [Commands and counters](measurements.md#crossing-memory). Values are logical MiB; protected geometry measures the backing touched by a draw, while live allocation includes additional cached content.
+
+**E5.** The source trace confirmed five-layer, single-level linear RGB565 vertex lighting in Valhalla, Zanzibar and Sanctuary. For verified direct loads on this binding, upload the two stored bytes as RG8 and reconstruct the original bit-replicated RGB8 in the vertex shader. A first version using float division differed by one ULP. The final `unpackUnorm4x8` path matched the decoder-expanded RGBA8 texture for all 65,536 words on the GPU, maximum RGB difference **0 ULP**. Packed images and shaders have distinct keys. Other consumers, stage overrides, changed layouts and unsupported shader uses retain the ordinary path. The CE RGB565 textures and H4-family occlusion maps remained expanded. `hqfin056` independently disabled packing: default Zanzibar texture demand went from 339.47 back to 347.83 and Sanctuary from 850.01 to 860.87. Whole-run default uploads dropped 11.09 on Sanctuary, 8.36 on Zanzibar and 0.97 on Valhalla.
+
+**E6.** Offline replay on `r8fmp0m0` ordered meshes by first-half visibility and evaluated the second half. At 4 MiB per page, Sanctuary's main vertex backing averaged 36,878,235 → 27,219,631 protected bytes when touched, but every page was still required at peak. Zanzibar results varied across backings. The production groups come from the structure's clusters and instance buckets, with a common group for shared or unlisted meshes and at most 31 locality groups. Vertex bytes go directly into their final pages; indices, other streams, mesh order and draw ranges stay unchanged. The grouping is part of the form key.
+
+The first 16 MiB threshold (`fesoes5b`, `eprb8jpm`) raised Zanzibar geometry creation during turns from 2.38 to 25.95, including a 22.16 MiB burst. It also added about 14 MiB of Sanctuary geometry uploads with unchanged peak geometry. The final policy groups imported base vertices only above one 64 MiB dense page. Under pressure, unranked warm textures can go before speculative geometry, which otherwise uploads synchronously. `9pesq940` disabled grouping with probes still packed: mean Zanzibar protected geometry rose from 160.27 to 193.54 and required backing at peak rose from 655.15 to 672.88. Total cached geometry can remain resident when room permits.
+
+**Paired 1 GiB traces** (`7118moui`, two pairs each, full image and frame traces):
+
+| Metric | Control | Candidate |
+|---|---:|---:|
+| Sanctuary peak required | 1,096.70 / 1,096.20 | 1,085.84 / 1,085.34 |
+| Sanctuary peak tracked live | 1,123.94 / 1,123.69 | 1,113.08 / 1,112.83 |
+| Sanctuary steps above target, of 482 | 195 / 194 | 190 / 190 |
+| Sanctuary texture reuploads after settle | 440.23 / 460.50 | 432.74 / 427.26 |
+| Sanctuary held steps | 2 / 2 | 2 / 1 |
+| Zanzibar peak required | 681.24 / 681.24 | 655.15 / 655.15 |
+| Zanzibar geometry created after first sample | 2.38 / 2.38 | 0 / 0 |
+| Zanzibar whole-run texture uploads | 924.14 / 912.14 | 915.79 / 982.45 |
+
+Zanzibar had zero held pictures and zero post-settle texture reuploads in both pairs. Its speculative traffic varied, including an increase in the second trial. The five ordinary 1 GiB pairs in `4d0mufsz` passed all Zanzibar runs; Sanctuary held one step in one run **on each build**. `gyf2oi6r` passed all seven turns at 1 GiB but the additional Sanctuary crossing held one step at 215. The 1 GiB gate remains open.
+
+**Default checks.** `ebmt0i19` and `etfdyj6c` each passed eight routes on both builds, 3,240 turn frames plus 482 crossing steps per build. The detailed default candidate recorded zero texture reuploads after settle and no virtual audio underruns. CE, H2, H3, ODST and Kiva had unchanged peak required estimates in that pair. No general CPU or process-footprint improvement is claimed. `scratch-compare-dfpfr5nb` passed all seven opening comparisons and forced eviction redraws; the separate Sanctuary fog/imposter check passed. Other devices and matched Sapien frames remain unverified.
+
 ## Landed changes and remaining gates
 
 | Scope | Changes | Remaining evidence or work |

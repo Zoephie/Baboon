@@ -20,6 +20,7 @@ EVENT_START = re.compile(r"\bimage_event\s+")
 EVENT = re.compile(r"frame=([0-9]+) action=(publish|restore|evict|use|skip) key=([0-9]+) bytes=([0-9]+)")
 REFILL = re.compile(r"\bimage_refill frame=([0-9]+) published=([0-9]+) bytes=([0-9]+)\s*$")
 UPLOAD = re.compile(r"image_upload key=(\d+) bytes=(\d+) format=(\w+) source=(\w+) shape=(\w+) size=(\d+x\d+x\d+) mips=(\d+) parts=(\d+) content=(\d+)")
+SOURCE = re.compile(r"\bimage_source .*? level=0 source_format=(\w+) packed=(true|false) source_bytes=(\d+) format=(\w+) layers=(\d+)")
 WRITES = re.compile(r"image_writes bytes=(\d+) parts=(\d+) calls=(\d+)")
 DIRECT = re.compile(r"image_direct bytes=(\d+)")
 RESIDENCY = re.compile(r"\bresidency (?=\{)")
@@ -295,6 +296,7 @@ def analyze(path, top):
     storage = []
     uploads = Counter()
     by_format = Counter()
+    sources = defaultdict(Counter)
     signatures = defaultdict(set)
     first = {}
     writes = Counter()
@@ -304,6 +306,14 @@ def analyze(path, top):
     after_assertion = False
     with path.open(encoding="utf-8", errors="replace") as log:
         for number, line in enumerate(log, 1):
+            if match := SOURCE.search(line):
+                original, packed, size, destination, layers = match.groups()
+                route = f"{original} -> {destination}" + (" (packed)" if packed == "true" else "")
+                source = sources[route]
+                source["loads"] += 1
+                source["level_zero_bytes"] += int(size)
+                source["layers"] += int(layers)
+                continue
             if match := UPLOAD.search(line):
                 key, size, fmt, src, shape, extent, mips, parts, content = match.groups()
                 key, size = int(key), int(size)
@@ -377,6 +387,7 @@ def analyze(path, top):
         "texture_transfers": {
             "whole_run": dict(writes),
             "cache_bytes_by_format": dict(by_format.most_common()),
+            "stored_bitmap_inputs": dict(sorted(sources.items())),
             "cache_bytes": sum(uploads.values()),
             "cache_unique_bytes": sum(first.values()),
             "cache_repeat_bytes": sum(uploads.values()) - sum(first.values()),

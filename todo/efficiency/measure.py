@@ -181,6 +181,8 @@ def main():
                     waiting_images=os.getenv("BLAM_TRACE_WAITING_IMAGES") == "1",
                     frame_residency=os.getenv("BLAM_FRAME_RESIDENCY") == "1",
                     vertex_pages=os.getenv("BLAM_PROFILE_VERTEX_PAGES") == "1",
+                    vertex_groups=os.getenv("BLAM_DISTINCT_VERTEX_GROUPS") != "0",
+                    expanded_probes="BLAM_EXPANDED_PROBES" in os.environ,
                     size=args.size, trace=args.trace, same_path=args.same_path,
                     repeat=args.repeat, idle=args.idle, natural_idle=args.natural_idle, load_threads=args.load_threads,
                     zones=args.zones, reopen=args.reopen, routes=args.routes,

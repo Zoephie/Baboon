@@ -110,10 +110,12 @@ For E1–E11, track completion separately:
   - [ ] Investigate remaining instrumented stalls, rapid reversals, multi-pane pressure and device loss. Required Sanctuary backing can still exceed the soft limit.
 - [ ] E5 textures
   - [x] Separate pre-use eviction from later reuploads, prioritize small feature images under pressure and compare total upload volume against control.
-  - [ ] Validate packed-format candidates at the actual shader bindings and measure staging and device-specific fallback costs.
+  - [x] [Keep verified RGB565 vertex probes packed](progress.md#packed-probes-and-cluster-grouping) and compare every possible word with expanded RGBA8 on Metal.
+  - [ ] Measure staging and device-specific fallback costs. Validate additional packed formats and repeat GPU parity on other backends.
 - [ ] E6 geometry
   - [x] Page authored instance lightmap UVs without splitting rows. Replay whole-mesh vertex page candidates and check camera turn traffic.
-  - [ ] Evaluate grouping by shared visibility, including churn and picking after reload. Avoid blanket vertex page caps.
+  - [x] Compare first-half visibility signatures with held-out camera samples. Group large imported BSP vertex pages by cluster ownership and check upload churn.
+  - [ ] Verify picking and geometry reuse after edits, remounts and zone reversals with the grouped layout.
 - [ ] E7 shaders and pipelines
 - [ ] E8 frame resources
 - [ ] E9 simulation and frame CPU

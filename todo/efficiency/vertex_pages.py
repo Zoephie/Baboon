@@ -24,7 +24,45 @@ def demand(pages, spans):
     return sum(hi - lo for lo, hi in pages if any(a < hi and b > lo for a, b in spans))
 
 
-def report(path):
+def co_visibility(source, frames, steps):
+    """Learn a page order from the first half, evaluate only the second.
+
+    This estimates potential locality on a repeated camera path. It never
+    feeds camera-derived ordering back into the editor or the kit.
+    """
+    runs = [tuple(span) for span in source["ranges"]]
+    size = source["bytes"]
+    if not partition(size, runs, size):
+        return
+    signature = dict.fromkeys(runs, 0)
+    order = sorted(steps)
+    half = len(order) // 2
+    for i, frame in enumerate(order[:half]):
+        for span in frames.get(frame, ()):
+            key = tuple(span)
+            if key not in signature:
+                return
+            signature[key] |= 1 << i
+    later = [frames[f] for f in order[half:] if f in frames]
+    if not later or any(tuple(span) not in signature for spans in later for span in spans):
+        return
+    for cap in (1, 4, 8):
+        def simulate(ordered):
+            sizes, where = [], {}
+            for key in ordered:
+                n = key[1] - key[0]
+                if not sizes or sizes[-1] + n > cap << 20:
+                    sizes.append(0)
+                where[key] = len(sizes) - 1
+                sizes[-1] += n
+            demand = [sum(sizes[i] for i in {where[tuple(span)] for span in spans}) for spans in later]
+            return dict(pages=len(sizes), mean_bytes=round(sum(demand) / len(demand)), peak_bytes=max(demand))
+        yield dict(source_bytes=size, cap_mib=cap, observed_runs=len(runs), signatures=len(set(signature.values())),
+                   evaluation_frames=len(later), authored=simulate(runs),
+                   by_visibility=simulate(sorted(runs, key=signature.get)))
+
+
+def report(path, learn=False):
     sources, reads, steps = {}, {}, {}
     with path.open(errors="replace") as log:
         for line in log:
@@ -42,6 +80,9 @@ def report(path):
     for key, source in sources.items():
         frames = reads.get(key, {})
         if not frames:
+            continue
+        if learn:
+            yield from co_visibility(source, frames, steps)
             continue
         size = source["bytes"]
         for cap in (1, 4, 8):
@@ -61,4 +102,6 @@ def report(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
-    print(json.dumps(list(report(parser.parse_args().log)), indent=2))
+    parser.add_argument("--co-visibility", action="store_true", help="evaluate a first-half visibility ordering on the second half")
+    args = parser.parse_args()
+    print(json.dumps(list(report(args.log, args.co_visibility)), indent=2))
