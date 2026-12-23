@@ -1,4 +1,6 @@
-# Original Xbox reference: Halo 2 tag build and Halo CE cache beta
+# Original Xbox reference: Halo 2 and Halo CE
+
+The [September 2004 Halo 2 Cache Symbols investigation](ida/h2-xbox-2004.md) covers the later map configuration pools, shared-file reads, prediction and hardware retirement. The May 2003 loose-tag build remains a separate reference.
 
 The May 2003 Halo 2 `halo2tagdebug` executable opens individual tag files. Its startup requests a **29.62109375 MiB contiguous physical arena**, while tag loading also uses allocations outside that arena. Bitmap and sound cache misses read selected file ranges into cache backing. The bitmap path then explicitly allocates temporary repacking storage and copies the result back. This is static evidence for one tag build in the context of nominal 128 MB original Xbox development kits; it does not establish the usable RAM, whole-title budget, or peak on a kit.
 

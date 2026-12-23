@@ -1,12 +1,13 @@
 # Console and MCC resource audit
 
-Scope: all 47 databases discovered under `~/Halo`. Each database has one reviewer. Read-only bridge requests use the full database identity. Additional analysis runs on temporary copies, at most one private IDA process per lane. The lane numbers control machine load and do not denote evidence quality.
+Scope: 49 `.i64` files discovered under `~/Halo`, including the identical September Halo 2 copy. Each database has one IDA owner. Read-only bridge requests use the full database identity. Additional analysis runs on temporary copies, at most one private IDA process per lane. The lane numbers control machine load and do not denote evidence quality.
 
 This table assigns coverage. The individual reports distinguish verified callers, signatures and strings, unresolved branches, and databases that provide no usable evidence for a given question. A file on the list does not itself prove a behavior.
 
 | Lane | Report | Directory and database stems (`.i64` omitted) | Count |
 |---|---|---|---:|
 | 0 | [Original Xbox runtime](xbox-runtime.md) | `halo2_xbox/2003/tools/bin/{halo2symbols,halo2tagdebug}.xbe`; `haloce_xbox/haloce_xbox_2001-09-25/cachebeta.xbe` | 3 |
+| 0 | [September 2004 Halo 2](h2-xbox-2004.md) | `halo2_xbox/Halo 2 02.09.17.09696 - Sep 17 2004/halo2symbols.xbe` and `halo2symbols.xbe copy` (identical) | 2 |
 | 1 | [2003 Halo 2 tools](xbox-tools.md) | `halo2_xbox/2003/tools/{guerilla,sapien,tool}.exe` | 3 |
 | 2 | [CE variants](ce-platforms.md) | `haloce_xbox360/haloce_xbox360_2011-06-24/HCEX_Release.xex`; `haloce_macos/Halo`; `haloce_mcc/dsound.dll` | 3 |
 | 0 | [Halo 3 console](h3-console.md) | `halo3_xbox360/Halo 3 (March 8 2007)/halo3_cache_{debug,play}.xex` | 2 |

@@ -6,7 +6,7 @@ The [checklist](README.md) is the acceptance contract. A change in this log clos
 
 ### Console mechanisms and the active editor
 
-The [inventory](ida/README.md) assigns all 47 local `~/Halo` databases to 16 reports. Duplicate IDBs of the same executable count once as evidence. No IDB or source kit was edited. See [H2A console paging](h2a-xbox360.md), [tiers](h2a-mips.md), and the [MCC dispatch check](ida/h2a-mcc.md). The game-specific findings supersede proposals in earlier notes.
+The [inventory](ida/README.md) covers 49 local `~/Halo` database files in 17 reports, including [September 2004 Halo 2](ida/h2-xbox-2004.md) and its identical copy. Duplicate IDBs of the same executable count once as evidence. No original IDB or source kit was edited. See [H2A console paging](h2a-xbox360.md), [tiers](h2a-mips.md), and the [MCC dispatch check](ida/h2a-mcc.md). The game-specific findings supersede proposals in earlier notes.
 
 | Reference | Confirmed difference or opportunity | Decision |
 |---|---|---|
@@ -71,6 +71,17 @@ E1/E2: the classic bitmap reader now seeks over validated pixel/plate holes, and
 - The last 360 Kiva `imposter_span_eligibility` records in that run compare the same selection under two layouts. Class packing increased planned whole-run reuse from 668,520 to 708,264 bytes total. Eligible whole-group spans stayed at 20,446,728 bytes, which overlap the run counts. Keep the sort behind `BLAM_PROFILE_IMPOSTER_SPANS=1`; a gain of 110.4 bytes/frame does not justify it in normal loads. The instrumented path changes storage order and emits a census, so exclude it from timing controls.
 - `0aaa2895` limits speculative mesh work across producers and the viewport to 128 descriptors and 64 MiB of conservatively charged backing and descriptors. It omits CPU draw metadata, skips duplicate offers per owner, and leaves required draws on the scene path. This cap excludes normal scene storage, separate stage/image requests and in-flight GPU work.
 - `07f589e0` keeps visible priority through texture completion and publication, and evicts warm-only images before recently visible ones. **1 GiB pressure still fails**: `baboon-efficiency-_peht8xy` held 5 frames in the first Zanzibar turn and 117 across Sanctuary crossings. The previous pipeline-only trial had 7 and 114 respectively. These single runs show no reliable motion win. `BLAM_TRACE_WAITING_IMAGES=1` captures the pending image and stage; the runner now also reads the Sanctuary assertion total. Re-parsing `49cw3c_p` gives 30 stalls, despite the archived JSON saying zero. Keep the ordinary full-quality warm policy.
+
+## Paired read check and release validation
+
+`baboon-efficiency-dpf3o1ot`, Metal, 2460 × 1568, one instrumented pair per route. Control saved before the following two changes. The active routes each completed 360 timed frames per build with zero holds. These figures are logical bytes; neither a physical disk reduction nor a frame-time improvement follows from them.
+
+| Change | Asset | Read MiB, before → after | Overlap MiB | Exact duplicates MiB |
+|---|---|---:|---:|---:|
+| `4e241ea5`: share cluster validation and environment-object skim | Old Mombasa `sbsp` | 186.86 → 105.24 | 105.24 → 23.62 | 81.62 → 0 |
+| `344c604e`: assemble water with the selected lightmap skim and borrow batches in the renderer | Kiva `Lbsp` | 1,032.34 → 446.60 | 654.23 → 68.49 | 592.22 → 6.48 |
+
+Baboon `91e6ddff` pins `344c604e`. `baboon-efficiency-z5_6pmzp`: 3,240 measured turn frames across all seven games, no holds or frames over 33 ms; the additional Sanctuary crossing also passed. `scratch-compare-oq2axxok`: all seven dedicated/shared comparisons passed. `eff-level-om0ac6js`: 34 passed and one ignored per run, same order, fresh temporary baseline and repeat. Earlier, running a subset without the preceding CE b30 case changed 529 pixels of the CE vehicle image; isolated repeats agreed. Test ordering still needs investigation. These are renderer consistency checks, not comparisons against Sapien.
 
 ## Landed changes and remaining gates
 
