@@ -18,6 +18,8 @@ python3 todo/efficiency/measure.py "$APP_TEST" --routes h2amp --trace --budget 1
 BABOON_READ_INTERVALS=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes h2 kiva --trace
 BLAM_PROFILE_IMPOSTER_SPANS=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes kiva --trace
 BLAM_TRACE_WAITING_IMAGES=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes sanctuary --trace --budget 1024
+python3 todo/efficiency/texture_pressure.py "$PRESSURE_RESULTS"/*.log
+python3 todo/efficiency/measure.py "$APP_TEST" --control "$BASE_TEST" --trace --same-path --repeat 2 --routes b30 h2 h3 odst kiva h4 h2amp sanctuary
 python3 todo/efficiency/measure.py "$APP_TEST" --control "$BASE_TEST" --repeat 5
 python3 todo/efficiency/summarize.py "$PAIRED_RESULTS"
 python3 todo/efficiency/check_targets.py "$RENDER_TEST"

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -43,6 +44,10 @@ def parse(text):
         match = re.search(r"(\d+)\s+" + metric, text)
         if match:
             report[metric] = int(match[1])
+    usage = re.search(r"(?m)^\s*([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys\s*$", text)
+    if usage:
+        report["cpu_user_s"] = float(usage[2])
+        report["cpu_system_s"] = float(usage[3])
     for label in ["residency", "scene", "textures", "process_sample", "gate"]:
         report[label] = [json.loads(line.split(label + " ", 1)[1])
                          for line in lines if label + " {" in line]
@@ -118,6 +123,8 @@ def main():
     parser.add_argument("--kits", type=Path, default=Path.home() / "Halo")
     parser.add_argument("--routes", nargs="+", default=ROUTES)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--same-path", action="store_true",
+                        help="run paired executables under one temporary pathname, alternating control first")
     parser.add_argument("--trace", action="store_true", help="enable allocator and phase accounting")
     parser.add_argument("--idle", type=int, default=0)
     parser.add_argument("--zones", type=int, default=0, help="extra Kiva to zone 0 and back cycles")
@@ -126,6 +133,8 @@ def main():
     parser.add_argument("--budget", type=int, help="fixed renderer cache budget in MiB")
     parser.add_argument("--max-range-mib", type=int, default=4096, help="pressure trial safety cutoff for cumulative logical range reads")
     args = parser.parse_args()
+    if args.same_path and not args.control:
+        parser.error("--same-path requires --control")
     if args.repeat < 1 or min(args.zones, args.idle, args.reopen) < 0 or (args.budget is not None and args.budget < 0) or args.max_range_mib <= 0:
         parser.error("repeat must be positive; idle and budget must be nonnegative")
     if any(not re.fullmatch("[a-z0-9_]+", r) for r in args.routes):
@@ -145,16 +154,28 @@ def main():
                     intervals="BABOON_READ_INTERVALS" in os.environ,
                     spans=os.getenv("BLAM_PROFILE_IMPOSTER_SPANS") == "1",
                     waiting_images=os.getenv("BLAM_TRACE_WAITING_IMAGES") == "1",
-                    size=args.size, trace=args.trace,
+                    size=args.size, trace=args.trace, same_path=args.same_path,
                     repeat=args.repeat, idle=args.idle, zones=args.zones, reopen=args.reopen, routes=args.routes,
                     budget_mib=args.budget, max_range_mib=args.max_range_mib,
                     sha256={role: identity(exe) for role, exe in builds})
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2))
     passed = True
-    for i in range(args.repeat):
-        for route in args.routes:
-            for role, exe in builds[::1 if i % 2 == 0 else -1]:
-                passed &= trial(args, folder, exe, role, route, i)
+    if args.same_path:
+        builds.reverse()
+    try:
+        for i in range(args.repeat):
+            for route in args.routes:
+                for role, exe in builds[::1 if i % 2 == 0 else -1]:
+                    if args.same_path:
+                        # New inode for each launch; never overwrite an executable in place.
+                        shutil.copy2(exe, folder / "next")
+                        exe = folder / "editor-test"
+                        os.replace(folder / "next", exe)
+                    passed &= trial(args, folder, exe, role, route, i)
+    finally:
+        if args.same_path:
+            for name in ("next", "editor-test"):
+                (folder / name).unlink(missing_ok=True)
     return 0 if passed else 1
 
 

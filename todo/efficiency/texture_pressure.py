@@ -1,0 +1,261 @@
+"""Summarize renderer image_event traces as JSON, one report per log file.
+
+Required sets contain visible binding requests after the first settled marker
+(by log order), through EOF. Without a marker the whole log is reported and
+labelled as such. Rolling windows use consecutive app-frame IDs, including
+gaps; harness phase/crossing sample numbers are not app-frame IDs.
+Known byte totals are per-key, excluding missing or conflicting sizes. The
+trace has no backing identity for deduplicating allocations shared by keys.
+"""
+
+import argparse
+from collections import Counter, defaultdict, deque
+import json
+from pathlib import Path
+import re
+
+
+EVENT_START = re.compile(r"\bimage_event\s+")
+EVENT = re.compile(r"frame=([0-9]+) action=(publish|evict|use|skip) key=([0-9]+) bytes=([0-9]+)")
+RESIDENCY = re.compile(r"\bresidency (?=\{)")
+WARM_SETTLED = re.compile(r"^phase\s+settled(?:\s|$)")
+CROSSING = re.compile(r"^\S.*?\s[0-9]+:[0-9]+ at .*?\bheld=(true|false)\b")
+CROSSING_ASSERTION = re.compile(r"assertion `left == right` failed: .+ crossing stalled")
+ASSERTION_COUNT = re.compile(r"\s*left:\s*([0-9]+)\s*$")
+SNAPSHOT_FIELDS = ("phase", "ms", "budget", "gpu_estimate", "textures", "geometry",
+                   "targets", "frame_buffers", "texture_count", "texture_pending")
+
+
+def totals(counts, byte_totals):
+    return {action: {"events": counts[action], "bytes": byte_totals[action]}
+            for action in ("publish", "evict", "use", "skip")}
+
+
+def footprint(keys, sizes):
+    known_bytes = 0
+    unknown = 0
+    for key in keys:
+        size = sizes.get(key)
+        if size is None:
+            unknown += 1
+        else:
+            known_bytes += size
+    return {"keys": len(keys), "known_bytes": known_bytes, "unknown_keys": unknown}
+
+
+def peak_window(frames, sizes, width):
+    """Count each key once in a trailing `width` app-frame interval."""
+    active = Counter()
+    queue = deque()
+    known_bytes = unknown = 0
+    peak = None
+    max_keys = max_unknown = 0
+    for frame, keys in sorted(frames.items()):
+        start = frame - width + 1
+        while queue and queue[0][0] < start:
+            _, expired = queue.popleft()
+            for key in expired:
+                active[key] -= 1
+                if not active[key]:
+                    del active[key]
+                    size = sizes.get(key)
+                    if size is None:
+                        unknown -= 1
+                    else:
+                        known_bytes -= size
+        for key in keys:
+            if not active[key]:
+                size = sizes.get(key)
+                if size is None:
+                    unknown += 1
+                else:
+                    known_bytes += size
+            active[key] += 1
+        queue.append((frame, keys))
+        max_keys = max(max_keys, len(active))
+        max_unknown = max(max_unknown, unknown)
+        if peak is None or (known_bytes, unknown) > (peak["known_bytes"], peak["unknown_keys"]):
+            peak = {"start_frame": max(0, start), "end_frame": frame, "keys": len(active),
+                    "known_bytes": known_bytes, "unknown_keys": unknown}
+    return {"peak_by_known_bytes": peak, "max_keys": max_keys, "max_unknown_keys": max_unknown}
+
+
+class Trace:
+    def __init__(self):
+        self.resident = set()
+        self.evicted = set()
+        self.requested = set()
+        self.waiting = set()
+        self.sizes = {}
+        self.size_conflicts = set()
+        self.frames = defaultdict(set)
+        self.counts = Counter()
+        self.bytes = Counter()
+        self.demand = Counter()
+        self.skipped = set()
+        self.republishes = Counter()
+        self.republished_bytes = Counter()
+        self.refill_requests = Counter()
+
+    def begin_measurement(self):
+        # Keep pre-settle cache state and size evidence, but reset counters.
+        self.frames.clear()
+        self.counts.clear()
+        self.bytes.clear()
+        self.demand.clear()
+        self.skipped.clear()
+        self.republishes.clear()
+        self.republished_bytes.clear()
+        self.refill_requests.clear()
+
+    def event(self, frame, action, key, size):
+        self.counts[action] += 1
+        self.bytes[action] += size
+        if action in ("publish", "evict"):
+            if self.sizes.setdefault(key, size) != size:
+                self.size_conflicts.add(key)
+        if action == "publish":
+            if key in self.evicted:
+                self.republishes[key] += 1
+                self.republished_bytes[key] += size
+                self.evicted.remove(key)
+            self.resident.add(key)
+            self.waiting.discard(key)
+        elif action == "evict":
+            self.resident.discard(key)
+            self.evicted.add(key)
+        elif action == "skip":
+            self.skipped.add(key)
+        else:
+            keys = self.frames[frame]
+            if key in keys:
+                return
+            keys.add(key)
+            if key not in self.requested:
+                self.demand["first_visible_requests"] += 1
+                self.requested.add(key)
+            if key in self.resident:
+                self.demand["resident_uses"] += 1
+                return
+            kind = "refill" if key in self.evicted else "cold"
+            self.demand[f"{kind}_uses"] += 1
+            # A pending request can appear in many consecutive frames.
+            if key not in self.waiting:
+                self.waiting.add(key)
+                self.demand[f"{kind}_requests"] += 1
+                if kind == "refill":
+                    self.refill_requests[key] += 1
+
+    def report(self, top):
+        # A later publication can give a size to an earlier nonresident use.
+        # Conflicting sizes cannot be assigned unambiguously from this trace.
+        sizes = {key: size for key, size in self.sizes.items() if key not in self.size_conflicts}
+        required = {key for keys in self.frames.values() for key in keys}
+        churn = self.republishes.keys() | self.refill_requests.keys()
+        repeated = (key for key in churn if max(self.republishes[key], self.refill_requests[key]) > 1)
+        ranked = sorted(repeated, key=lambda key: (-self.republished_bytes[key],
+                                                     -self.refill_requests[key], key))
+        return {
+            "app_frames_with_uses": len(self.frames),
+            "required_per_frame": peak_window(self.frames, sizes, 1),
+            "required_rolling_8": peak_window(self.frames, sizes, 8),
+            "required_rolling_32": peak_window(self.frames, sizes, 32),
+            "required_entire": footprint(required, sizes),
+            "required_unknown_key_frame_uses": sum(
+                key not in sizes for keys in self.frames.values() for key in keys),
+            "required_keys_with_conflicting_sizes": len(required & self.size_conflicts),
+            "visible_requests": {name: self.demand[name] for name in (
+                "first_visible_requests", "resident_uses", "cold_uses", "cold_requests",
+                "refill_uses", "refill_requests")},
+            "warm_skipped": {"events": self.counts["skip"], "keys": len(self.skipped),
+                             "estimated_bytes": self.bytes["skip"]},
+            "republishes_after_eviction": {"events": sum(self.republishes.values()),
+                                            "bytes": sum(self.republished_bytes.values())},
+            "biggest_repeated_churn": [
+                {"key": key, "known_bytes": sizes.get(key),
+                 "refill_requests": self.refill_requests[key], "republishes": self.republishes[key],
+                 "republished_bytes": self.republished_bytes[key]}
+                for key in ranked[:top]
+            ],
+            "events": totals(self.counts, self.bytes),
+        }
+
+
+def analyze(path, top):
+    trace = Trace()
+    file_counts = Counter()
+    file_bytes = Counter()
+    file_skipped = set()
+    settled = None
+    snapshots = []
+    phase_samples = crossing_waits = crossing_holds = 0
+    assertion_count = None
+    after_assertion = False
+    with path.open(encoding="utf-8", errors="replace") as log:
+        for number, line in enumerate(log, 1):
+            if start := EVENT_START.search(line):
+                match = EVENT.fullmatch(line[start.end():].strip())
+                if not match:
+                    raise ValueError(f"{path}:{number}: malformed image_event")
+                frame, action, key, size = match.groups()
+                frame, key, size = int(frame), int(key), int(size)
+                if key >= 1 << 64 or (action == "use" and size != 0):
+                    raise ValueError(f"{path}:{number}: invalid image_event key or use byte count")
+                file_counts[action] += 1
+                file_bytes[action] += size
+                if action == "skip":
+                    file_skipped.add(key)
+                trace.event(frame, action, key, size)
+                continue
+
+            marker = WARM_SETTLED.match(line)
+            if start := RESIDENCY.search(line):
+                try:
+                    row, _ = json.JSONDecoder().raw_decode(line, start.end())
+                except json.JSONDecodeError as error:
+                    raise ValueError(f"{path}:{number}: malformed residency JSON: {error.msg}") from error
+                snapshots.append({field: row[field] for field in SNAPSHOT_FIELDS if field in row})
+                marker = row.get("phase") == "settled"
+            if marker and settled is None:
+                settled = number
+                trace.begin_measurement()
+                phase_samples = crossing_waits = crossing_holds = 0
+                assertion_count = None
+            elif line.startswith("phase "):
+                phase_samples += 1
+            elif crossing := CROSSING.match(line):
+                crossing_waits += 1
+                crossing_holds += crossing[1] == "true"
+            if after_assertion and (count := ASSERTION_COUNT.match(line)):
+                assertion_count = int(count[1])
+            after_assertion = bool(CROSSING_ASSERTION.search(line))
+
+    return {
+        "file": str(path),
+        "file_totals": {"events": totals(file_counts, file_bytes), "warm_skipped_keys": len(file_skipped)},
+        "scope": "after_first_settled" if settled is not None else "whole_file_no_settled_marker",
+        "settled_line": settled,
+        "phase_samples": phase_samples,
+        "crossing": {"diagnostic_waits": crossing_waits, "held_pictures": crossing_holds,
+                     "assertion_stalls": assertion_count},
+        "residency_snapshots": snapshots,
+        "texture_pressure": trace.report(top),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("logs", nargs="+", type=Path)
+    parser.add_argument("--top", type=int, default=10, help="maximum repeated-churn keys per log")
+    args = parser.parse_args()
+    if args.top < 0:
+        parser.error("--top must be nonnegative")
+    try:
+        reports = [analyze(path, args.top) for path in args.logs]
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{error}\n")
+    print(json.dumps(reports, indent=2))
+
+
+if __name__ == "__main__":
+    main()

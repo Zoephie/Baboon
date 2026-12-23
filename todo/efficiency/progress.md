@@ -83,6 +83,42 @@ E1/E2: the classic bitmap reader now seeks over validated pixel/plate holes, and
 
 Baboon `91e6ddff` pins `344c604e`. `baboon-efficiency-z5_6pmzp`: 3,240 measured turn frames across all seven games, no holds or frames over 33 ms; the additional Sanctuary crossing also passed. `scratch-compare-oq2axxok`: all seven dedicated/shared comparisons passed. `eff-level-om0ac6js`: 34 passed and one ignored per run, same order, fresh temporary baseline and repeat. Earlier, running a subset without the preceding CE b30 case changed 529 pixels of the CE vehicle image; isolated repeats agreed. Test ordering still needs investigation. These are renderer consistency checks, not comparisons against Sapien.
 
+## Bounded texture requests and unsubmitted frames
+
+Engine `66245bab` and `44cf76b0`, compared with `344c604e` in Baboon `91e6ddff`. The default follows the existing device budget. Reserve estimated texture backing across queued, running and unpublished work, once per generation. Warm misses that cannot fit are deferred without installing a failure. A visible request can still promote a job or request it directly, and publication checks the actual size. Reclaim idle scratch ahead of texture history. These are logical cache limits: queued descriptors, CPU scratch, bind group references, driver memory and GPU retirement still need independent accounting.
+
+The unsubmitted warm pass now resolves material images, filtering, pipelines and shared static geometry without writing disposable uniforms, view indices or dynamic streams. It no longer creates the corresponding draw bind groups. The live pass retains those operations. The loading gate stops scanning all pipeline entries after display. An experiment retiring single-use shader modules at first display (`u7cv1577`) reduced module counts but left active Rust memory similar. It was removed to avoid recompilation on later variants.
+
+### Full-quality pressure checks
+
+M5 Metal, 2460 × 1568. `BLAM_TRACE_WAITING_IMAGES=1` now records per-key use, publication, trim eviction and refusal. `texture_pressure.py` counts the first visible request after an eviction as a refill, not every frame waiting for it. Keys use the existing 64-bit hash in this diagnostic. Byte sums are by key; views may alias. The classifier covers trim eviction, not arbitrary tab closure.
+
+| Budget MiB | Zanzibar holds | Sanctuary crossing stalls | Local trace suffix |
+|---:|---:|---:|---|
+| 1,024 before | 5 | 115 | `9pmcvi3t` |
+| 1,024 after | 4 | 115 | `qszi4vy7` |
+| 1,280 after | 3 | 0 | `en36nf6w` |
+| 1,536 after | 0 | 0 | `5kxj786a` |
+
+The 1,024 MiB goal still fails. After settling, Zanzibar’s first 60 frames requested 317 MiB of unique texture keys and had 19 refills and one cold request. Its test stops on the first failed cycle. Sanctuary’s 482 steps needed up to 863.6 MiB of texture keys in one frame and 904.9 MiB over the route, with 536 refills (852.2 MiB) versus four cold requests. All requested keys had known sizes. At settle, targets and geometry alone consumed 209 MiB there; the settle snapshot is not simultaneous with the busiest frame. Single trials cannot locate the minimum safe budget. Prefer reducing actual backing or anticipating camera motion over forcing the same limit on every device.
+
+### Default regression check
+
+`paired-admission-pr0r369n`: 32 fresh processes using the same temporary executable pathname, two alternating trials per build/route. Aggregate process CPU (user + system) 312.39 → 288.14 s. Cache state and order heavily affect startup; earlier separate-path captures (`u7cv1577`) were worse for the candidate. The same-path test alternated the first launch and reproduced a large penalty for whichever ran first. No cold-start or universal speedup claim.
+
+| Route | Mean peak footprint MiB, old → new | Higher of two p95 frame times ms, old → new |
+|---|---:|---:|
+| CE b30 | 854 → 860 | 4.87 → 4.90 |
+| H2 | 1,407 → 1,397 | 4.69 → 4.83 |
+| Guardian | 1,663 → 1,647 | 10.44 → 10.55 |
+| ODST | 2,069 → 2,038 | 13.56 → 12.80 |
+| Reach Kiva | 3,296 → 3,247 | 16.21 → 18.08 |
+| H4 | 1,656 → 1,670 | 11.54 → 12.60 |
+| Zanzibar | 3,913 → 3,784 | 9.54 → 9.91 |
+| Sanctuary crossings | 3,329 → 3,243 | 20.76 → 20.08 |
+
+Both builds had zero holds across 6,480 timed turns and 964 crossing steps each. Worst candidate turn 27.687 ms; worst crossing 21.97 ms. Kiva and H4 tails need more samples. All seven old dedicated vs new shared opening renders passed (`scratch-compare-nybpkuwo`). Same-order level and first-shown tests against the old temporary baseline passed 34 per build with one ignored (`admission-level-haytcbbf`). These comparisons protect the previous output and do not certify Sapien parity.
+
 ## Landed changes and remaining gates
 
 | Scope | Changes | Remaining evidence or work |
