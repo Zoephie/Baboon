@@ -15,6 +15,9 @@ python3 todo/efficiency/measure.py "$APP_TEST" --routes kiva --trace --zones 10 
 python3 todo/efficiency/measure.py "$APP_TEST" --routes h3 --trace --reopen 10 --idle 60
 python3 todo/efficiency/measure.py "$APP_TEST" --routes kiva h2amp --trace --size 1280x720
 python3 todo/efficiency/measure.py "$APP_TEST" --routes h2amp --trace --budget 1024
+BABOON_READ_INTERVALS=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes h2 kiva --trace
+BLAM_PROFILE_IMPOSTER_SPANS=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes kiva --trace
+BLAM_TRACE_WAITING_IMAGES=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes sanctuary --trace --budget 1024
 python3 todo/efficiency/measure.py "$APP_TEST" --control "$BASE_TEST" --repeat 5
 python3 todo/efficiency/summarize.py "$PAIRED_RESULTS"
 python3 todo/efficiency/check_targets.py "$RENDER_TEST"

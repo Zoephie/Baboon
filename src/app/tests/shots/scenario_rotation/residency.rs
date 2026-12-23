@@ -3,6 +3,7 @@
 //! contention between workers.
 use super::{Harness, Instant, PageOf, Window, drawn, host, is_whole, report};
 use crate::app::tests::counting_alloc;
+use blam_tags::tag_file_backends::read_stats;
 use std::sync::{Arc, Weak};
 
 mod process;
@@ -15,15 +16,29 @@ struct Owners {
 pub(super) struct Trace {
     start: Instant,
     enabled: bool,
+    intervals: bool,
     budget: Option<u64>,
     owners: Vec<Owners>,
     gate: Option<(u64, bool, bool, bool, bool, bool)>,
     _samples: Option<process::Samples>,
 }
 
+impl Drop for Trace {
+    fn drop(&mut self) {
+        if self.intervals {
+            let totals = read_stats::stop_interval_tracking();
+            println!("read_intervals {}", serde_json::to_string(&totals).unwrap());
+        }
+    }
+}
+
 impl Trace {
     pub(super) fn new() -> Self {
         let enabled = std::env::var_os("BABOON_RESIDENCY").is_some();
+        let intervals = enabled && std::env::var_os("BABOON_READ_INTERVALS").is_some();
+        if intervals {
+            read_stats::start_interval_tracking();
+        }
         if enabled {
             counting_alloc::start_byte_trace();
         }
@@ -31,7 +46,7 @@ impl Trace {
             s.parse::<u64>().ok().and_then(|n| n.checked_mul(1 << 20)).expect("GPU budget in MiB")
         });
         let start = Instant::now();
-        Self { start, enabled, budget, gate: None, owners: Vec::new(), _samples: enabled.then(|| process::Samples::start(start)) }
+        Self { start, enabled, intervals, budget, gate: None, owners: Vec::new(), _samples: enabled.then(|| process::Samples::start(start)) }
     }
 
     pub(super) fn gate(&mut self, h: &Harness, page: &PageOf) {

@@ -433,7 +433,12 @@ fn scenario_rotation_frame_cost() {
                         assert!(stats.errors.is_empty(), "{pose:?} {:?}", stats.errors);
                         if stats.picture_held || stats.draws_waiting > 0 {
                             held += 1;
-                            eprintln!("{name} {pass}:{step} at {pose:?} held={} pipelines={} textures={} screens={} stage={:?}",
+                            let meshes = if rotation == "sanctuary" {
+                                format!(" meshes={}", stats.waiting_meshes)
+                            } else {
+                                String::new()
+                            };
+                            eprintln!("{name} {pass}:{step} at {pose:?} held={} pipelines={} textures={} screens={} stage={:?}{meshes}",
                                 stats.picture_held, stats.waiting_pipelines, stats.waiting_textures, stats.waiting_screens, stats.waiting_stage);
                         }
                         if cost[3] > 50.0 {

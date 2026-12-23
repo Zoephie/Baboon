@@ -8,6 +8,8 @@
 
 This is a cross-repository backlog. `app/` below means the Baboon checkout, `engine/` means the sibling blam-tags checkout. Starting revisions: Baboon `0b62da84`, engine `a2776763`. Each checkbox needs evidence before closure. Record the revision, workload, before/after results, test or capture path, and any remaining exception next to its ID.
 
+See the [per-game adoption table](adoption.md) and [compiled mesh integration requirements](compiled-mesh-integration.md) for the implementation decisions. The broad checkboxes below stay open where any acceptance condition still lacks evidence.
+
 ## 1. Define the comparison
 
 The reference is an Xbox 360 development build consuming **monolithic tags**. Embedded layouts and editable tag structure can coexist with prepared resource data such as shader programs and vertex/index buffers. A symbol for a single-file, patched, monolithic or retail cache backend proves that code exists. Establish which backend the observed build selected and which calls executed before attributing behavior to it.

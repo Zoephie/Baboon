@@ -46,7 +46,18 @@ def parse(text):
     for label in ["residency", "scene", "textures", "process_sample", "gate"]:
         report[label] = [json.loads(line.split(label + " ", 1)[1])
                          for line in lines if label + " {" in line]
+    for line in lines:
+        if line.startswith("read_intervals "):
+            report["read_kinds"] = json.loads(line.partition(" ")[2])["by_kind"]
     report["holds"] = sum(int(n) for n in re.findall(r"\bheld=(\d+)", text)) + text.count("held=true")
+    # The Sanctuary assertion counts every stalled frame, including waits
+    # where no previous picture was held. Use its total without double counting.
+    crossing = re.search(
+        r"(?m)^assertion `left == right` failed: Sanctuary crossing stalled\n[ \t]+left: (\d+)$",
+        text,
+    )
+    if crossing:
+        report["holds"] = int(crossing[1])
     report["adapter"] = next((s.split("Graphics adapter", 1)[1] for s in lines if "Graphics adapter" in s), None)
     report["jobs"] = re.findall(r"load_activity success=\w+ TagLoadStats \{[^{}]+\}", text)
     fields = "draw_uniforms view_uniforms material_uniforms object_uniforms instance_rows frame_indices screen vertices indices instance_stream uniforms storage kept queue_writes view_indices effect_indices joined_indices".split()
@@ -131,6 +142,9 @@ def main():
                     backend=os.getenv("WGPU_BACKEND", "auto"), distinct_targets="BLAM_DISTINCT_TARGETS" in os.environ,
                     bound_only="BLAM_WARM_BOUND_ONLY" in os.environ, camera_images="BLAM_CAMERA_IMAGES" in os.environ,
                     near_mib=os.getenv("BLAM_NEAR_MIB"),
+                    intervals="BABOON_READ_INTERVALS" in os.environ,
+                    spans=os.getenv("BLAM_PROFILE_IMPOSTER_SPANS") == "1",
+                    waiting_images=os.getenv("BLAM_TRACE_WAITING_IMAGES") == "1",
                     size=args.size, trace=args.trace,
                     repeat=args.repeat, idle=args.idle, zones=args.zones, reopen=args.reopen, routes=args.routes,
                     budget_mib=args.budget, max_range_mib=args.max_range_mib,

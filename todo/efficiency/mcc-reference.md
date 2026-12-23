@@ -1,6 +1,6 @@
 # MCC Sapien resource and allocation reference
 
-**R5 is partial.** The default tag backend in the Reach and Halo 4 Sapien binaries inspected here is **`single_new`, the loose-tag reader**. H2A, Halo 3 and ODST have the same statically selected default, verified separately in each binary. The 3.5 GiB value found in all five is the fallback *virtual-address reservation* of a different resource allocator instantiated by the monolithic backend. It is not evidence of a 3.5 GiB working set, a level budget, or a default loose-Sapien allocation. TagTest and measured peaks remain open.
+**R5 is partial.** The default tag backend in the Reach and Halo 4 Sapien binaries inspected here is **`single_new`, the loose-tag reader**. H2A, Halo 3 and ODST have the same statically selected default, verified separately in each binary. The 3.5 GiB value found in all five is the fallback *virtual-address reservation* of a different resource allocator instantiated by the monolithic backend. Measured peaks remain open. The [subsequent inventory](ida/README.md) covers the available TagTest databases separately.
 
 ## Build identity and evidence
 
@@ -96,6 +96,6 @@ The resource manager limits do not define render fidelity. Use Sapien's selected
 
 ## Pending verification
 
-No MCC TagTest executable was available in the open bridge set or found by a filename search under `~/Halo`. The `_tag_test.xex` string in Reach (`0x14191f5c8`) and H4 (`0x141bee668`) Sapien is not a TagTest build or trace. R5 needs a separate TagTest executable/data fingerprint and startup/selection trace before comparing it with Sapien. The matching kit revisions and exact executable command line for a measured session are also unknown.
+The initial bridge set contained Sapien databases. The wider audit found TagTest databases for [CE](ida/ce-mcc.md), [Halo 2](ida/h2-mcc.md), [ODST](ida/odst-mcc.md), [Reach](ida/reach-mcc.md), [Halo 4](ida/h4-mcc.md) and [H2A](ida/h2a-mcc.md). [Halo 3](ida/h3-runtime.md) has other runtime variants. Matching kit revisions and executable command lines for measured sessions remain open.
 
 For the paired reference runs, capture Reach m10 zone 0 → zone 5 → reverse and a matched Halo 4 scene. Log backend initialization and actual paths, page-state transitions and minimum/desired/granted bytes, CPU heap and private commit, adapter local/nonlocal bytes, and GPU retirement. Compare idle, first complete frame, settled, reversal, close and reopen. Tie the reads to BSP/mesh, texture and shader identities; record high-mip and LOD output at rest as well as during the turn. Until those traces exist, actual occupancy, peak, release on close, pressure behavior and 360/MCC/Baboon parity remain open.
