@@ -17,6 +17,7 @@ pub(super) struct Trace {
     enabled: bool,
     budget: Option<u64>,
     owners: Vec<Owners>,
+    gate: Option<(u64, bool, bool, bool, bool, bool)>,
     _samples: Option<process::Samples>,
 }
 
@@ -30,7 +31,23 @@ impl Trace {
             s.parse::<u64>().ok().and_then(|n| n.checked_mul(1 << 20)).expect("GPU budget in MiB")
         });
         let start = Instant::now();
-        Self { start, enabled, budget, owners: Vec::new(), _samples: enabled.then(|| process::Samples::start(start)) }
+        Self { start, enabled, budget, gate: None, owners: Vec::new(), _samples: enabled.then(|| process::Samples::start(start)) }
+    }
+
+    pub(super) fn gate(&mut self, h: &Harness, page: &PageOf) {
+        if !self.enabled {
+            return;
+        }
+        let (world, gate) = report(h, page, |r| (r.world.map_or(0, |id| id.get()), r.gate));
+        let state = (world, gate.warmed, gate.settled, gate.shown, gate.pipelines_pending == 0, gate.textures_pending == 0);
+        if self.gate.replace(state) == Some(state) {
+            return;
+        }
+        println!("gate {}", serde_json::json!({
+            "ms": self.start.elapsed().as_millis(), "world": world, "frames": gate.frames,
+            "warm": gate.warmed, "exposure": gate.settled, "shown": gate.shown,
+            "pipelines": gate.pipelines_pending, "textures": gate.textures_pending,
+        }));
     }
 
     pub(super) fn configure(&mut self, h: &Harness) {
@@ -59,6 +76,7 @@ impl Trace {
         let audio = h.app.audio.benchmark_media();
         let mut row = serde_json::json!({
             "texture_requested": requested,
+            "modules": gpu.modules, "module_source_bytes": gpu.module_source_bytes,
             "pcm_bytes": audio.cached_bytes, "pcm_pinned": audio.pinned, "pcm_pending": audio.pending,
             "pcm_evictions": audio.evictions, "pcm_decodes": audio.decodes,
             "live_assets": self.owners.iter().filter(|o| o.assets.strong_count() > 0).count(),
@@ -160,6 +178,7 @@ impl Trace {
             let mut window = Window::new(h);
             loop {
                 window.frame(h, vec![]);
+                self.gate(h, page);
                 if report(h, page, is_whole) {
                     break;
                 }
@@ -176,6 +195,12 @@ impl Trace {
         crate::core::source::store::forms().trim(0);
         crate::core::source::store::instances().trim(0);
         self.mark(h, "trimmed");
+        if std::env::var_os("BABOON_TRIM_MODULES").is_some() && let Some(host) = host(&h.ctx) {
+            host.with_viewport(|v| v.trim_modules());
+            self.mark(h, "modules_trimmed");
+            host.shaders().trim(0);
+            self.mark(h, "shader_text_trimmed");
+        }
         if let Ok(seconds) = std::env::var("BABOON_IDLE_SECONDS") {
             let until = Instant::now() + std::time::Duration::from_secs(seconds.parse().unwrap());
             while Instant::now() < until {

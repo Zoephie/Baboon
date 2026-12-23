@@ -341,6 +341,7 @@ fn scenario_rotation_frame_cost() {
         let start = Instant::now();
         while !report(&h, &page, is_whole) {
             window.frame(&mut h, vec![]);
+            trace.gate(&h, &page);
             assert!(start.elapsed().as_secs() < 180);
         }
         trace.mark(&h, "zone0");
@@ -364,6 +365,9 @@ fn scenario_rotation_frame_cost() {
                 window.frame(&mut h, vec![]);
                 let tab = page.of(&h).level.as_ref().unwrap();
                 assert!(tab.failed.is_none(), "{:?}", tab.failed);
+                if drawn(&h, &page).is_some() {
+                    trace.gate(&h, &page);
+                }
                 if !tab.switching() && tab.selection() == Some(BspSelection::ZoneSet(zone)) && report(&h, &page, is_whole) {
                     break;
                 }
@@ -391,10 +395,12 @@ fn scenario_rotation_frame_cost() {
             pos: center, button: egui::PointerButton::Middle, pressed, modifiers: Default::default(),
         };
         window.frame(&mut h, vec![egui::Event::PointerMoved(center)]);
+        trace.gate(&h, &page);
         let warm = Instant::now();
         loop {
             window.frame(&mut h, vec![]);
             let ready = report(&h, &page, is_whole);
+            trace.gate(&h, &page);
             let audio = h.app.audio.benchmark_audio();
             if ready && (rotation == "bridge" || rotation == "sanctuary" || (audio.0 > 0 && audio.1 > 0 && audio.2 > 0)) { break; }
             assert!(warm.elapsed().as_secs() < 150, "{name}: picture {ready}, audio {audio:?}, {}",

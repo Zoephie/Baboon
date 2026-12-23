@@ -12,7 +12,8 @@ use super::find_grids::collect_grid_occurrences;
 use crate::app::editor::shader::grid_forms::load_grid_forms;
 use crate::app::editor::{
     ShaderEditorModel, build_h2_shader_editor_model, build_material_editor_model, build_shader_editor_model,
-    shader_grid_find_root, uses_shader_grid,
+    format_foundation_api_interop_summary, format_foundation_data_summary, shader_grid_find_root,
+    uses_shader_grid,
 };
 use crate::app::help::{TagGroupTable, bundled_group_hierarchy};
 use crate::app::ui_kit::pace;
@@ -706,29 +707,41 @@ impl FindWalk<'_> {
         } else {
             if self.look_in.includes_values()
                 && (field_plan.value_can_match || (field_plan.block_flags && self.block_flags.is_some()))
-                && let Some(value) = field.value()
             {
-                match crate::app::editor::flag_value_parts(&value) {
-                    Some((raw, _)) => {
-                        let element_labels = if field_plan.block_flags {
-                            // Owned: the labeller borrows `self` mutably.
-                            let struct_path = self.path[..parent_len].to_owned();
-                            self.block_flags_labels(&field, &struct_path, &value)
-                        } else {
-                            None
-                        };
-                        self.flags(field_plan, element_labels.as_deref(), &value, raw);
-                    }
-                    None => {
-                        let text = format_foundation_scalar_value(self.names, &value);
-                        self.append(FindTargetKind::Value, &text);
-                    }
-                }
+                self.collect_value(field_plan, &field, parent_len);
             }
             None
         };
         self.path.truncate(parent_len);
         stop
+    }
+
+    fn collect_value(&mut self, field_plan: &FindFieldPlan, field: &TagField<'_>, parent_len: usize) {
+        // Binary summaries only need the stored length or the first three words.
+        let text = match field.field_type() {
+            TagFieldType::Data => field.as_data().map(|bytes| format_foundation_data_summary(bytes.len())),
+            TagFieldType::ApiInterop => field.as_api_interop().map(|(bytes, endian)| {
+                format_foundation_api_interop_summary(bytes, endian)
+            }),
+            _ => {
+                let Some(value) = field.value() else { return };
+                if let Some((raw, _)) = crate::app::editor::flag_value_parts(&value) {
+                    let element_labels = if field_plan.block_flags {
+                        // Owned: the labeller borrows `self` mutably.
+                        let struct_path = self.path[..parent_len].to_owned();
+                        self.block_flags_labels(field, &struct_path, &value)
+                    } else {
+                        None
+                    };
+                    self.flags(field_plan, element_labels.as_deref(), &value, raw);
+                    return;
+                }
+                Some(format_foundation_scalar_value(self.names, &value))
+            }
+        };
+        if let Some(text) = text {
+            self.append(FindTargetKind::Value, &text);
+        }
     }
 
     /// A block's or array's elements from `start` (and `inner` within it),
@@ -2998,6 +3011,65 @@ mod tests {
         assert!(query_fits_alphabet("none", b"-0123456789NOE", false));
         assert!(!query_fits_alphabet("none", b"-0123456789NOE", true));
         assert!(!query_fits_alphabet("marine", b"-.0123456789infNa", false));
+    }
+
+    #[test]
+    fn find_matches_binary_summaries_at_their_display_ranges() {
+        let interop = |raw| {
+            TagFieldData::ApiInterop(blam_tags::ApiInteropData { raw, endian: blam_tags::Endian::Le })
+        };
+        let cases = [
+            (
+                "halo3_mcc/test_tag.json",
+                "data",
+                TagFieldData::Data(Vec::new()),
+                "bytes",
+                "data [0 bytes]",
+            ),
+            (
+                "halo3_mcc/test_tag.json",
+                "data",
+                TagFieldData::Data(vec![b'Z'; 4096]),
+                "4096",
+                "data [4096 bytes]",
+            ),
+            (
+                "halo4_mcc/polyart_asset.json",
+                "vertex buffer interop",
+                interop(vec![0; 11]),
+                "bytes",
+                "api_interop [11 bytes]",
+            ),
+            (
+                "halo4_mcc/polyart_asset.json",
+                "vertex buffer interop",
+                interop(vec![0x78, 0x56, 0x34, 0x12, 0xff, 0xff, 0xff, 0xff, 0xef, 0xcd, 0xab, 0x90]),
+                "0x90ABCDEF",
+                "api_interop { descriptor=0x12345678, address=0xFFFFFFFF, definition_address=0x90ABCDEF }",
+            ),
+        ];
+        let names = TagNameIndex::default();
+        let look_in = FindLookIn { field_names: false, field_values: true, blocks: false };
+        for (definition, name, value, query, text) in cases {
+            let mut tag = TagFile::new(test_definition_path(definition)).unwrap();
+            tag.root_mut().field_mut(name).unwrap().set(value).unwrap();
+            let path = append_field_path_for("", &tag.root().field(name).unwrap());
+            let hits: Vec<_> = collect_find_occurrences(
+                FindSource { tag: &tag, tag_key: "k", names: &names, docs: None, labels: None },
+                &FindSearch { query, look_in, match_case: true, whole_word: true, expert_mode: true, limit: None },
+            )
+            .into_iter()
+            .filter(|hit| hit.field_path == path)
+            .collect();
+            let start = text.find(query).unwrap();
+            assert_eq!(hits, [FindOccurrence {
+                tag_key: "k".into(),
+                field_path: path,
+                kind: FindTargetKind::Value,
+                text: text.into(),
+                range: start..start + query.len(),
+            }]);
+        }
     }
 
     /// A flags option: its bit, stored name and label.

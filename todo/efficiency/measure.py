@@ -43,7 +43,7 @@ def parse(text):
         match = re.search(r"(\d+)\s+" + metric, text)
         if match:
             report[metric] = int(match[1])
-    for label in ["residency", "scene", "textures", "process_sample"]:
+    for label in ["residency", "scene", "textures", "process_sample", "gate"]:
         report[label] = [json.loads(line.split(label + " ", 1)[1])
                          for line in lines if label + " {" in line]
     report["holds"] = sum(int(n) for n in re.findall(r"\bheld=(\d+)", text)) + text.count("held=true")
@@ -93,7 +93,7 @@ def trial(args, folder, exe, role, route, index):
                    "size=[" + args.size.replace("x", ", ") + "]" in text) and
                   (not args.trace or any(r["phase"] == "closed" for r in data["residency"])))
     (folder / (name + ".json")).write_text(json.dumps(data, indent=2))
-    print({k: v for k, v in data.items() if k not in {"residency", "scene", "textures", "jobs", "uploads", "process_sample"}}, flush=True)
+    print({k: v for k, v in data.items() if not isinstance(v, list)}, flush=True)
     if not data["ok"]:
         failure = text.partition("panicked at ")[2]
         print(failure[:600] if failure else text[-600:], flush=True)
@@ -130,6 +130,7 @@ def main():
     manifest = dict(platform=platform.platform(), machine=platform.machine(),
                     backend=os.getenv("WGPU_BACKEND", "auto"), distinct_targets="BLAM_DISTINCT_TARGETS" in os.environ,
                     bound_only="BLAM_WARM_BOUND_ONLY" in os.environ, camera_images="BLAM_CAMERA_IMAGES" in os.environ,
+                    near_mib=os.getenv("BLAM_NEAR_MIB"),
                     size=args.size, trace=args.trace,
                     repeat=args.repeat, idle=args.idle, zones=args.zones, reopen=args.reopen, routes=args.routes,
                     budget_mib=args.budget, max_range_mib=args.max_range_mib,

@@ -41,6 +41,32 @@ use crate::app::ui_kit::pace;
 /// it used.
 pub(super) const ASLEEP_AFTER: Duration = Duration::from_secs(300);
 
+/// Preserve rapid close/reopen without retaining large compiler allocations
+/// for the rest of an editing session.
+const MODULE_GRACE: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+struct PreviewOwners {
+    tabs: Vec<OwnerId>,
+    idle_since: Option<Instant>,
+}
+
+impl PreviewOwners {
+    fn retire(&mut self, living: &[OwnerId], now: Instant) -> (Vec<OwnerId>, Option<Duration>) {
+        let dropped: Vec<_> = self.tabs.extract_if(.., |owner| !living.contains(owner)).collect();
+        if !self.tabs.is_empty() {
+            self.idle_since = None;
+        } else if !dropped.is_empty() {
+            self.idle_since = Some(now);
+        }
+        let remaining = self.idle_since.map(|start| MODULE_GRACE.saturating_sub(now.saturating_duration_since(start)));
+        if remaining == Some(Duration::ZERO) {
+            self.idle_since = None;
+        }
+        (dropped, remaining)
+    }
+}
+
 /// The previews' one renderer, in egui's data. A new device makes a new one.
 /// Holds no tab.
 pub(in crate::app) struct Host {
@@ -57,7 +83,7 @@ pub(in crate::app) struct Host {
     /// The panes of all open tabs, in every window.
     panes: Mutex<Vec<(ViewId, Weak<PaneSeen>)>>,
     /// Who drew or loaded through the renderer, until it let go of them.
-    owners: Mutex<Vec<OwnerId>>,
+    owners: Mutex<PreviewOwners>,
     app_frame: AtomicU64,
     /// The device generation it was installed for (eframe's
     /// `Frame::wgpu_generation`: how many lost devices eframe replaced).
@@ -149,18 +175,16 @@ impl Host {
 
     fn note_owner(&self, owner: OwnerId) {
         let mut owners = lock(&self.owners);
-        if !owners.contains(&owner) {
-            owners.push(owner);
+        if !owners.tabs.contains(&owner) {
+            owners.tabs.push(owner);
+            owners.idle_since = None;
         }
     }
 
     /// The owners whose tab is gone, taken out of the list.
-    fn take_dropped_owners(&self) -> Vec<OwnerId> {
+    fn take_dropped_owners(&self) -> (Vec<OwnerId>, Option<Duration>) {
         let living = lock(&LIVING);
-        let mut owners = lock(&self.owners);
-        let dropped = owners.iter().copied().filter(|owner| !living.contains(owner)).collect();
-        owners.retain(|owner| living.contains(owner));
-        dropped
+        lock(&self.owners).retire(&living, Instant::now())
     }
 
     /// Whether the next app frame has something to tell the renderer: a tab
@@ -170,7 +194,7 @@ impl Host {
         let app_frame = self.app_frame();
         let closed = || {
             let living = lock(&LIVING);
-            lock(&self.owners).iter().any(|owner| !living.contains(owner))
+            lock(&self.owners).tabs.iter().any(|owner| !living.contains(owner))
         };
         let left = |pane: &PaneSeen| {
             let drawn = pane.drawn();
@@ -294,7 +318,7 @@ pub(in crate::app) fn begin_app_frame(ctx: &egui::Context) {
         views.push((*id, seen));
         true
     });
-    let dropped = host.take_dropped_owners();
+    let (dropped, modules) = host.take_dropped_owners();
     host.with_viewport_mut(|viewport| {
         for view in gone {
             viewport.forget_hud_view(view);
@@ -303,7 +327,13 @@ pub(in crate::app) fn begin_app_frame(ctx: &egui::Context) {
             let _ = viewport.release_owner(owner);
         }
         viewport.begin_app_frame(app_frame, &views);
+        if modules == Some(Duration::ZERO) {
+            viewport.retire_idle_modules();
+        }
     });
+    if let Some(left) = modules.filter(|left| !left.is_zero()) {
+        wake = Some(wake.map_or(left, |wake| wake.min(left)));
+    }
     if let Some(left) = wake {
         // Not a pace: one frame, minutes from now, in an app nobody touches.
         ctx.request_repaint_after_for(left, egui::ViewportId::ROOT);
@@ -501,6 +531,20 @@ pub(in crate::app) fn host(ctx: &egui::Context) -> Option<Arc<Host>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiler_retirement_needs_a_full_idle_interval_after_the_last_tab() {
+        let now = Instant::now();
+        let (a, b) = (OwnerId(1), OwnerId(2));
+        let mut owners = PreviewOwners { tabs: vec![a, b], ..Default::default() };
+        assert_eq!(owners.retire(&[b], now), (vec![a], None));
+        assert_eq!(owners.retire(&[], now), (vec![b], Some(MODULE_GRACE)));
+        owners.tabs.push(a);
+        assert_eq!(owners.retire(&[a], now + MODULE_GRACE), (vec![], None));
+        assert_eq!(owners.retire(&[], now + MODULE_GRACE), (vec![a], Some(MODULE_GRACE)));
+        assert_eq!(owners.retire(&[], now + MODULE_GRACE * 2), (vec![], Some(Duration::ZERO)));
+        assert_eq!(owners.retire(&[], now + MODULE_GRACE * 3), (vec![], None));
+    }
 
     /// The adapter's words: its name, backend and kind, and the driver
     /// only when the backend names one (Metal names none: the control).

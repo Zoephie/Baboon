@@ -1043,6 +1043,10 @@ pub(in crate::app) fn format_foundation_scalar_value(
     value: &TagFieldData,
 ) -> String {
     match value {
+        TagFieldData::Data(bytes) => format_foundation_data_summary(bytes.len()),
+        TagFieldData::ApiInterop(interop) => {
+            format_foundation_api_interop_summary(&interop.raw, interop.endian)
+        }
         // Radians on disk, degrees in the editor — see `fmt_angle`.
         TagFieldData::Angle(v) => fmt_angle(*v),
         TagFieldData::Real(v) | TagFieldData::RealSlider(v) | TagFieldData::RealFraction(v) => {
@@ -1079,6 +1083,23 @@ pub(in crate::app) fn format_foundation_scalar_value(
         // trailing quotes with them, which an edit then wrote back.
         TagFieldData::String(text) | TagFieldData::LongString(text) => text.clone(),
         _ => trim_formatted_value(&format_value(names, value, false)),
+    }
+}
+
+pub(in crate::app) fn format_foundation_data_summary(byte_count: usize) -> String {
+    format!("data [{byte_count} bytes]")
+}
+
+pub(in crate::app) fn format_foundation_api_interop_summary(
+    bytes: &[u8],
+    endian: blam_tags::Endian,
+) -> String {
+    let word = |offset| blam_tags::io::slice::u32_at(bytes, offset, endian);
+    match (word(0), word(4), word(8)) {
+        (Ok(descriptor), Ok(address), Ok(definition_address)) => format!(
+            "api_interop {{ descriptor=0x{descriptor:08X}, address=0x{address:08X}, definition_address=0x{definition_address:08X} }}"
+        ),
+        _ => format!("api_interop [{} bytes]", bytes.len()),
     }
 }
 
@@ -1897,6 +1918,30 @@ mod tests {
         assert_eq!(fmt_real(0.0), "0");
         assert_eq!(fmt_real(-0.0), "0");
         assert_eq!(fmt_real(70.0), "70");
+    }
+
+    #[test]
+    fn binary_summaries_match_the_generic_value_formatter() {
+        let names = TagNameIndex::default();
+        let raw = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+        for len in [0, raw.len()] {
+            let value = TagFieldData::Data(raw[..len].to_vec());
+            assert_eq!(
+                super::format_foundation_data_summary(len),
+                super::format_value(&names, &value, false),
+            );
+        }
+        // Trailing bytes are allowed; incomplete words fall back to the length.
+        for endian in [blam_tags::Endian::Le, blam_tags::Endian::Be] {
+            for len in [0, 11, 12, 13] {
+                let bytes = &raw[..len];
+                let value = TagFieldData::ApiInterop(blam_tags::ApiInteropData::from_bytes(bytes, endian));
+                assert_eq!(
+                    super::format_foundation_api_interop_summary(bytes, endian),
+                    super::format_value(&names, &value, false),
+                );
+            }
+        }
     }
 
     #[test]
