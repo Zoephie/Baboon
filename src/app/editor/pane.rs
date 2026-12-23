@@ -346,7 +346,8 @@ pub(in crate::app) fn draw_tag_pane(
         std::sync::Arc::clone(&view.browser.deletable_keys),
         inputs.audio.language.as_deref(),
     );
-    draw_responsive_tag_header(cx, ui, kit_index, entry, show_keyword_bar, &menu_context);
+    let diff = tag_layout_diff(cx, kit_index, entry, &mut view.caches.layout_checks);
+    draw_responsive_tag_header(cx, ui, kit_index, entry, show_keyword_bar, &menu_context, diff.as_ref());
     disk_banner::draw_disk_banner(cx, ui, kit_index, entry);
     if kit_read_only {
         ui.label(
@@ -443,7 +444,7 @@ pub(in crate::app) fn draw_tag_body(
     }
     // Recorded on any popup this draw opens; see `ColorPopupWindow::opened_at`.
     let layout_stamp = doc.layout_stamp();
-    if let Some((report, game)) = tag_layout_diff(cx, kit_index, entry) {
+    if let Some((report, game)) = tag_layout_diff(cx, kit_index, entry, &mut view.caches.layout_checks) {
         let (_, title) = pane_header_path_parts(&entry.display_path);
         let kit = &cx.model.kits[kit_index];
         if let Some(definitions_root) = layout_definitions_root(kit) {
@@ -1085,18 +1086,19 @@ fn layout_definitions_root(kit: &Kit) -> Option<&Path> {
     Some(kit.source.as_ref()?.source.definitions_root().unwrap_or_else(|| crate::core::bundled::definitions_root()))
 }
 
+pub(in crate::app) enum LayoutCheck {
+    Reading(crate::app::model_preview::load::job::LoadJob<Option<Arc<LayoutReport>>>),
+    Ready(Option<Arc<LayoutReport>>),
+}
+
 /// How the open tag's layout differs from its game's definitions, if it does.
 fn tag_layout_diff(
     cx: &Ctx,
     kit_index: usize,
     entry: &TagEntry,
+    checks: &mut HashMap<u64, LayoutCheck>,
 ) -> Option<(std::sync::Arc<LayoutReport>, GameId)> {
     use crate::app::model_preview::load::job::{JobKind, LoadJob};
-
-    enum LayoutCheck {
-        Reading(LoadJob<Option<Arc<LayoutReport>>>),
-        Ready(Option<Arc<LayoutReport>>),
-    }
 
     let kit = &cx.model.kits[kit_index];
     let doc = kit.parsed_tags.get(&entry.key)?;
@@ -1107,25 +1109,20 @@ fn tag_layout_diff(
     let definitions_root = layout_definitions_root(kit)?;
     let group_name = kit.names.name_for(entry.group_tag)?;
     let document = doc.layout_stamp().document;
-    let id = egui::Id::unique(("tag_layout_diff", kit.id, kit.generation, document));
-    type SharedCheck = Arc<Mutex<Option<LayoutCheck>>>;
-    let check = cx.egui.data_mut(|data| Arc::clone(data.get_temp_mut_or_default::<SharedCheck>(id)));
-    let mut check = check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    match &mut *check {
-        Some(LayoutCheck::Ready(report)) => report.as_ref().map(|report| (Arc::clone(report), game)),
-        Some(LayoutCheck::Reading(job)) => {
+    let check = checks.entry(document).or_insert_with(|| {
+        let (tag, _) = doc.share();
+        let definitions_root = definitions_root.to_owned();
+        let group_name = group_name.to_owned();
+        LayoutCheck::Reading(LoadJob::start(cx.egui, JobKind::Small, true, move |_| {
+            Ok(document_layout_diff(&tag, &definitions_root, game, &group_name))
+        }))
+    });
+    match check {
+        LayoutCheck::Ready(report) => report.as_ref().map(|report| (Arc::clone(report), game)),
+        LayoutCheck::Reading(job) => {
             let report = job.poll()?.ok().flatten();
-            *check = Some(LayoutCheck::Ready(report.clone()));
+            *check = LayoutCheck::Ready(report.clone());
             report.map(|report| (report, game))
-        }
-        None => {
-            let (tag, _) = doc.share();
-            let definitions_root = definitions_root.to_owned();
-            let group_name = group_name.to_owned();
-            *check = Some(LayoutCheck::Reading(LoadJob::start(cx.egui, JobKind::Small, true, move |_| {
-                Ok(document_layout_diff(document, &tag, &definitions_root, game, &group_name))
-            })));
-            None
         }
     }
 }
@@ -1137,6 +1134,7 @@ fn draw_responsive_tag_header(
     entry: &TagEntry,
     show_keyword_bar: bool,
     menu_context: &crate::app::browser::TagMenuContext,
+    layout_diff: Option<&(Arc<LayoutReport>, GameId)>,
 ) {
     // Taken before the layout branches on width, so the keyword bar keeps its
     // draft and focus whichever spot it lands in.
@@ -1178,7 +1176,6 @@ fn draw_responsive_tag_header(
     let key = entry.key.clone();
     let (breadcrumbs, title) = pane_header_path_parts(&entry.display_path);
     let mut breadcrumb_navigation = None;
-    let layout_diff = tag_layout_diff(cx, kit_index, entry);
 
     ui.add_space(10.0);
     ui.horizontal(|ui| {
@@ -1205,7 +1202,7 @@ fn draw_responsive_tag_header(
                                 .and_then(|source| source.game),
                             icon_rect,
                         );
-                        if let Some((report, game)) = &layout_diff {
+                        if let Some((report, game)) = layout_diff {
                             draw_layout_badge(ui, icon_rect, cx.model.kits[kit_index].id, &key, &report.diff, *game);
                         }
 

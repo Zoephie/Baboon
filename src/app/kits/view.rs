@@ -361,6 +361,7 @@ impl<'a> KitMut<'a> {
         self.kit.restore.pending_history_identity.remove(key);
         self.view.pending_expand.remove(key);
         if let Some(document) = self.kit.parsed_tags.remove(key) {
+            self.view.caches.layout_checks.remove(&document.id);
             // The tag and its undo steps can be hundreds of megabytes in small
             // pieces.
             let bytes = document.disk().map_or(0, |file| usize::try_from(file.size()).unwrap_or(usize::MAX));

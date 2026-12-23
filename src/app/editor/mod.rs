@@ -985,6 +985,7 @@ pub(in crate::app) struct EditorFeature {
 /// every edit, save and write on disk are compared with that.
 #[derive(Default)]
 pub(in crate::app) struct EditorCaches {
+    pub(in crate::app) layout_checks: HashMap<u64, pane::LayoutCheck>,
     pub(in crate::app) bitmap_previews: HashMap<String, BitmapPreviewState>,
     /// The previews of each open model, level and HUD tag.
     pub(in crate::app) model_previews: HashMap<String, PreviewTab>,

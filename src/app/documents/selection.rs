@@ -403,6 +403,7 @@ impl Baboon {
             return;
         };
         let kit = kit.id;
+        self.views[kit].caches.layout_checks.remove(&replaced.id);
         let from = replaced.version();
         // Its history can hold many versions of a large tag.
         let bytes = replaced.disk().map_or(0, |file| usize::try_from(file.size()).unwrap_or(0));

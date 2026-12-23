@@ -1692,6 +1692,8 @@ mod tests {
             reveal_target: _,
         } = crate::app::browser::BrowserView::default();
         let EditorCaches {
+            // Document identities survive key changes.
+            layout_checks: _,
             // Carried by `rekey_tag_in_kit`.
             bitmap_previews: _,
             model_previews: _,
