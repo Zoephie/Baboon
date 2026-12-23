@@ -4,6 +4,43 @@ The [checklist](README.md) is the acceptance contract. A change in this log clos
 
 ## What is now established
 
+### Frame tails and job dispatch
+
+Apple M5, Metal, 2460 × 1568. All folder suffixes below refer to `baboon-efficiency-<suffix>` in local temporary storage. See [measurement options](measurements.md) and [cache inventory](cache-inventory.md).
+
+* Guardian, five pairs against the older `1a2604ff` baseline, serial GPU completion and timestamps (`w5dyjemh`): median pre-wait 2.85 → 2.80 ms, wait 8.52 → 8.90 ms, total 11.42 → 11.76 ms. Independent medians need not add up. The wait includes driver and scheduling delays. One encoder (`loyqsg_f`) gave 9.42 → 9.55 ms; rejected.
+* Direct vs buffered indices, same binary, five pairs (`fevxgfzy`): Guardian preparation 0.502 → 0.495 ms, but total 9.32 → 9.64 ms. Reach flush 0.692 → 0.186 ms while time inside stage preparation rose 4.72 → 5.26 ms. Halo 4's 40.63 ms frame spent 36.90 ms in encoding with only 9.03 ms caller CPU including tessellation. This does not isolate an index-copy stall.
+* The pool starts scoped threads for each parallel batch. Caller-only preparation first improved medians on Reach and H4 (`e_t9qs34`, five pairs) and cut user CPU across the remaining routes (`kky0l0nd`). With engine `10084d5e`, subsequent runs (`zjcgg8ke`, `uavskwcl`, six same-binary pairs `neenyhgs`) did not establish a consistent benefit. H4 had three frames over 33 ms vs zero in the last comparison. Its slowest was 69.38 ms, 52.51 in UI. Keep forcing inline work test-only. `5759c087` skips temporary job vectors when a batch already runs inline. Live parallel thresholds remain unchanged.
+* Engine `159bfab7` covers warm transparency passes beyond live H4 queue capacity, and prevents batching vertex ranges of unequal length. Seven opening/eviction comparisons against `5fb10449` passed (`scratch-compare-58mf0raq`). This check is distinct from matching moving MCC captures.
+
+Final `5759c087` vs the `05cb1db0` release-test executable, five same-path alternating pairs (`7hw58y93`). Median of per-run values in ms, peak paired footprint difference in MiB. No held pictures.
+
+| Route | Frame median | p95 | p99 | Frames >33 ms | Peak Δ (range) |
+|---|---:|---:|---:|---:|---:|
+| Guardian | 10.49 → 10.31 | 14.55 → 13.27 | 16.52 → 14.77 | 1 → 0 | +8.00 (−78.95 to +44.69) |
+| Kiva | 18.36 → 18.58 | 24.55 → 25.98 | 28.15 → 30.28 | 4 → 13 | +5.33 (−99.53 to +65.22) |
+| Valhalla | 9.94 → 9.73 | 15.44 → 14.83 | 18.48 → 16.82 | 0 → 0 | −7.31 (−44.83 to +14.23) |
+
+Kiva reversed roles, six pairs (`wxbg_du0`, new executable labeled control): 17.74 → 17.97 ms median, 24.18 → 24.50 ms p95, 4 → 2 frames over 33 ms. In the initial five pairs the 55.78 ms maximum included 24.17 ms UI and 29.33 ms encoding with 0.001 ms waiting for the previous frame. Step 22 of cycle 3 exceeded 33 ms in both executables. The Reach frame-time gate stays open. Compare that angle and adjacent turns with per-phase simulation and scheduling traces. No process-wide memory reduction established.
+
+Sustained follow-up `ztn8cx_w`: all 1,440 turns had matching thread and world samples and none exceeded 33 ms. Median 14.39 ms overall; 14.56 at step 14 and 14.18 at step 22. Stage construction went from 0.60 ms at step 21 to 1.79 ms at step 22; median visibility stayed near 0.92 ms. This recurring CPU cost does not explain the full prior stall.
+
+### Editor catalogue and history
+
+`b55b586c` indexes the latest saved thumbnail dependency per change batch and formats each distinct (group, name) once per tree build. Six alternating builds per installed kit compared every label and ordered index list. Median Groups build µs, followed by label counts:
+
+| Game | Time | Labels |
+|---|---:|---:|
+| CE | 1063 → 505 | 12609 → 75 |
+| H2 | 2357 → 1148 | 28195 → 96 |
+| H3 | 4828 → 2374 | 57418 → 148 |
+| ODST | 4841 → 2559 | 56388 → 161 |
+| Reach | 5158 → 2539 | 62016 → 191 |
+| H4 | 8466 → 4388 | 85085 → 216 |
+| H2A | 2488 → 1195 | 23115 → 195 |
+
+Run the ignored `measure_group_tree_rebuilds` test with `BLAM_TEST_*` pointing at installed `tags` folders. This excludes scanning and index hydration. `8bcb7ee8` and `989617af` share journal/recovery `Arc<Vec<u8>>` inputs with the parser, leaving owned vector and range inputs single-backed. Classic layout selection and rollback remain covered. Invalid backed numeric input can now fail before mutable block traversal. Successful scalar writes can still copy touched blocks, and linked edits still preflight the operations.
+
 ### Shader retirement, frame staging and simulation
 
 Engine `4590c02b`, `24e21b28`, `264fd007` against `5fb10449` with Baboon `1a2604ff` plus matching world timers for the control. M5 Metal, 2460 × 1568, one traced pair per route (`baboon-efficiency-_ak06k41`). Spare staging counts unused CPU vector capacity. It excludes queue staging, active payloads and GPU buffers. The shader column measures retained library data 13 seconds after closing. Allocation counts are means on the calling thread in the object phase.

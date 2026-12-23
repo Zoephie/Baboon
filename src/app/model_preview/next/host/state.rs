@@ -411,7 +411,10 @@ fn shader_library() -> ShaderLibrary {
 fn shader_folder() -> std::path::PathBuf {
     #[cfg(test)]
     {
-        std::env::temp_dir().join("baboon-tests").join("shader_translations")
+        std::env::var_os("BABOON_TEST_SHADER_DIR")
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("baboon-tests").join("shader_translations"))
     }
     #[cfg(not(test))]
     {

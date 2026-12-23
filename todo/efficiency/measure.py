@@ -77,6 +77,12 @@ def parse(text):
 def trial(args, folder, exe, role, route, index):
     name = f"{route}-{index}-{role}"
     env = os.environ.copy()
+    env.pop("BLAM_BUFFER_FRAME_INDICES", None)
+    env.pop("BLAM_SERIAL_PREPARE", None)
+    if args.serial_prepare and role == "candidate":
+        env["BLAM_SERIAL_PREPARE"] = "1"
+    if args.buffered_control and role == "control":
+        env["BLAM_BUFFER_FRAME_INDICES"] = "1"
     for key in list(env):
         if key.startswith("BABOON_ROTATION") or key in {
             "BABOON_LOAD_TIMING", "BABOON_RESIDENCY", "BABOON_GPU_MIB", "BABOON_IDLE_SECONDS", "BABOON_ZONE_REPEATS",
@@ -88,6 +94,11 @@ def trial(args, folder, exe, role, route, index):
     env.update(BABOON_ROTATION=route, BABOON_ROTATION_PROFILE="1",
                BABOON_ROTATION_SIZE=args.size,
                BABOON_TEST_PIPELINE_DIR=str(folder / "pipelines" / role / route))
+    env.pop("BABOON_TEST_SHADER_DIR", None)
+    if args.cache_control:
+        for kind, key in [("shaders", "BABOON_TEST_SHADER_DIR"), ("recipes", "BABOON_TEST_PIPELINE_DIR")]:
+            cold = role == "control" and kind == args.cache_control
+            env[key] = str(folder / kind / role / route / (str(index) if cold else "reuse"))
     if args.trace:
         env.update(BABOON_RESIDENCY="1", BLAM_PROFILE_UPLOADS="1", BABOON_IDLE_SECONDS=str(args.idle),
                    BABOON_REOPEN=str(args.reopen))
@@ -95,6 +106,9 @@ def trial(args, folder, exe, role, route, index):
         env["BABOON_NATURAL_IDLE"] = "1"
     if args.reopen_delay:
         env["BABOON_REOPEN_DELAY"] = str(args.reopen_delay)
+    for option in ("completed", "stages", "sustain", "thread_cpu"):
+        if getattr(args, option):
+            env["BABOON_ROTATION_" + option.upper()] = "1"
     if args.load_threads:
         env["BABOON_LOAD_THREADS"] = str(args.load_threads)
     if args.budget is not None:
@@ -120,6 +134,8 @@ def trial(args, folder, exe, role, route, index):
             shutil.copyfileobj(diagnostics, output)
     text = log.read_text(errors="replace")
     data = parse(text)
+    if args.thread_cpu and data["frames"] and len(re.findall(r"(?m)^(?:test .*? \.\.\. )?caller ", text)) != data["frames"]:
+        raise ValueError(f"incomplete thread CPU samples: {log}")
     if args.reopen_delay and result.returncode == 0:
         phases = [r["phase"] for r in data["residency"] if r["phase"] in {"before_reopen", "reopened"}]
         if phases != ["before_reopen", "reopened"] * args.reopen:
@@ -152,6 +168,13 @@ def main():
     parser.add_argument("--same-path", action="store_true",
                         help="run paired executables under one temporary pathname, alternating control first")
     parser.add_argument("--trace", action="store_true", help="enable allocator and phase accounting")
+    parser.add_argument("--completed", action="store_true", help="serialize submissions and wait on the current frame")
+    parser.add_argument("--stages", action="store_true", help="request per-stage timestamps")
+    parser.add_argument("--sustain", action="store_true", help="run 24 turns per timed camera")
+    parser.add_argument("--thread-cpu", action="store_true", help="sample calling thread CPU time during timed turns")
+    parser.add_argument("--buffered-control", action="store_true", help="use this binary with buffered frame indices as the control")
+    parser.add_argument("--serial-prepare", action="store_true", help="same binary; run live preparation inline on candidate")
+    parser.add_argument("--cache-control", choices=["shaders", "recipes"], help="fresh control directory each trial; candidate reuses its own after trial 0")
     parser.add_argument("--idle", type=int, default=0)
     parser.add_argument("--natural-idle", action="store_true", help="leave source tables to production idle retirement")
     parser.add_argument("--load-threads", type=int, help="test-support preview load pool width including caller")
@@ -162,6 +185,18 @@ def main():
     parser.add_argument("--budget", type=int, help="fixed renderer cache budget in MiB")
     parser.add_argument("--max-range-mib", type=int, default=4096, help="pressure trial safety cutoff for cumulative logical range reads")
     args = parser.parse_args()
+    if args.serial_prepare:
+        if args.control or args.buffered_control or args.cache_control:
+            parser.error("--serial-prepare requires no other control")
+        args.control = args.binary
+    if args.cache_control:
+        if args.control or args.buffered_control or args.repeat < 2 or not args.trace:
+            parser.error("--cache-control requires --trace, --repeat >=2 and no other control")
+        args.control = args.binary
+    if args.buffered_control:
+        if args.control:
+            parser.error("--buffered-control already selects the control binary")
+        args.control = args.binary
     if args.same_path and not args.control:
         parser.error("--same-path requires --control")
     if args.reopen_delay < 0 or (args.reopen_delay and not args.reopen):
@@ -194,6 +229,10 @@ def main():
                     vertex_groups=os.getenv("BLAM_DISTINCT_VERTEX_GROUPS") != "0",
                     expanded_probes="BLAM_EXPANDED_PROBES" in os.environ,
                     size=args.size, trace=args.trace, same_path=args.same_path,
+                    completed=args.completed, stages=args.stages, sustain=args.sustain, thread_cpu=args.thread_cpu,
+                    buffered_control=args.buffered_control,
+                    serial_prepare=args.serial_prepare,
+                    cache_control=args.cache_control,
                     repeat=args.repeat, idle=args.idle, natural_idle=args.natural_idle, load_threads=args.load_threads,
                     zones=args.zones, reopen=args.reopen, reopen_delay=args.reopen_delay, routes=args.routes,
                     budget_mib=args.budget, max_range_mib=args.max_range_mib,

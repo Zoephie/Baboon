@@ -68,7 +68,7 @@ Start after M1–M4 can measure the work. R1 and R4 gate interpretation of the c
 
 The proposed equivalent of the monolithic build is an **optional local cache of derived preview data**. Original tags, embedded layouts and unsaved documents remain authoritative. No source-kit changes or new required distribution format.
 
-- [ ] **D1** Inventory existing caches before adding storage. Map the effective keys and lifetimes of runtime forms, mesh buffers, decoded textures, shader translations, pipeline recipes and audio. Measure repeated work across two views, reload, zone changes and a fresh process. Choose the first expensive repeatable conversion demonstrated by P1–P5.
+- [ ] **D1** [Inventory existing caches](cache-inventory.md) before adding storage. Map the effective keys and lifetimes of runtime forms, mesh buffers, decoded textures, shader translations, pipeline recipes and audio. Measure repeated work across two views, reload, zone changes and a fresh process. Choose the first expensive repeatable conversion demonstrated by P1–P5.
 - [ ] **D2** Define a versioned, independently addressable record for that conversion. Include game/build, layout and resource identity, content and transitive dependencies, relevant options, converter version, platform format and GPU capabilities where needed. Use per-document generations for dirty inputs. Never publish unsaved data into the shared persistent cache.
 - [ ] **D3** Implement bounded reads and writes, size and offset checks, atomic publication, concurrency control, cancellation, stale-entry cleanup, disk quota, inspection and clear/rebuild. Handle read-only/full disks, corrupt records and interrupted writes by returning to the source path. Track disk growth, write amplification and warm hit rate.
 - [ ] **D4** Extend only where measured: packed mesh streams and instance metadata; device-compatible compressed texture levels; collision/visibility acceleration data; material bindings and translated shader stages; animation seek tables. Separate portable data from driver-specific objects. Batch or prebuild on demand and allow background work to yield to the active editor.
@@ -133,14 +133,19 @@ For E1–E11, track completion separately:
   - [x] Bound long active PCM with asynchronous read-ahead. Check fractional interpolation, loop wrap after eviction, reverse seeks, shared ownership and teardown against seven kits.
   - [ ] Measure physical endpoint timing, cold storage under pressure and per-codec scratch allocations. Track read-ahead misses on real hardware.
 - [ ] E11 supporting libraries and tools
+  - [x] [Trace runtime schema ownership](progress.md#kit-refresh-and-schema-ownership) and keep generated build inputs separate.
+  - [ ] Measure per-root alias scan, duplicate name tables, linked pages and standalone tool costs.
 
 ## 6. Reduce Baboon's incremental editor cost
 
 Paths here are under `app/src/`. Run each test both alone and with a level open.
 
 - [ ] **A1 — Open and refresh a kit.** Profile `core/source/{index,rows,tree,watch}.rs`, `core/game_cache.rs`, `app/{kits,browser,search,references}`. Count duplicate paths, strings, schema data, search results and reference graphs. Build expensive indexes on demand. Measure one edit and a real bulk refresh separately. Retain correct partial-scan behavior.
+  - [x] Borrow cached and touched entries and [verify group label reuse](progress.md#editor-catalogue-and-history) against the old tree on seven kits.
 - [ ] **A2 — Browse and inspect.** Budget `app/browser/{thumbnails,thumbnail_library}.rs`, `app/ui_kit/`, material previews, images, fonts and icons. Virtualize large grids and blocks, cancel obsolete thumbnail work and release hidden textures. Check huge folders, fast scrolling, DPI changes and multiple windows.
+  - [x] Index saved dependency changes once for thumbnail invalidation and check latest-version ordering.
 - [ ] **A3 — Documents and undo.** Measure `core/document/{journal,apply}.rs`, `core/recovery.rs`, `app/documents/undo.rs`, comparisons and scenario history. Count unique modified payloads versus shared snapshots. Avoid full copies on scalar edits. Test large block edits, undo/redo, recovery, save-as, external reload and unsaved dependencies. Never evict the only copy of user work.
+  - [x] Share encoded inputs during undo and stash restore, verify failed linked restore, and reject invalid backed numeric edits before mutable traversal.
 - [ ] **A4 — Preview owners.** Trace `app/model_preview/next/host/{state,view,level_load,clock,snapshot,device_lost}.rs`, object, HUD, animation and material previews. Exercise two views of one world, two worlds, hide/show, detach, close and recreate. Share immutable resources, isolate clocks and exposure, retire pending callbacks and stop idle redraws.
 - [ ] **A5 — Editing scenarios.** Compare moving one object, adding a crate, changing a material and undoing each against fresh load. Rebuild only affected dependencies and upload changed ranges. Verify collision, selection, markers, lighting, shadows, references and live preview agree.
 - [ ] **A6 — Bulk workflows.** Profile `app/{import,export,tag_ops,mods,chimp,compare,runtime_poke}` and `app/shell/worker.rs`. Stream large conversions, cap in-flight output and progress history, release canceled work. Compare exported geometry, tags and audio with the full-fidelity path. Test failure, retry and close during a job.

@@ -30,6 +30,20 @@ use eframe::egui_wgpu::{RenderState, ScreenDescriptor};
 
 mod residency;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn caller_ns() -> u64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: t is writable for the whole call. This clock excludes
+    // time blocked on the GPU, descheduled, or spent on worker threads.
+    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn caller_ns() -> u64 {
+    panic!("thread CPU sampling requires macOS or Linux")
+}
+
 /// The frame the level's view drew last, with the camera it drew from.
 fn drawn<'a>(h: &'a Harness, page: &PageOf) -> Option<&'a Arc<ViewFrame>> {
     let views = &h.app.views[page.kit].caches.model_previews.get(&page.key)?.views;
@@ -64,6 +78,7 @@ fn stand(camera: &mut FlyingCamera, pose: [f32; 5]) {
 }
 
 struct Window {
+    cpu: Option<[u64; 4]>,
     /// Optional serialized control: charge the current submission's wait
     /// inside the sample so its results are ready at the next retrieval.
     completed: bool,
@@ -95,6 +110,7 @@ impl Window {
         }
         drop(renderer);
         Self { state, size: [width, height], view: texture.create_view(&Default::default()), texture, previous: None,
+            cpu: std::env::var_os("BABOON_ROTATION_THREAD_CPU").map(|_| [0; 4]),
             range_limit: std::env::var("BABOON_MAX_RANGE_MIB").ok().map(|s| {
                 s.parse::<u64>().ok().and_then(|m| m.checked_mul(1 << 20)).expect("range-read safety limit in MiB")
             }),
@@ -127,7 +143,9 @@ impl Window {
         };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(h.pixels_per_point);
         let start = Instant::now();
+        if let Some(cpu) = &mut self.cpu { cpu[0] = caller_ns(); }
         let mut output = h.ctx.run_ui(input, |ui| h.app.run_frame(ui));
+        if let Some(cpu) = &mut self.cpu { cpu[1] = caller_ns(); }
         let ui = start.elapsed();
         let primitives = h.ctx.tessellate(output.shapes, output.pixels_per_point);
         assert!(primitives.iter().any(|p| matches!(p.primitive, egui::epaint::Primitive::Callback(_))));
@@ -154,6 +172,7 @@ impl Window {
             renderer.render(&mut pass.forget_lifetime(), &primitives, &screen);
         }
         let encoded = start.elapsed();
+        if let Some(cpu) = &mut self.cpu { cpu[2] = caller_ns(); }
         let command = encoder.finish();
         let finished = start.elapsed();
         let submission = queue.submit(commands.into_iter().chain([command]));
@@ -167,6 +186,7 @@ impl Window {
         self.previous = Some(submission);
         if self.completed { self.finish(); }
         let total = start.elapsed();
+        if let Some(cpu) = &mut self.cpu { cpu[3] = caller_ns(); }
         [ui, submitted - prepared, total - submitted, total, encoded - prepared, finished - encoded, queued - finished]
             .map(|t| t.as_secs_f64() * 1000.0)
     }
@@ -473,6 +493,7 @@ fn scenario_rotation_frame_cost() {
             let before = h.app.audio.benchmark_audio();
             let mut samples = Vec::new();
             let mut phases = Vec::with_capacity(60);
+            let mut cpu_samples = Vec::new();
             let mut pending = 0;
             let mut held = 0;
             let mut waits = [0u64; 4];
@@ -490,6 +511,10 @@ fn scenario_rotation_frame_cost() {
                 assert_eq!(at.position, from.position);
                 assert!(!Arc::ptr_eq(&last, drawn(&h, &page).expect("the level has drawn")), "{name} step {k} was not drawn");
                 let stats = report(&h, &page, |report| report.stats.clone());
+                if let Some([start, ui, encoded, end]) = window.cpu {
+                    let [setup, bound] = stats.prepare_progress_us;
+                    cpu_samples.push((ui - start, encoded - ui, end - encoded, setup, bound - setup, stats.prepare_us - bound));
+                }
                 if let Some(u) = stats.upload_bytes {
                     assert_eq!(u.total(), stats.bytes_uploaded);
                     let categories = [u.draw_uniforms, u.view_uniforms, u.material_uniforms, u.object_uniforms,
@@ -514,6 +539,9 @@ fn scenario_rotation_frame_cost() {
                 }
             }
             window.finish();
+            for (k, (ui, encode, rest, setup, bind, flush)) in cpu_samples.iter().enumerate() {
+                println!("caller {name} {cycle} {k} {ui} {encode} {rest} {setup} {bind} {flush}");
+            }
             for (k, stages) in costs.iter().enumerate() {
                 for (stage, ns) in stages {
                     println!("cost {name} {cycle} {k} {ns} {}", stage.name());
