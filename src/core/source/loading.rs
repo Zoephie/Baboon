@@ -658,6 +658,16 @@ pub fn read_tag_from_bytes(
     single_tag_file_backend::read_tag_from_bytes(bytes, game, definitions_root, group_tag, crate::core::bundled::definitions_root())
 }
 
+/// A revision or import that can give its input buffer to the parsed tag.
+pub(crate) fn read_tag_from_vec(
+    bytes: Vec<u8>,
+    game: Option<GameId>,
+    definitions_root: Option<&Path>,
+    group_tag: u32,
+) -> Result<TagFile> {
+    single_tag_file_backend::read_tag_from_vec(bytes, game, definitions_root, group_tag, crate::core::bundled::definitions_root())
+}
+
 /// [`single_tag_file_backend::probe_tag_group`], a Halo 5 tag's group named
 /// by the bundled definitions.
 pub fn probe_tag_group(path: &Path) -> Result<Option<u32>> {

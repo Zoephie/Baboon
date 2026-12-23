@@ -146,10 +146,7 @@ impl FindFilterWalk<'_> {
             let label_matches = label_enabled && field_plan.label_matches;
             let value_matches = !is_block
                 && self.look_in.includes_values()
-                && field.value().is_some_and(|value| {
-                    self.plans
-                        .matches(&format_foundation_scalar_value(self.names, &value))
-                });
+                && self.field_value_matches(&field);
             let node_matches = label_matches || value_matches;
             let child_under_matched = under_matched_container || (is_block && label_matches);
             let mut child_matches = false;
@@ -177,6 +174,15 @@ impl FindFilterWalk<'_> {
             any |= node_matches || child_matches;
         }
         any
+    }
+
+    fn field_value_matches(&self, field: &TagField<'_>) -> bool {
+        if field.field_type() == TagFieldType::Data {
+            // Find's filter has always matched the scalar summary for data.
+            // The summary needs its size only, including for text data.
+            return field.as_data().is_some_and(|bytes| self.plans.matches(&format!("data [{} bytes]", bytes.len())));
+        }
+        field.value().is_some_and(|value| self.plans.matches(&format_foundation_scalar_value(self.names, &value)))
     }
 }
 
@@ -247,6 +253,23 @@ mod tests {
         );
         assert!(filter.visible_paths.contains("ai properties"));
         assert!(filter.visible_paths.contains("ai properties/ai type name"));
+    }
+
+    #[test]
+    fn filtering_a_binary_field_by_value_matches_its_size_summary() {
+        let mut tag = TagFile::new(crate::app::test_definition_path("halo3_mcc/bitmap.json")).unwrap();
+        let field = "processed pixel data";
+        tag.root_mut().field_mut(field).unwrap()
+            .set(TagFieldData::Data(vec![0xAB; 1 << 20])).unwrap();
+        let filter = |query: &str| {
+            compute_find_field_filter(
+                &tag, &TagNameIndex::default(), None, query,
+                FindLookIn { field_names: false, field_values: true, blocks: false },
+                false, false,
+            )
+        };
+        assert!(filter("data [1048576 bytes]").visible_paths.contains(field));
+        assert!(!filter("ABAB").visible_paths.contains(field));
     }
 
     #[test]

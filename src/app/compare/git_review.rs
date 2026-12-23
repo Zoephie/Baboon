@@ -451,7 +451,7 @@ impl GitReviewView {
             let Some(bytes) = bytes else {
                 return Ok(None);
             };
-            crate::core::source::read_tag_from_bytes(&bytes, game, Some(definitions_root), group)
+            crate::core::source::read_tag_from_vec(bytes, game, Some(definitions_root), group)
                 .map(Some)
                 .map_err(|error| format!("Could not parse {path} at {revision}: {error}"))
         };

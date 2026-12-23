@@ -194,7 +194,7 @@ fn git_revision_comparison(
     let parse_tag = |bytes: Option<Vec<u8>>, revision: &str| -> Result<Option<TagFile>, String> {
         bytes
             .map(|bytes| {
-                let tag = crate::core::source::read_tag_from_bytes(&bytes, game, definitions_root, group)
+                let tag = crate::core::source::read_tag_from_vec(bytes, game, definitions_root, group)
                     .map_err(|error| {
                         format!("Could not load tag from commit {revision}: {error}")
                     })?;
@@ -243,7 +243,7 @@ fn git_head_comparison(
 ) -> Result<TagDiffResults, String> {
     let group = current.group().tag;
     let bytes = git_tag_bytes(tags_root, path, "HEAD")?;
-    let head = crate::core::source::read_tag_from_bytes(&bytes, game, definitions_root, group)
+    let head = crate::core::source::read_tag_from_vec(bytes, game, definitions_root, group)
         .map_err(|error| format!("Could not load tag from Git HEAD: {error}"))?;
     if head.group().tag != group {
         return Err("The tag in Git HEAD has a different tag type.".to_owned());

@@ -926,6 +926,11 @@ fn elements_to_tsv<'a>(
                 .fields()
                 .filter(is_tsv_leaf)
                 .filter_map(|field| {
+                    if field.field_type() == TagFieldType::Data {
+                        // Hex already contains no TSV separators. Encode the
+                        // borrowed bytes only when the user exports the row.
+                        return field.as_data().map(crate::core::document::value::encode_hex);
+                    }
                     field
                         .value()
                         .map(|value| tsv_cell(&editable_value_text(names, &field, &value)))
@@ -942,6 +947,9 @@ fn elements_to_tsv<'a>(
 /// drift; a hidden value (a `custom` marker) would only export as text the
 /// paste then refuses.
 fn is_tsv_leaf(field: &TagField<'_>) -> bool {
+    if field.field_type() == TagFieldType::Data {
+        return field.as_data().is_some();
+    }
     field.as_block().is_none()
         && field.as_struct().is_none()
         && field.value().is_some_and(|value| !is_hidden_value(&value))

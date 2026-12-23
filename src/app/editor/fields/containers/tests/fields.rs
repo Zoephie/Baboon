@@ -54,6 +54,39 @@ fn a_field_row_shares_its_definition_strings() {
     );
 }
 
+#[test]
+fn a_large_binary_row_borrows_its_payload_and_shows_its_size() {
+    let path = "processed pixel data";
+    let mut tag = TagFile::new(crate::app::test_definition_path("halo3_mcc/bitmap.json")).unwrap();
+    tag.root_mut()
+        .field_path_mut(path).unwrap()
+        .set(TagFieldData::Data(vec![0xAB; 1 << 20])).unwrap();
+    let root = tag.root();
+    let field = root.field_path(path).unwrap();
+    let Some(RowValue::Data(bytes)) = row_value(field, root.raw()) else {
+        panic!("binary field must use the borrowed row");
+    };
+    assert!(std::ptr::eq(bytes, field.as_data().unwrap()));
+
+    with_test_edit_context(|edit| {
+        edit.group_tag = tag.group().tag;
+        let ctx = egui::Context::default();
+        let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                draw_field(ui, field, path, root.raw(), FieldScope { depth: 0, path_prefix: "" }, edit, RowHints {
+                    meta_override: Some(field_display_meta(path)),
+                    block_index: None,
+                    reference_value_width: 300.0,
+                });
+            });
+        });
+        let texts = crate::app::painted_texts(&output);
+        assert!(texts.iter().any(|(text, _)| text.contains("1048576 bytes")), "{texts:?}");
+        assert!(texts.iter().all(|(text, _)| !text.contains("ABAB") && text.len() < 128));
+        assert!(edit.ops.pending.is_empty());
+    });
+}
+
 use crate::core::source::{load_iostore_container_set, read_entry};
 
 use std::path::{Path, PathBuf};

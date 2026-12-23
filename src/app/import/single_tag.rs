@@ -22,7 +22,7 @@ pub(in crate::app) struct ReadImportTag {
 fn read_import_tag(source_path: PathBuf, folder_rel: String, target_game: GameId) -> Result<ReadImportTag, Status> {
     let bytes = fs::read(&source_path)
         .map_err(|error| Status::error(format!("Could not read {}: {error}", source_path.display())))?;
-    let tag = TagFile::read_from_bytes(&bytes)
+    let tag = TagFile::read_from_vec(bytes)
         .map_err(|error| Status::error(format!("Not a valid MCC tag file: {error}")))?;
     if tag.classic_engine().is_some() || tag.endian != Endian::Le {
         return Err(Status::warning("Only little-endian MCC tags can be imported"));

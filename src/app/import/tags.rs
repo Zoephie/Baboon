@@ -1052,7 +1052,7 @@ fn detect_import_game(
         ));
     }
 
-    let imported = TagFile::read_from_bytes(&bytes).ok()?;
+    let imported = TagFile::read_from_vec(bytes).ok()?;
     let group_tag = imported.header.group_tag;
     let matches = conversion_profiles()
         .filter(|profile| {

@@ -122,19 +122,16 @@ pub(in crate::app) fn first_tag_reference_label(
     element: TagStruct<'_>,
     names: &TagNameIndex,
 ) -> Option<String> {
-    let parent_raw = element.raw();
     for field in element.fields() {
-        match field_value_with_legacy_inline_old_string_id(field, parent_raw) {
-            Some(TagFieldData::TagReference(reference))
-                if reference.group_tag_and_name.is_some() =>
-            {
-                let label =
-                    format_foundation_scalar_value(names, &TagFieldData::TagReference(reference));
-                if !label.trim().is_empty() && label != "NONE" {
-                    return Some(label);
-                }
+        if field.field_type() == TagFieldType::TagReference
+            && let Some(TagFieldData::TagReference(reference)) = field.value()
+            && reference.group_tag_and_name.is_some()
+        {
+            let label =
+                format_foundation_scalar_value(names, &TagFieldData::TagReference(reference));
+            if !label.trim().is_empty() && label != "NONE" {
+                return Some(label);
             }
-            _ => {}
         }
         if let Some(nested) = field.as_struct()
             && let Some(label) = first_tag_reference_label(nested, names) {
@@ -147,13 +144,10 @@ pub(in crate::app) fn first_tag_reference_label(
 pub(in crate::app) fn first_named_string_label(element: TagStruct<'_>) -> Option<String> {
     let parent_raw = element.raw();
     for field in element.fields() {
-        match field_value_with_legacy_inline_old_string_id(field, parent_raw) {
-            Some(value) if is_name_like_field(field.name()) => {
-                if let Some(label) = stringish_label(&value) {
-                    return Some(label);
-                }
-            }
-            _ => {}
+        if is_name_like_field(field.name())
+            && let Some(label) = field_string_label(field, parent_raw)
+        {
+            return Some(label);
         }
         if let Some(nested) = field.as_struct()
             && let Some(label) = first_named_string_label(nested) {
@@ -167,8 +161,7 @@ pub(in crate::app) fn first_named_string_label(element: TagStruct<'_>) -> Option
 pub(in crate::app) fn first_string_label(element: TagStruct<'_>) -> Option<String> {
     let parent_raw = element.raw();
     for field in element.fields() {
-        let local_value = field_value_with_legacy_inline_old_string_id(field, parent_raw);
-        if let Some(label) = local_value.as_ref().and_then(stringish_label) {
+        if let Some(label) = field_string_label(field, parent_raw) {
             return Some(label);
         }
         if let Some(nested) = field.as_struct()
@@ -179,12 +172,26 @@ pub(in crate::app) fn first_string_label(element: TagStruct<'_>) -> Option<Strin
     None
 }
 
+fn field_string_label(field: TagField<'_>, parent_raw: &[u8]) -> Option<String> {
+    if !matches!(
+        field.field_type(),
+        TagFieldType::String | TagFieldType::LongString | TagFieldType::StringId | TagFieldType::OldStringId
+    ) {
+        return None;
+    }
+    stringish_label(&field_value_with_legacy_inline_old_string_id(field, parent_raw)?)
+}
+
 pub(in crate::app) fn first_scalar_label(
     element: TagStruct<'_>,
     names: &TagNameIndex,
 ) -> Option<String> {
     let parent_raw = element.raw();
     for field in element.fields() {
+        // Payloads never supply a fallback label.
+        if matches!(field.field_type(), TagFieldType::Data | TagFieldType::ApiInterop) {
+            continue;
+        }
         match field_value_with_legacy_inline_old_string_id(field, parent_raw) {
             Some(value) if scalar_is_useful_for_block_label(&value) => {
                 let value = format_foundation_scalar_value(names, &value);
