@@ -288,6 +288,8 @@ Withdrawing the last waiting session or audition now signals the running decoder
 
 `pcm-scenes-a_0ezb2c`: 21 engine checks passed, including all seven scene routes and 35,994 Reach Forge windows with zero dropouts. The primed transport had zero underruns in steady, post-seek and post-reset runs; the deliberate reset itself returned its expected silent block.
 
+Metal + paced virtual audio, default budget, 13 s idle. The initial sweep (`baboon-efficiency-1z3y06ly`) overlapped a release build and recorded one 256-frame underrun at Zanzibar's first turn. The first sample showing it had no pending decodes. Three isolated Zanzibar repeats (`baboon-efficiency-lald9xa7`) were clean. A separate eight-route paired sweep with no build running (`baboon-efficiency-vazaakol`, `c03d1569` vs `01fdee65` with the probe) showed zero holds and zero recorded underruns in both builds, no turn frames over 33 ms, and zero idle PCM, pins, queued/pending jobs and open sets across all 16 processes. Sanctuary reports traversal steps separately. Cause of the first miss remains unconfirmed.
+
 **Limits:** Playback begins after the entire clip validates and holds its full PCM extent while in use. A valid single-stream CE recording can still require large float planes. Plain Ogg fallback can collect a whole stream. Encoded input, Wwise packet reconstruction, opening banks and one-shot foreign reads can still complete before cancellation takes effect. The 256 MiB cache target is soft under live holds and uncollected replies. Codec-specific scratch, OS mappings, hardware-device timing and real underrun behavior remain open.
 
 ## Landed changes and remaining gates
