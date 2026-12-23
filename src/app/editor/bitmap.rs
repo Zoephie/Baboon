@@ -498,7 +498,7 @@ fn level_shape(level: &StoredLevel, as_stored: bool) -> String {
     let encoding = match &level.encoding {
         PixelEncoding::Plain => "plain".to_owned(),
         PixelEncoding::Tiled(tiling) => format!("{:?} {:?}", tiling.surface, tiling.pair),
-        PixelEncoding::Plate { sheet, rect } => format!("{sheet:?} {rect:?}"),
+        PixelEncoding::Plate { sheet, layout } => format!("{sheet:?} {layout:?}"),
     };
     format!(
         "{:?} {:?} {}x{} mip {} {encoding} {as_stored}",
