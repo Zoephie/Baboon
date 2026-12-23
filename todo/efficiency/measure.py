@@ -68,6 +68,7 @@ def parse(text):
         report["holds"] = int(crossing[1])
     report["adapter"] = next((s.split("Graphics adapter", 1)[1] for s in lines if "Graphics adapter" in s), None)
     report["jobs"] = re.findall(r"load_activity success=\w+ TagLoadStats \{[^{}]+\}", text)
+    report["world_cpu"] = [json.loads(line[10:]) for line in lines if line.startswith("world_cpu [")]
     fields = "draw_uniforms view_uniforms material_uniforms object_uniforms instance_rows frame_indices screen vertices indices instance_stream uniforms storage kept queue_writes view_indices effect_indices joined_indices".split()
     report["uploads"] = [dict(zip(fields, json.loads(s[8:]))) for s in lines if s.startswith("uploads [")]
     return report
@@ -79,7 +80,7 @@ def trial(args, folder, exe, role, route, index):
     for key in list(env):
         if key.startswith("BABOON_ROTATION") or key in {
             "BABOON_LOAD_TIMING", "BABOON_RESIDENCY", "BABOON_GPU_MIB", "BABOON_IDLE_SECONDS", "BABOON_ZONE_REPEATS",
-            "BABOON_REOPEN", "BLAM_PROFILE_UPLOADS", "BABOON_MAX_RANGE_MIB", "BABOON_NATURAL_IDLE", "BABOON_LOAD_THREADS"
+            "BABOON_REOPEN", "BABOON_REOPEN_DELAY", "BLAM_PROFILE_UPLOADS", "BABOON_MAX_RANGE_MIB", "BABOON_NATURAL_IDLE", "BABOON_LOAD_THREADS"
         }:
             del env[key]
     for key, kit in KITS.items():
@@ -92,6 +93,8 @@ def trial(args, folder, exe, role, route, index):
                    BABOON_REOPEN=str(args.reopen))
     if args.natural_idle:
         env["BABOON_NATURAL_IDLE"] = "1"
+    if args.reopen_delay:
+        env["BABOON_REOPEN_DELAY"] = str(args.reopen_delay)
     if args.load_threads:
         env["BABOON_LOAD_THREADS"] = str(args.load_threads)
     if args.budget is not None:
@@ -150,12 +153,15 @@ def main():
     parser.add_argument("--load-threads", type=int, help="test-support preview load pool width including caller")
     parser.add_argument("--zones", type=int, default=0, help="extra Kiva to zone 0 and back cycles")
     parser.add_argument("--reopen", type=int, default=0, help="open, render and close again in the same process")
+    parser.add_argument("--reopen-delay", type=int, default=0, help="seconds of idle app frames before each reopen")
     parser.add_argument("--size", choices=["2460x1568", "1280x720"], default="2460x1568")
     parser.add_argument("--budget", type=int, help="fixed renderer cache budget in MiB")
     parser.add_argument("--max-range-mib", type=int, default=4096, help="pressure trial safety cutoff for cumulative logical range reads")
     args = parser.parse_args()
     if args.same_path and not args.control:
         parser.error("--same-path requires --control")
+    if args.reopen_delay < 0 or (args.reopen_delay and not args.reopen):
+        parser.error("--reopen-delay requires --reopen and a nonnegative delay")
     if args.repeat < 1 or min(args.zones, args.idle, args.reopen) < 0 or (args.budget is not None and args.budget < 0) or args.max_range_mib <= 0:
         parser.error("repeat must be positive; idle and budget must be nonnegative")
     if any(not re.fullmatch("[a-z0-9_]+", r) for r in args.routes):
@@ -185,7 +191,7 @@ def main():
                     expanded_probes="BLAM_EXPANDED_PROBES" in os.environ,
                     size=args.size, trace=args.trace, same_path=args.same_path,
                     repeat=args.repeat, idle=args.idle, natural_idle=args.natural_idle, load_threads=args.load_threads,
-                    zones=args.zones, reopen=args.reopen, routes=args.routes,
+                    zones=args.zones, reopen=args.reopen, reopen_delay=args.reopen_delay, routes=args.routes,
                     budget_mib=args.budget, max_range_mib=args.max_range_mib,
                     sha256={role: identity(exe) for role, exe in builds})
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2))

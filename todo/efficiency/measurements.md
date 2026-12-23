@@ -1,5 +1,11 @@
 # Measuring MCC preview costs
 
+### Frame costs and idle reopen
+
+`BLAM_FRAME_RESIDENCY=1 python3 -B todo/efficiency/measure.py <binary> --trace --natural-idle --idle 13 --reopen 1 --reopen-delay 13` advances app frames while closed before reopening and again after the final close. `python3 -B todo/efficiency/frame_costs.py <run-folder>` reports caller-thread allocations and mean elapsed microseconds per sampled frame, including zero-call frames. Worker allocations are excluded. The `stages` world phase differs from the renderer's `plan` and `prepare`.
+
+`shader_work` is file checks, dependency list hits and three pairs of (calls, elapsed ns) for Gen3+ preprocessing, emission and reflection. `compiler_work` counts (calls, elapsed ns) for module creation and layout/link work across workers. Times can overlap. `after_settle` measures compiler work from first settle to end of motion. `reopens` reports deltas between `before_reopen` and `reopened`. Check translator versions and disk pack state before interpreting startup costs.
+
 ### Audio lifecycle
 
 `audio.py` takes prebuilt release library **test** executables from Baboon and `blam-audio`. Use the test binary paths from Cargo, with the matching sibling engine. The runner uses `~/Halo` unless `--kits` is supplied and runs each title in a fresh process. It requires actual content for the selected recordings. All output goes to a new temporary folder.

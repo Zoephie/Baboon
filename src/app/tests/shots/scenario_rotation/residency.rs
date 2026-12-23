@@ -34,6 +34,11 @@ impl Drop for Trace {
 }
 
 impl Trace {
+    pub(super) fn begin_frame(&self) {
+        if self.enabled {
+            blam_render::render::render_world::frame_profile::begin(|| counting_alloc::ALLOCATIONS.get());
+        }
+    }
     pub(super) fn new() -> Self {
         let enabled = std::env::var_os("BABOON_RESIDENCY").is_some();
         let intervals = enabled && std::env::var_os("BABOON_READ_INTERVALS").is_some();
@@ -52,6 +57,10 @@ impl Trace {
     }
 
     pub(super) fn frame(&self, h: &Harness, page: &PageOf, pass: usize, step: usize) {
+        if self.enabled {
+            let samples = blam_render::render::render_world::frame_profile::end();
+            println!("world_cpu {samples:?}");
+        }
         if !self.pressure {
             return;
         }
@@ -127,6 +136,10 @@ impl Trace {
         let mut row = serde_json::json!({
             "texture_requested": requested,
             "modules": gpu.modules, "module_source_bytes": gpu.module_source_bytes,
+            "compiler_tables": gpu.compiler_tables,
+            "compiler_work": gpu.compiler_work,
+            "shader_work": blam_shade::shader_library::shader_work(),
+            "spare_picture_bytes": gpu.spare_picture_bytes,
             "pcm_bytes": audio.cached_bytes, "pcm_pinned": audio.pinned, "pcm_pending": audio.pending,
             "pcm_evictions": audio.evictions, "pcm_decodes": audio.decodes,
             "pcm_pinned_bytes": pcm.pinned_bytes, "pcm_peak_bytes": pcm.peak_bytes,
@@ -236,6 +249,10 @@ impl Trace {
         self.mark(h, "closed");
         let cycles = std::env::var("BABOON_REOPEN").map_or(0usize, |s| s.parse().expect("reopen count"));
         for _ in 0..cycles {
+            if let Ok(seconds) = std::env::var("BABOON_REOPEN_DELAY") {
+                Self::wait_idle(h, &seconds);
+                self.mark(h, "before_reopen");
+            }
             h.app.select_entry(page.key.clone(), &h.ctx.clone());
             let start = Instant::now();
             let mut opened = false;
@@ -276,12 +293,16 @@ impl Trace {
             self.mark(h, "shader_text_trimmed");
         }
         if let Ok(seconds) = std::env::var("BABOON_IDLE_SECONDS") {
-            let until = Instant::now() + std::time::Duration::from_secs(seconds.parse().unwrap());
-            while Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                h.frame(Vec::new());
-            }
+            Self::wait_idle(h, &seconds);
             self.mark(h, "idle");
+        }
+    }
+
+    fn wait_idle(h: &mut Harness, seconds: &str) {
+        let until = Instant::now() + std::time::Duration::from_secs(seconds.parse().unwrap());
+        while Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            h.frame(Vec::new());
         }
     }
 }

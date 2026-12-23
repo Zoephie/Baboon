@@ -426,6 +426,7 @@ fn scenario_rotation_frame_cost() {
                         [-415.0 + 116.67 * t, 326.83 - 8.61 * t, -1.94 + 5.71 * t, -0.19, -0.10]
                     };
                     stand(camera(&mut h, &page), pose);
+                    trace.begin_frame();
                     let cost = window.frame(&mut h, vec![]);
                     trace.frame(&h, &page, pass, step);
                     costs.push(cost[3]);
@@ -479,6 +480,7 @@ fn scenario_rotation_frame_cost() {
             for k in 1..=60 {
                 let last = Arc::clone(drawn(&h, &page).expect("the level has drawn"));
                 let dx = offset(k);
+                trace.begin_frame();
                 let times = window.frame(&mut h, vec![egui::Event::PointerMoved(center + egui::vec2(dx, 0.0))]);
                 trace.frame(&h, &page, cycle, k);
                 if times[3] > worst.0 { worst = (times[3], k); }

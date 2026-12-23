@@ -117,8 +117,14 @@ For E1–E11, track completion separately:
   - [x] Compare first-half visibility signatures with held-out camera samples. Group large imported BSP vertex pages by cluster ownership and check upload churn.
   - [ ] Verify picking and geometry reuse after edits, remounts and zone reversals with the grouped layout.
 - [ ] E7 shaders and pipelines
+  - [x] [Measure compiler phases, reuse job-local dependency validation and retire idle layouts and shader text](progress.md#shader-retirement-frame-staging-and-simulation) across seven games.
+  - [ ] Check unrelated include edits, new effects, late workers and device recreation. Investigate repeated H4-family reflection.
 - [ ] E8 frame resources
+  - [x] Bound spare upload lists, stage indices directly, reuse tiled readbacks, and verify parked pictures and redraws on seven kits.
+  - [ ] Measure overlapping resize, snapshot and hidden panes at both sizes on each backend.
 - [ ] E9 simulation and frame CPU
+  - [x] Attribute six world phases and avoid retaining all object rows for particle draws. Check opening images against the previous renderer.
+  - [ ] Profile CE visibility and effects, Kiva stages and Sanctuary effects. Compare moving animation and offscreen playback to matched MCC captures.
 - [ ] E10 audio — [measurements and remaining limits](progress.md#audio-read-ahead-and-retirement)
   - [x] Bound queued recording lookahead, coalesce shared decodes and cancel withdrawn work.
   - [x] Verify seek, region wrap, simultaneous owners, close, reload and inactive PCM release on seven MCC kits.

@@ -4,6 +4,29 @@ The [checklist](README.md) is the acceptance contract. A change in this log clos
 
 ## What is now established
 
+### Shader retirement, frame staging and simulation
+
+Engine `4590c02b`, `24e21b28`, `264fd007` against `5fb10449` with Baboon `1a2604ff` plus matching world timers for the control. M5 Metal, 2460 × 1568, one traced pair per route (`baboon-efficiency-_ak06k41`). Spare staging counts unused CPU vector capacity. It excludes queue staging, active payloads and GPU buffers. The shader column measures retained library data 13 seconds after closing. Allocation counts are means on the calling thread in the object phase.
+
+| Route | Peak spare MiB, before → after | Idle shader MiB | Object allocations/frame |
+|---|---:|---:|---:|
+| CE b30 | 3.10 → 1.66 | 0.69 → 0.69 | 350 → 362 |
+| H2 Old Mombasa | 1.92 → 1.41 | 2.42 → 2.42 | 752 → 7 |
+| H3 Guardian | 0.90 → 0.42 | 2.79 → 2.79 | 255 → 39 |
+| ODST sc100 | 4.12 → 1.94 | 5.61 → 3.97 | 359 → 0 |
+| Reach Kiva | 9.92 → 1.87 | 12.86 → 3.99 | 661 → 33 |
+| H4 Valhalla | 5.82 → 2.00 | 3.97 → 3.97 | 664 → 37 |
+| H2A Zanzibar | 1.94 → 1.00 | 6.58 → 3.97 | 651 → 9 |
+| H2A Sanctuary | 15.25 → 2.00 | 7.84 → 3.93 | 0 → 0 |
+
+Particle draws retain function snapshots for referenced owners. This avoids forcing the next simulation step to copy every object row. CE still spends about 1,104 allocations per frame in effects and 1,124 in visibility. Kiva stage construction averaged 1.46 ms against 1.39 ms; Sanctuary effects averaged 0.81 against 0.75 ms. These single traces do not establish a speedup in those phases. Draw counts varied during motion; the separate seven-kit opening and eviction comparisons passed (`scratch-compare-vxcga23y`), as did the parked-image grace and redraw tests. These comparisons use the older renderer as reference.
+
+The index path writes ordered parts into queue staging and caps recycled CPU storage at 2 MiB and 16 lists per ring. A parked pane can surrender its spare destination after 60 app frames. Screenshots reuse unmapped readback storage across compatible tiles. Resolution, effect clocks, mip selection and residency policy for visible assets stay unchanged.
+
+After settle, the eight candidate traces recorded zero further module creation or pipeline links during measured motion. Idle compiler tables emptied. A second run (`baboon-efficiency-5vs4woo5`) reopened each route after 13 seconds. There were no held frames or recorded audio underruns. Reopening recreated modules and pipelines, including 479 modules and 556 links on Kiva. Gen3+ emission stayed at zero. H4 and both H2A routes each repeated three preprocess and six reflection calls. CE/H2 translation is outside those timers. Driver work on reopen remains substantial.
+
+The translator version changed and the first candidate trace did substantial compilation. Its Kiva process peak rose from 3,301 to 3,517 MB. Local reductions in the table cannot establish a process-wide saving.
+
 ### Console mechanisms and the active editor
 
 The [inventory](ida/README.md) covers 49 local `~/Halo` database files in 17 reports, including [September 2004 Halo 2](ida/h2-xbox-2004.md) and its identical copy. Duplicate IDBs of the same executable count once as evidence. No original IDB or source kit was edited. See [H2A console paging](h2a-xbox360.md), [tiers](h2a-mips.md), and the [MCC dispatch check](ida/h2a-mcc.md). The game-specific findings supersede proposals in earlier notes.

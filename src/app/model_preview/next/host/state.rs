@@ -319,16 +319,7 @@ pub(in crate::app) fn begin_app_frame(ctx: &egui::Context) {
         true
     });
     let (dropped, modules) = host.take_dropped_owners();
-    if modules == Some(Duration::ZERO) && lock(&LIVING).is_empty() {
-        // The tag tables are process-wide. A different host may still be
-        // drawing, and a new preview can arrive before this worker runs.
-        crate::app::shell::worker::spawn_background("retiring idle preview tags", || {
-            if lock(&LIVING).is_empty() {
-                crate::core::source::store::trim_idle_preview_data();
-            }
-        });
-    }
-    host.with_viewport_mut(|viewport| {
+    let retired = host.with_viewport_mut(|viewport| {
         for view in gone {
             viewport.forget_hud_view(view);
         }
@@ -336,10 +327,25 @@ pub(in crate::app) fn begin_app_frame(ctx: &egui::Context) {
             let _ = viewport.release_owner(owner);
         }
         viewport.begin_app_frame(app_frame, &views);
-        if modules == Some(Duration::ZERO) {
-            viewport.retire_idle_modules();
-        }
+        modules != Some(Duration::ZERO) || viewport.retire_idle_modules()
     });
+    if modules == Some(Duration::ZERO) {
+        if retired == Some(false) {
+            // A late worker can publish a module even though its pipeline
+            // owner was released. Re-arm once; a new owner cancels the timer.
+            lock(&host.owners).idle_since = Some(Instant::now());
+            wake = Some(wake.map_or(MODULE_GRACE, |left| left.min(MODULE_GRACE)));
+        } else if lock(&LIVING).is_empty() {
+            let shaders = host.shaders().clone();
+            crate::app::shell::worker::spawn_background("retiring idle preview caches", move || {
+                if lock(&LIVING).is_empty() {
+                    // Keep a small hot set alongside the reusable disk packs.
+                    shaders.trim(4 << 20);
+                    crate::core::source::store::trim_idle_preview_data();
+                }
+            });
+        }
+    }
     if let Some(left) = modules.filter(|left| !left.is_zero()) {
         wake = Some(wake.map_or(left, |wake| wake.min(left)));
     }
