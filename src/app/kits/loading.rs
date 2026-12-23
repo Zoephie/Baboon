@@ -3288,6 +3288,29 @@ mod tests {
         assert!(app.views[kit_id].browser.home_view().selected_tag.is_none());
     }
 
+    #[test]
+    fn a_browser_relist_requested_during_an_unchanged_catalog_refresh_keeps_the_live_groups() {
+        let (mut app, cleanup, _) = lazy_shader_kit(false);
+        let root = cleanup.path();
+        let ctx = egui::Context::default();
+        let scan = || crate::core::source::scan_folder_subtree_entries(root, Path::new(""), &TagNameIndex::default()).unwrap();
+        app.apply_entry_index_refresh(0, EntryIndexRefresh::changed(scan()), &ctx);
+
+        let stamp = app.model.kit_stamp();
+        let kit = &mut app.model.kits[0];
+        let source_session = kit.source_session;
+        let groups = kit.source.as_ref().unwrap().group_tree.children.as_ptr();
+        kit.index_jobs.refreshing = true;
+        std::fs::create_dir(root.join("empty_new_folder")).unwrap();
+        let prepared = refreshed(&app, EntryIndexRefresh::of(scan(), false));
+        app.model.kits[0].index_jobs.refresh_browser = true;
+        app.handle_entry_index_refreshed(stamp, source_session, Ok(prepared), &ctx);
+
+        let source = app.model.kits[0].source.as_ref().unwrap();
+        assert!(source.tree.children.iter().any(|node| node.label == "empty_new_folder"));
+        assert_eq!(source.group_tree.children.as_ptr(), groups);
+    }
+
     /// A refresh that finds files gone takes them out of the favorites and
     /// recents, listed and saved, so one deleted outside Baboon does not stay
     /// there. The others stay, and so does one no index ever listed.

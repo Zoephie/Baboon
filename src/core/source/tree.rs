@@ -220,9 +220,20 @@ fn build_group_tree_from_indices(
     indices: impl IntoIterator<Item = usize>,
 ) -> TagTree {
     let mut root = TreeBuildNode::default();
+    let mut labels = HashMap::new();
     for index in indices {
-        let label = group_tree_label(&entries[index]);
-        root.children.entry(label).or_default().entries.push(index);
+        let entry = &entries[index];
+        // Entries usually share a name for their fourcc, but the same fourcc
+        // can have multiple names. File by the rendered label so that distinct
+        // inputs that render alike still share one node.
+        let label = labels
+            .entry((entry.group_tag, entry.group_name.as_deref()))
+            .or_insert_with(|| group_tree_label(entry));
+        if let Some(node) = root.children.get_mut(label.as_str()) {
+            node.entries.push(index);
+        } else {
+            root.children.entry(label.clone()).or_default().entries.push(index);
+        }
     }
     TagTree {
         children: finish_children(root.children, Path::new("")),
@@ -793,6 +804,85 @@ mod tests {
         let broken = case(&[0xFF, 0xFE, b'x', b' '], Some("broken"));
         assert!(entry_in_group_label(&broken, &group_tree_label(&broken)));
         assert!(!entry_in_group_label(&broken, "broken \u{FFFD}"));
+    }
+
+    #[test]
+    #[ignore = "reads installed MCC catalogues"]
+    fn measure_group_tree_rebuilds() {
+        use crate::core::format::TagNameIndexExt;
+        use crate::core::game::GameId;
+        let definitions = crate::core::bundled::locate_definitions_root();
+        for (kit, game) in [
+            ("HCEEK", GameId::HaloCe), ("H2EK", GameId::Halo2), ("H3EK", GameId::Halo3),
+            ("ODSTEK", GameId::Halo3Odst), ("HREK", GameId::HaloReach), ("H4EK", GameId::Halo4),
+            ("H2AEK", GameId::Halo2Amp),
+        ] {
+            let Some(path) = std::env::var_os(format!("BLAM_TEST_{kit}")) else { continue };
+            let names = TagNameIndex::load_game(&definitions, game).unwrap();
+            let entries = scan_folder_subtree_entries(Path::new(&path), Path::new(""), &names).unwrap();
+            assert!(!entries.is_empty());
+            let run = |reuse| {
+                let before = group_label_builds();
+                let start = std::time::Instant::now();
+                let tree = if reuse {
+                    build_group_tree(&entries)
+                } else {
+                    let mut root = TreeBuildNode::default();
+                    for (at, entry) in entries.iter().enumerate() {
+                        root.children.entry(group_tree_label(entry)).or_default().entries.push(at);
+                    }
+                    TagTree { children: finish_children(root.children, Path::new("")), entries: root.entries }
+                };
+                (start.elapsed().as_micros(), group_label_builds() - before, tree)
+            };
+            for i in 0..6 {
+                let (old, new) = if i % 2 == 0 { (run(false), run(true)) } else {
+                    let new = run(true);
+                    (run(false), new)
+                };
+                assert_eq!(old.2.children.len(), new.2.children.len());
+                for (a, b) in old.2.children.iter().zip(&new.2.children) {
+                    assert_eq!(a.label, b.label);
+                    assert_eq!(a.entries, b.entries);
+                }
+                println!("groups {kit} {i} {} {} {} {}", old.1, new.1, old.0, new.0);
+            }
+        }
+    }
+
+    #[test]
+    fn group_trees_build_each_label_input_once_and_keep_indices_in_order() {
+        let entry = |path: &str, group_name: Option<&str>| TagEntry {
+            key: format!("file:{path}"),
+            display_path: path.to_owned(),
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            group_name: group_name.map(crate::core::source::intern_group_name),
+            location: TagEntryLocation::LooseFile(PathBuf::from(path)),
+        };
+        let entries = [
+            entry(r"objects\a.bitmap", Some("bitmap")),
+            entry(r"objects\b.bitmap", Some("custom")),
+            entry(r"objects\c.bitmap", Some("bitmap")),
+            entry(r"levels\d.bitmap", None),
+            entry(r"objects\e.bitmap", None),
+            entry(r"objects\f.bitmap", Some("custom")),
+        ];
+        let groups = |tree: TagTree| {
+            tree.children.into_iter().map(|node| (node.label, node.entries)).collect::<Vec<_>>()
+        };
+        let before = group_label_builds();
+        assert_eq!(
+            groups(build_group_tree(&entries)),
+            [("bitmap bitm".to_owned(), vec![0, 2, 3, 4]), ("custom bitm".to_owned(), vec![1, 5])],
+        );
+        assert_eq!(group_label_builds() - before, 3);
+
+        let before = group_label_builds();
+        assert_eq!(
+            groups(build_group_tree_beneath(&entries, Path::new("objects"))),
+            [("bitmap bitm".to_owned(), vec![0, 2, 4]), ("custom bitm".to_owned(), vec![1, 5])],
+        );
+        assert_eq!(group_label_builds() - before, 3);
     }
 
     #[test]

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use blam_sim::tag_files::TagKit;
 use blam_sim::tag_files::runtime_tag::RuntimeTags;
 use blam_tags::{
-    OpenTags, StoreId, TagChange, TagInstances, TagInstancesPolicy, TagKey, TagLoadError, TagReadList, TagStore, TagVersion,
+    OpenTags, StoreId, TagInstances, TagInstancesPolicy, TagKey, TagLoadError, TagReadList, TagStore, TagVersion,
 };
 
 use super::bitmap_browser::bitmap_picture;
@@ -142,21 +142,27 @@ impl Thumbnails {
         // The parts are not asked: a save says `Nothing` because the document
         // does not differ from what it wrote, and these are pictures of what
         // was there before.
-        let saved: Arc<[TagChange]> = batch.changes.iter().filter(|change| is_saved(&change.to)).cloned().collect();
+        let saved: SavedVersions = batch
+            .changes
+            .iter()
+            .filter(|change| is_saved(&change.to))
+            .map(|change| (change.tag.clone(), change.to.clone()))
+            .collect();
         if saved.is_empty() {
             return;
         }
-        let by_tag: HashMap<&TagKey, &TagChange> = saved.iter().map(|change| (&change.tag, change)).collect();
         let mut state = self.0.state();
-        for entry in state.entries.values_mut() {
-            let affected = entry
+        for entry in state.entries.values_mut().filter(|entry| !entry.stale) {
+            entry.stale = entry
                 .reads
                 .iter()
-                .any(|(key, _)| by_tag.get(key).is_some_and(|change| entry.reads.affected_by(change)));
-            entry.stale |= affected;
+                .any(|(key, version)| saved.get(key).is_some_and(|latest| !version.same(latest)));
         }
-        for running in state.running.values_mut() {
-            running.changes.push(Arc::clone(&saved));
+        if !state.running.is_empty() {
+            let saved = Arc::new(saved);
+            for running in state.running.values_mut() {
+                running.changes.push(Arc::clone(&saved));
+            }
         }
     }
 
@@ -196,6 +202,9 @@ fn is_saved(version: &TagVersion) -> bool {
 
 /// Whose thumbnail, and which one of the tag.
 type Id = (TagKey, ThumbnailKind);
+
+/// The last saved version of each tag changed in one batch.
+type SavedVersions = HashMap<TagKey, TagVersion>;
 
 struct Shared {
     ctx: egui::Context,
@@ -282,7 +291,7 @@ struct Running {
     number: u64,
     drawn: Drawn,
     /// What changed since it started, which it may or may not have seen.
-    changes: Vec<Arc<[TagChange]>>,
+    changes: Vec<Arc<SavedVersions>>,
 }
 
 /// Which rows a worker decodes.
@@ -474,9 +483,12 @@ impl State {
             Slot::Occupied(_) | Slot::Vacant(_) => return None,
         };
         let stale = reads.iter().any(|(key, version)| {
-            running.changes.iter().rev().flat_map(|changes| changes.iter().rev())
-                .find(|change| &change.tag == key)
-                .is_some_and(|change| !version.same(&change.to))
+            running
+                .changes
+                .iter()
+                .rev()
+                .find_map(|changes| changes.get(key))
+                .is_some_and(|latest| !version.same(latest))
         });
         if stale || overtaken {
             if let Some(old) = self.entries.get_mut(id) {
@@ -728,7 +740,7 @@ mod tests {
     use super::*;
     use crate::app::kits::KitId;
     use blam_tags::tag_file_backends::TagSource;
-    use blam_tags::{ChangeCause, ChangedParts, TagName};
+    use blam_tags::{ChangeCause, ChangedParts, TagChange, TagName};
     use blam_tags::tag_files::tag_files_sync::TagFileStamp;
     use std::path::Path;
 
@@ -955,6 +967,44 @@ mod tests {
         reads.set(&tag, new);
         thumbnails.0.land(job.id, job.number, job.edge, picture(), reads);
         assert_ne!(thumbnails.get(&kit, &tag, ThumbnailKind::Bitmap, 16).texture().unwrap().id(), previous);
+    }
+
+    #[test]
+    fn a_running_decode_compares_each_dependency_to_its_latest_saved_version() {
+        let folder = crate::core::test_kits::guarded_temp_dir("thumbnail-change-order");
+        let (thumbnails, kit) = held();
+        let tag = key(&kit, "picture");
+        let dependency = key(&kit, "dependency");
+        let other = key(&kit, "other");
+        thumbnails.get(&kit, &tag, ThumbnailKind::Model, 16);
+        let job = thumbnails.0.state().take(Rows::OnScreen).expect("the decode started");
+
+        let file = folder.path().join("dependency.bitmap");
+        std::fs::write(&file, b"dependency").unwrap();
+        let saved = TagVersion::File(TagFileStamp::of_file(&file).unwrap());
+        let change = |tag: &TagKey, from, to| TagChange {
+            tag: tag.clone(),
+            from,
+            to,
+            parts: ChangedParts::Whole,
+            cause: ChangeCause::Disk,
+            settled: true,
+        };
+        let notify = |changes: Vec<TagChange>| {
+            thumbnails.changed(&ChangeBatch { kit: KitId(0), entries: vec![None; changes.len()], changes });
+        };
+        notify(vec![change(&dependency, TagVersion::Missing, saved.clone())]);
+        notify(vec![change(&dependency, saved.clone(), TagVersion::Missing)]);
+        notify(vec![
+            change(&dependency, TagVersion::Missing, TagVersion::Document { id: 1, revision: 1 }),
+            change(&other, TagVersion::Missing, saved),
+        ]);
+
+        let mut reads = TagReadList::default();
+        reads.set(&dependency, TagVersion::Missing);
+        let picture = Decoded::Picture(egui::ColorImage::filled([16, 16], egui::Color32::WHITE));
+        thumbnails.0.land(job.id, job.number, job.edge, picture, reads);
+        assert!(thumbnails.get(&kit, &tag, ThumbnailKind::Model, 16).texture().is_some());
     }
 
     /// A closed kit's pictures go, and a decode that was running for it lands
