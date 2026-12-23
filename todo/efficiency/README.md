@@ -4,6 +4,8 @@
 
 **First milestone:** explain where the bytes go on Reach m10. Trace one BSP, one textured material and one shader from source to first draw, then through eviction and reopening. Prove that a preview can avoid reconstructing authoring data it never reads. Decide what to build next from the measured savings.
 
+**Evidence and results:** [measurement commands](measurements.md) · [progress and open gates](progress.md) · [original Xbox](original-xbox.md) · [360 tag builds](reference.md) · [MCC Sapien](mcc-reference.md). Workload notes: [CE](ce.md), [Halo 2](halo2.md), [Halo 3/ODST](h3-odst.md), [Reach](reach.md), [Halo 4](halo4.md), [H2A](h2a.md), [support tools](tools.md).
+
 This is a cross-repository backlog. `app/` below means the Baboon checkout, `engine/` means the sibling blam-tags checkout. Starting revisions: Baboon `0b62da84`, engine `a2776763`. Each checkbox needs evidence before closure. Record the revision, workload, before/after results, test or capture path, and any remaining exception next to its ID.
 
 ## 1. Define the comparison
@@ -19,7 +21,7 @@ Use three comparable workloads plus an editor cost breakdown:
 | Baboon preview | What does the same visible scene cost to load, draw, move through and discard? | Engine-only harness and real editor runs using the same assets. Show both reference-size and native-size results. |
 | Baboon editor additions | What do editable documents, history, inspectors, extra panes, search and background work add? | Start with an idle kit, add one capability at a time, then close it. Measure marginal and retained costs. |
 
-The 1 GiB development kit is a constraint to investigate. Establish the usable pools, reservations and allocation rules for the actual executable. Do not equate installed RAM with the title's budget, an allocator reservation with committed memory, an on-disk tag with resident bytes, or a 360 render surface with a desktop allocation. H2A has no equivalent 360 release; use it as a modern stress case. Use Reach and Halo 4 for direct comparisons where content matches.
+The 1 GiB development kit is a constraint to investigate. Establish the usable pools, reservations and allocation rules for the actual executable. Do not equate installed RAM with the title's budget, an allocator reservation with committed memory, an on-disk tag with resident bytes, or a 360 render surface with a desktop allocation. The H2A prerelease `21659.14.04.17.1655.ca` includes `midnight_cache_debug` and compiled Sanctuary and Zanzibar maps. Treat those as cache-build evidence. Use Reach and Halo 4 for monolithic comparisons where content matches.
 
 ### Existing evidence
 
