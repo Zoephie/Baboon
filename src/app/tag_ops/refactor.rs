@@ -1647,36 +1647,36 @@ pub(in crate::app) fn affected_move_rewrite_entries(
         .collect::<HashSet<_>>();
     let mut entries_by_key = all_entries
         .iter()
-        .map(|entry| (entry.key.clone(), entry.clone()))
+        .map(|entry| (entry.key.as_str(), entry))
         .collect::<HashMap<_, _>>();
     for entry in new_entries {
-        entries_by_key.insert(entry.key.clone(), entry.clone());
+        entries_by_key.insert(entry.key.as_str(), entry);
     }
 
     let mut affected = new_entries
         .iter()
-        .map(|entry| entry.key.clone())
+        .map(|entry| entry.key.as_str())
         .collect::<HashSet<_>>();
     if let Some(index) = reverse_dependencies {
         // A dependency reader can fail for one tag. Keep checking that tag
         // during the rewrite without rereading every healthy indexed tag.
         affected.extend(all_entries.iter().filter(|entry|
             !old_keys.contains(entry.key.as_str()) && !index.contains_tag(&entry.key)
-        ).map(|entry| entry.key.clone()));
+        ).map(|entry| entry.key.as_str()));
         for (group_tag, old_ref) in rewrites.keys() {
             for dependent_key in index.dependents_for(*group_tag, old_ref) {
                 if !old_keys.contains(dependent_key) {
-                    affected.insert(dependent_key.to_owned());
+                    affected.insert(dependent_key);
                 }
             }
         }
     } else {
-        affected.extend(all_entries.iter().map(|entry| entry.key.clone()));
+        affected.extend(all_entries.iter().map(|entry| entry.key.as_str()));
     }
 
     let mut entries = affected
         .into_iter()
-        .filter_map(|key| entries_by_key.get(&key).cloned())
+        .filter_map(|key| entries_by_key.get(key).copied().cloned())
         .collect::<Vec<_>>();
     entries.sort_by_cached_key(|entry| crate::core::source::natural_key(&entry.display_path));
     entries
@@ -4034,5 +4034,9 @@ mod tests {
         let uncertain = affected_move_rewrite_entries(&all_entries, &old_entries, &new_entries, &rewrites, Some(&reverse));
         assert_eq!(uncertain.len(), 3, "a tag with unknown dependencies must still be checked");
         assert!(uncertain.iter().any(|entry| entry.key == unrelated.key));
+
+        let unindexed = affected_move_rewrite_entries(&all_entries, &old_entries, &new_entries, &rewrites, None);
+        assert_eq!(unindexed.len(), 4, "without an index, check the whole kit and the moved entries");
+        assert!(unindexed.iter().any(|entry| entry.key == new_shader.key));
     }
 }

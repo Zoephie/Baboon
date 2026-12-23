@@ -51,7 +51,7 @@ pub(in crate::app) fn write_bitmap_images(
     output: &Path,
     claimed: &mut std::collections::HashSet<String>,
 ) -> anyhow::Result<usize> {
-    let tag = read_entry(source, entry)?;
+    let tag = crate::core::source::read_entry_scan(source, entry)?;
     let bitmap = Bitmap::new(&tag)?;
     if bitmap.is_empty() {
         anyhow::bail!("bitmap tag has no images");
@@ -59,6 +59,7 @@ pub(in crate::app) fn write_bitmap_images(
     fs::create_dir_all(output)?;
     let stem = tag_file_stem(entry);
     let mut count = 0usize;
+    let mut tiff = Vec::new();
     for (index, image) in bitmap.iter().enumerate() {
         let suffix = if bitmap.len() == 1 {
             String::new()
@@ -72,7 +73,7 @@ pub(in crate::app) fn write_bitmap_images(
         );
         // Encoded first and swapped in whole: a failure mid-encode would
         // otherwise leave a truncated TIFF over whatever was there.
-        let mut tiff = Vec::new();
+        tiff.clear();
         image.write_tiff(&mut tiff)?;
         crate::core::fs_atomic::write_atomic(&path, &tiff)?;
         count += 1;
@@ -133,7 +134,7 @@ pub(in crate::app) fn write_bitmap_source(
     entry: &TagEntry,
     path: &Path,
 ) -> anyhow::Result<usize> {
-    let tag = read_entry(source, entry)?;
+    let tag = crate::core::source::read_entry_scan(source, entry)?;
     let Some(plate) = blam_tags::bitmap::color_plate(&tag)? else {
         anyhow::bail!("the tag carries no source image (it was saved without its color plate)");
     };

@@ -1035,7 +1035,7 @@ fn write_values(conn: &Connection, source_id: i64, tag_id: i64, values: &TagValu
 /// are absolute paths, so the index is only valid for its original root).
 pub fn load_entry_index(game: &str, root: &Path) -> Option<Vec<TagEntry>> {
     flush_index_row_writes();
-    if let Some((entries, _)) = load_entry_index_from_db(game, root) {
+    if let Some((entries, _)) = load_entry_index_from_db(game, root, false) {
         return (!entries.is_empty()).then_some(entries);
     }
     let value = load_legacy_entry_index_value(game, root)?;
@@ -1066,7 +1066,7 @@ pub fn refresh_entry_index_with_progress(
 ) -> Result<EntryIndexRefresh> {
     progress(EntryIndexScanProgress::default())?;
     flush_index_row_writes();
-    let (cached_entries, cached_fingerprints) = load_entry_index_from_db(game, root)
+    let (cached_entries, cached_fingerprints) = load_entry_index_from_db(game, root, true)
         .or_else(|| {
             let value = load_legacy_entry_index_value(game, root)?;
             let parsed = parse_entry_index(root, &value)?;
@@ -1705,7 +1705,7 @@ pub fn save_reverse_dependency_index(
 /// Persist only the rows this worker read. Rows written by a save or a
 /// refresh while the build was running are left alone.
 pub(crate) fn save_reference_rows(
-    game: &str, root: &Path, index: &TagDependencies, read: &[(TagEntry, ReadStamp)], stop: &std::sync::atomic::AtomicBool,
+    game: &str, root: &Path, index: &TagDependencies, read: &[(&TagEntry, ReadStamp)], stop: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
     if read.is_empty() || stop.load(Ordering::Relaxed) {
         return Ok(());
@@ -2078,9 +2078,10 @@ fn save_entry_index_to_db(
 fn load_entry_index_from_db(
     game: &str,
     root: &Path,
+    include_fingerprints: bool,
 ) -> Option<(Vec<TagEntry>, HashMap<String, EntryFingerprint>)> {
     let conn = open_index_db().ok()?;
-    load_entry_index_from_conn(&conn, game, root)
+    load_entry_index_from_conn(&conn, game, root, include_fingerprints)
 }
 
 /// The rows saved for `game` at `root` in an open index database.
@@ -2092,9 +2093,12 @@ fn load_entry_index_from_conn(
     conn: &Connection,
     game: &str,
     root: &Path,
+    include_fingerprints: bool,
 ) -> Option<(Vec<TagEntry>, HashMap<String, EntryFingerprint>)> {
     let source_id = source_id(conn, game, root).ok().flatten()?;
-    let has_references = has_reference_index(conn, source_id).ok()?;
+    // Browsing needs only the catalogue. Only a refresh needs to compare
+    // every path's stamp and retry the entries whose links are unknown.
+    let has_references = include_fingerprints && has_reference_index(conn, source_id).ok()?;
     let mut stmt = conn
         .prepare(
             "SELECT key, rel_path, display_path, group_tag, group_name,
@@ -2107,12 +2111,20 @@ fn load_entry_index_from_conn(
     let rows = stmt
         .query_map(params![source_id], |row| {
             let key: String = row.get(0)?;
-            let rel_path: String = row.get(1)?;
             let display_path: String = row.get(2)?;
             let group_tag: i64 = row.get(3)?;
             let group_name = row.get::<_, Option<String>>(4)?.as_deref().map(crate::core::source::intern_group_name);
-            let fingerprint = fingerprint_of_row(row, 5)?;
-            let links_known: bool = row.get(8)?;
+            let fingerprint = if include_fingerprints {
+                let mut rel_path: String = row.get(1)?;
+                let stamp = fingerprint_of_row(row, 5)?;
+                let links_known: bool = row.get(8)?;
+                stamp.filter(|_| links_known || !has_references).map(|stamp| {
+                    rel_path.make_ascii_lowercase();
+                    (rel_path, stamp)
+                })
+            } else {
+                None
+            };
             let location =
                 file_key_path(&key).map(|abs| TagEntryLocation::LooseFile(abs.to_path_buf()));
             let group_tag = u32::try_from(group_tag).ok();
@@ -2124,15 +2136,14 @@ fn load_entry_index_from_conn(
                     group_name,
                     location,
                 }),
-                rel_path,
-                fingerprint.filter(|_| links_known || !has_references),
+                fingerprint,
             ))
         })
         .ok()?;
     let mut entries = Vec::new();
     let mut fingerprints = HashMap::new();
     for row in rows {
-        let (entry, rel_path, fingerprint) = row.ok()?;
+        let (entry, fingerprint) = row.ok()?;
         // A row whose key names no file (older New Tag / Blam Import wrote bare
         // display paths) is skipped, not fatal: failing here threw the whole
         // index away over one tag. Its file is still on disk, so the next
@@ -2140,10 +2151,10 @@ fn load_entry_index_from_conn(
         let Some(entry) = entry else {
             continue;
         };
-        if !rel_path.is_empty()
-            && let Some(fingerprint) = fingerprint
+        if let Some((rel_path, fingerprint)) = fingerprint
+            && !rel_path.is_empty()
         {
-            fingerprints.insert(rel_path.to_ascii_lowercase(), fingerprint);
+            fingerprints.insert(rel_path, fingerprint);
         }
         entries.push(entry);
     }
@@ -2579,7 +2590,7 @@ mod tests {
             ("haloreach_mcc", "C:/Kits/HREK/tags"),
             ("haloreach_mcc", r"C:\KITS\hrek\TAGS"),
         ] {
-            assert!(load_entry_index_from_conn(&conn, game, Path::new(root)).is_none(), "{game}");
+            assert!(load_entry_index_from_conn(&conn, game, Path::new(root), true).is_none(), "{game}");
         }
         drop(conn);
         let _ = fs::remove_dir_all(&folder);
@@ -2591,7 +2602,7 @@ mod tests {
     fn compat_index_database_rows() {
         let folder = scratch("index-v2");
         let conn = sample_index(&folder, "indexes.v2.sqlite3");
-        let display = load_entry_index_from_conn(&conn, "halo4_mcc", Path::new("/Users/me/Kits/H4EK/tags"))
+        let display = load_entry_index_from_conn(&conn, "halo4_mcc", Path::new("/Users/me/Kits/H4EK/tags"), false)
             .and_then(|(entries, _)| entries.into_iter().next())
             .map(|entry| entry.display_path);
         #[cfg(not(windows))]
@@ -2603,7 +2614,12 @@ mod tests {
         #[cfg(windows)]
         let _ = display;
         let keys = |game: &str, root: &str| {
-            load_entry_index_from_conn(&conn, game, Path::new(root)).map(|(entries, fingerprints)| {
+            let refresh = load_entry_index_from_conn(&conn, game, Path::new(root), true);
+            let catalogue = load_entry_index_from_conn(&conn, game, Path::new(root), false);
+            assert_eq!(refresh.is_some(), catalogue.is_some());
+            refresh.zip(catalogue).map(|((entries, fingerprints), (catalogue, discarded))| {
+                assert!(discarded.is_empty(), "the catalogue must not populate the refresh map");
+                assert!(entries.iter().map(|entry| &entry.key).eq(catalogue.iter().map(|entry| &entry.key)));
                 (
                     entries.into_iter().map(|entry| entry.key).collect::<Vec<_>>(),
                     fingerprints.len(),
@@ -3141,7 +3157,7 @@ mod tests {
         writer.upsert_with_row(&root, &entry, Some(&KitTagRow::default()), stamp).unwrap();
         drop(writer);
 
-        let (_, fingerprints) = load_entry_index_from_db(game, &root).unwrap();
+        let (_, fingerprints) = load_entry_index_from_db(game, &root, true).unwrap();
         remove_test_index_rows(game);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(
@@ -3895,9 +3911,9 @@ mod tests {
         current.set_tag_dependencies(entry.key.clone(), [dependency("current")]);
         save_entry_index(&game, &root, &entries).unwrap();
         save_reference_rows(
-            &game, &root, &current, &[(entry.clone(), ReadStamp::take(entry))], &AtomicBool::new(false),
+            &game, &root, &current, &[(entry, ReadStamp::take(entry))], &AtomicBool::new(false),
         ).unwrap();
-        save_reference_rows(&game, &root, &stale, &[(entry.clone(), old)], &AtomicBool::new(false)).unwrap();
+        save_reference_rows(&game, &root, &stale, &[(entry, old)], &AtomicBool::new(false)).unwrap();
 
         let loaded = load_reverse_dependency_index(&game, &root).unwrap();
         assert_eq!(loaded.dependencies_of(&entry.key).to_vec(), [dependency("current")]);

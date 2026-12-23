@@ -616,15 +616,7 @@ impl Baboon {
         let Some(source_data) = self.model.kits[index].source.as_ref() else {
             return;
         };
-        let entries = source_data
-            .entries
-            .iter()
-            .filter(|entry| match single.as_ref() {
-                Some(key) => &entry.key == key,
-                None => cache_entry_is_under(entry, &prefix),
-            })
-            .cloned()
-            .collect::<Vec<_>>();
+        let entries = source_data.entries.shared();
         let stamp = KitStamp {
             kit,
             generation: self.model.kits[index].generation,
@@ -641,7 +633,10 @@ impl Baboon {
             ctx,
             move || {
                 let mut conflicts = Vec::new();
-                for entry in &entries {
+                for entry in entries.iter().filter(|entry| match single.as_ref() {
+                    Some(key) => &entry.key == key,
+                    None => cache_entry_is_under(entry, &prefix),
+                }) {
                     let TagEntryLocation::Monolithic { name, group_tag } = &entry.location else {
                         continue;
                     };

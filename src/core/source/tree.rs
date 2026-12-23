@@ -96,8 +96,7 @@ pub fn build_group_tree_beneath(entries: &[TagEntry], folder: &Path) -> TagTree 
     build_group_tree_from_indices(
         entries,
         entries.iter().enumerate().filter_map(|(index, entry)| {
-            display_path_is_beneath(&split_display_path(&entry.display_path), &prefix)
-                .then_some(index)
+            entry_beneath_prefix(entry, &prefix).then_some(index)
         }),
     )
 }
@@ -105,11 +104,9 @@ pub fn build_group_tree_beneath(entries: &[TagEntry], folder: &Path) -> TagTree 
 /// Whether an entry lives below `folder` rather than being the folder itself.
 /// Paths are source-relative and compared case-insensitively to match Windows
 /// editing-kit behavior.
+#[cfg(test)]
 pub fn entry_is_beneath_folder(entry: &TagEntry, folder: &Path) -> bool {
-    display_path_is_beneath(
-        &split_display_path(&entry.display_path),
-        &folder_prefix(folder),
-    )
+    entry_beneath_prefix(entry, &folder_prefix(folder))
 }
 
 /// A folder's display path, split into the segments `display_path_is_beneath` compares
@@ -126,7 +123,10 @@ pub fn folder_prefix(folder: &Path) -> Vec<String> {
 
 /// Whether `entry` lies beneath a folder already split by [`folder_prefix`].
 pub fn entry_beneath_prefix(entry: &TagEntry, prefix: &[String]) -> bool {
-    display_path_is_beneath(&split_display_path(&entry.display_path), prefix)
+    let mut segments = tag_path::segments(&entry.display_path);
+    prefix.iter().all(|expected| {
+        segments.next().is_some_and(|segment| segment.eq_ignore_ascii_case(expected))
+    }) && segments.next().is_some()
 }
 
 // How many times a folder path was split for a containment test, per thread, under
@@ -1603,6 +1603,21 @@ mod tests {
             &entries[0],
             Path::new("objects/characters/brute")
         ));
+    }
+
+    #[test]
+    fn folder_containment_requires_a_whole_prefix_and_a_leaf() {
+        let prefix = folder_prefix(Path::new("objects/brute"));
+        for (path, beneath) in [
+            (r"\Objects\\BRUTE\bitmap.bitmap", true),
+            (r"objects\brute\nested\bitmap.bitmap", true),
+            (r"objects\brute\", false),
+            (r"objects\brutes\bitmap.bitmap", false),
+            (r"objects", false),
+            ("", false),
+        ] {
+            assert_eq!(entry_beneath_prefix(&folder_entry("entry", path), &prefix), beneath, "{path}");
+        }
     }
 
     fn folder_entry(key: &str, display_path: &str) -> TagEntry {

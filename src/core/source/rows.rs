@@ -149,11 +149,11 @@ impl DeflatedText {
 
     /// The same text, noting the file it was read from. Only for a text just
     /// made: nobody else holds it yet.
-    fn read_at(self, stamp: ReadStamp) -> Self {
-        Self(self.0.map(|stored| match Arc::try_unwrap(stored) {
-            Ok(stored) => Arc::new(StoredText { read_from: stamp.0, ..stored }),
-            Err(shared) => shared,
-        }))
+    fn read_at(mut self, stamp: ReadStamp) -> Self {
+        if let Some(stored) = self.0.as_mut().and_then(Arc::get_mut) {
+            stored.read_from = stamp.0;
+        }
+        self
     }
 
     fn unpacked(&self) -> usize {
@@ -463,18 +463,22 @@ fn references_without_the_tag(entry: &TagEntry, game: Option<GameId>) -> Result<
 /// one), at background priority. `each` is called on the calling thread in
 /// list order (a search is cut at its cap by order), with the error of a tag
 /// that did not read, or whose read crashed; returning `Break` or setting
-/// `stop` ends the pass.
-pub fn scan_rows(
+/// `stop` ends the pass. `entry_at` lets a pass borrow a subset of a shared
+/// catalogue in any order without copying its entries.
+pub fn scan_rows<'a>(
     tags: &TagKit,
     source: &TagSource,
-    entries: &[TagEntry],
+    (count, entry_at): (usize, impl Fn(usize) -> &'a TagEntry + Sync),
     parts: RowParts,
     stop: &AtomicBool,
     progress: &(dyn Fn(usize, usize) + Sync),
     each: &mut dyn FnMut(usize, Result<KitTagRow>) -> ControlFlow<()>,
 ) {
-    let read = |entry: &TagEntry| catch_row_read(entry, || read_row(tags, source, entry, parts));
-    scan_entries(entries, stop, progress, &read, each);
+    let read = |at| {
+        let entry = entry_at(at);
+        catch_row_read(entry, || read_row(tags, source, entry, parts))
+    };
+    ordered_pass(count, stop, progress, &read, each);
 }
 
 pub(crate) fn scan_stamped_rows(
@@ -486,12 +490,25 @@ pub(crate) fn scan_stamped_rows(
     progress: &(dyn Fn(usize, usize) + Sync),
     each: &mut dyn FnMut(usize, ReadStamp, Result<KitTagRow>) -> ControlFlow<()>,
 ) {
-    let read = |entry: &TagEntry| {
+    scan_stamped_rows_by(tags, source, (entries.len(), |at| &entries[at]), parts, stop, progress, each);
+}
+
+pub(crate) fn scan_stamped_rows_by<'a>(
+    tags: &TagKit,
+    source: &TagSource,
+    (count, entry_at): (usize, impl Fn(usize) -> &'a TagEntry + Sync),
+    parts: RowParts,
+    stop: &AtomicBool,
+    progress: &(dyn Fn(usize, usize) + Sync),
+    each: &mut dyn FnMut(usize, ReadStamp, Result<KitTagRow>) -> ControlFlow<()>,
+) {
+    let read = |at: usize| {
+        let entry = entry_at(at);
         let stamp = ReadStamp::take(entry);
         let row = catch_row_read(entry, || read_row_at(tags, source, entry, parts, stamp));
         (stamp, row)
     };
-    scan_entries(entries, stop, progress, &read, &mut |at, (stamp, row)| each(at, stamp, row));
+    ordered_pass(count, stop, progress, &read, &mut |at, (stamp, row)| each(at, stamp, row));
 }
 
 fn catch_row_read(entry: &TagEntry, read: impl FnOnce() -> Result<KitTagRow>) -> Result<KitTagRow> {
@@ -664,6 +681,38 @@ mod tests {
         }
         assert_eq!(DeflatedText::text_of_blob(&[1, 2, 3]), None);
         assert!(!DeflatedText::default().is_read() && DeflatedText::of("").is_read());
+    }
+
+    #[test]
+    fn a_row_pass_reads_a_borrowed_subset_in_the_order_requested() {
+        let missing = |name: &str| {
+            let key = format!("<no kit root>/{name}");
+            crate::core::test_kits::loose_entry(&key, name, group(*b"hlmt"), Some("model"))
+        };
+        let mut unsaved = missing("unsaved.model");
+        unsaved.location = TagEntryLocation::NewContainer {
+            template: crate::core::source::NewContainerTemplate::Derived { group: "model".to_owned() },
+            package: "/Game/Tags/unsaved-model".to_owned(),
+            group_tag: unsaved.group_tag,
+        };
+        let entries = [missing("missing.model"), missing("skipped.model"), unsaved];
+        let source = TagSource::LooseFolder {
+            root: "<no kit root>".into(),
+            game: None,
+            definitions_root: Default::default(),
+        };
+        let tags = TagKit::of_source(&source, std::path::Path::new(""));
+        let places = [2, 0];
+        let mut seen = Vec::new();
+        scan_rows(
+            &tags, &source, (places.len(), |at| &entries[places[at]]),
+            RowParts { references: true, values: false }, &AtomicBool::new(false), &|_, _| {},
+            &mut |at, row| {
+                seen.push((at, row.is_ok()));
+                ControlFlow::Continue(())
+            },
+        );
+        assert_eq!(seen, [(0, true), (1, false)]);
     }
 
     /// The groups whose tags are mostly payload are left out in every game

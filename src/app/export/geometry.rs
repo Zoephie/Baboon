@@ -733,6 +733,9 @@ pub(in crate::app) fn render_model_prefers_ass(tag: &TagFile) -> bool {
 /// cache- and classic-aware loader.
 struct SourceResolver<'a> {
     source: &'a TagSource,
+    // A graph already read by animation export. Resolving its owning model
+    // leads back here; for a cache tag that otherwise repeats hydration.
+    selected_graph: Option<(&'a TagEntry, &'a TagFile)>,
     /// The kit's shader collections, when the export writes structure BSPs
     /// (see [`kit_shader_collections`]).
     shaders: Option<blam_tags::shader_collections::ShaderCollections>,
@@ -740,7 +743,24 @@ struct SourceResolver<'a> {
 
 impl<'a> SourceResolver<'a> {
     fn new(source: &'a TagSource) -> Self {
-        Self { source, shaders: None }
+        Self { source, selected_graph: None, shaders: None }
+    }
+
+    fn mounted_graph(&self, group: u32, reference: &str) -> Option<&TagFile> {
+        let (entry, graph) = self.selected_graph?;
+        let (TagSource::MonolithicCache { cache, .. }, TagEntryLocation::Monolithic { name, group_tag }) =
+            (self.source, &entry.location)
+        else {
+            return None;
+        };
+        if group != *group_tag {
+            return None;
+        }
+        // Match what each read would find, including caches with two entries
+        // whose names differ only by case. Only the store normalizes slashes.
+        let selected = cache.find_tag(group, &name.replace('/', "\\"))?;
+        let requested = cache.find_tag(group, reference)?;
+        std::ptr::eq(selected, requested).then_some(graph)
     }
 }
 
@@ -751,6 +771,11 @@ impl blam_tags::extract::TagResolver for SourceResolver<'_> {
         group_ext: &str,
         group_tag: u32,
     ) -> Result<TagFile, blam_tags::extract::ExtractError> {
+        if let Some(graph) = self.mounted_graph(group_tag, reference) {
+            // The engine resolver takes ownership. A clone shares the tag's
+            // payloads and layout and needs no partition read.
+            return Ok(graph.clone());
+        }
         load_referenced_tag_from_source(self.source, reference, group_ext, group_tag.to_be_bytes())
             .map_err(|error| blam_tags::extract::ExtractError::resolve(error.to_string()))
     }
@@ -850,7 +875,6 @@ pub(in crate::app) fn extract_animations_for_entry(
     target: Game,
 ) -> anyhow::Result<String> {
     let tag = read_entry_shared(source, entry)?;
-    let resolver = SourceResolver::new(source);
     let stem = tag_file_stem(entry);
     // A graph extracted on its own names no render_model, so its rest pose can
     // only come from `additional node data` — the denormalised copy inside the
@@ -858,6 +882,10 @@ pub(in crate::app) fn extract_animations_for_entry(
     // with every bone at identity. Hand the extractor the owning `.model`
     // instead, exactly as if the model had been the selected tag.
     let owner = animation_graph_owner(source, entry, &tag);
+    let resolver = SourceResolver {
+        selected_graph: owner.as_ref().map(|_| (entry, tag.as_ref())),
+        ..SourceResolver::new(source)
+    };
     let input = owner.as_ref().unwrap_or(&tag);
     let summary =
         blam_tags::extract::animation::animations_to_dir(input, &resolver, output, &stem, target)?;
@@ -965,6 +993,33 @@ mod tests {
     use crate::app::export::{extract_animations_for_entry, extract_geometry_for_entry};
     use crate::core::document::apply::{add_block_element, apply_field_edit};
     use crate::core::game::GameId;
+
+    #[test]
+    fn a_mounted_animation_resolver_reuses_only_the_selected_graph() {
+        let Some(root) = std::env::var_os("BABOON_REACH_X360_CACHE").map(PathBuf::from) else {
+            return;
+        };
+        let index = root.join("blob_index.dat");
+        if !index.is_file() {
+            return;
+        }
+        let definitions = crate::core::test_kits::definitions();
+        let names = TagNameIndex::load_from_definitions(definitions);
+        let loaded = crate::core::source::load_monolithic_blob_index(&index, &names).unwrap();
+        let group = u32::from_be_bytes(*b"jmad");
+        let (entry, graph) = loaded.entries.iter().filter(|entry| entry.group_tag == group)
+            .find_map(|entry| read_entry_shared(&loaded.source, entry).ok().map(|graph| (entry, graph)))
+            .expect("the cache has a readable animation graph");
+        let TagEntryLocation::Monolithic { name, .. } = &entry.location else { unreachable!() };
+        let resolver = SourceResolver {
+            selected_graph: Some((entry, &graph)),
+            ..SourceResolver::new(&loaded.source)
+        };
+
+        assert!(std::ptr::eq(resolver.mounted_graph(group, name).unwrap(), graph.as_ref()));
+        assert!(resolver.mounted_graph(group, "not_the_selected_graph").is_none());
+        assert!(resolver.mounted_graph(u32::from_be_bytes(*b"hlmt"), name).is_none());
+    }
 
     /// A loose kit's export names a shader only a named collection reaches
     /// `<collection> <name>`, which is what tool re-imports to that shader;

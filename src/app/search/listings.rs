@@ -83,16 +83,19 @@ impl Baboon {
         spawn_pass("reading tags for a listing", stop, move |stop| {
             let mut answer = answer;
             let (mut found, mut unreadable) = (found, 0);
-            let read: Vec<TagEntry> = unread.iter().map(|&place| entries[place].clone()).collect();
-            scan_rows(&tags, &source, &read, VALUES_ONLY, stop, &|_, _| {}, &mut |at, row| {
-                let row = row.map(|row| row.values);
-                match &row {
-                    Ok(values) => found.push((unread[at], values.facts.clone())),
-                    Err(_) => unreadable += 1,
-                }
-                answer.end.take(&read[at].key, row);
-                ControlFlow::Continue(())
-            });
+            scan_rows(
+                &tags, &source, (unread.len(), |at| &entries[unread[at]]),
+                VALUES_ONLY, stop, &|_, _| {}, &mut |at, row| {
+                    let place = unread[at];
+                    let row = row.map(|row| row.values);
+                    match &row {
+                        Ok(values) => found.push((place, values.facts.clone())),
+                        Err(_) => unreadable += 1,
+                    }
+                    answer.end.take(&entries[place].key, row);
+                    ControlFlow::Continue(())
+                },
+            );
             // Stopped, it read a part of them: that is not the listing.
             if !stop.load(Ordering::Relaxed) {
                 // What was known and what was read, in the list's order again.

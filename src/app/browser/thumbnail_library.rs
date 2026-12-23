@@ -384,13 +384,13 @@ pub(super) fn asset_grid_order(
     {
         return order;
     }
+    let prefix = crate::core::source::folder_prefix(&pane.rel_path);
     let mut order: Vec<usize> = entries
         .iter()
         .enumerate()
         .filter(|(_, entry)| {
-            crate::core::source::entry_is_beneath_folder(entry, &pane.rel_path)
-                && ((pane.asset_bitmaps && Bitmaps::lists(entry))
-                    || (pane.asset_models && Models::lists(entry)))
+            ((pane.asset_bitmaps && Bitmaps::lists(entry)) || (pane.asset_models && Models::lists(entry)))
+                && crate::core::source::entry_beneath_prefix(entry, &prefix)
         })
         .map(|(index, _)| index)
         .collect();
@@ -438,12 +438,12 @@ pub(in crate::app) fn draw_folder_asset_grid(
 ) {
     let AssetGridRows { entries, signature: entries_signature } = rows;
     let AssetLibraries { bitmaps, models } = libraries;
-    let order = asset_grid_order(ui, cx.model.kits[kit_index].id, pane_key, pane, entries, entries_signature);
-    let visible: Vec<&TagEntry> = order.iter().map(|&index| &entries[index]).collect();
+    let kit = cx.model.kits[kit_index].id;
+    let order = asset_grid_order(ui, kit, pane_key, pane, entries, entries_signature);
     // In place, and pruned only when the rows are a new list: cloning the
     // selection out and publishing it again cost a copy of every selected
     // key, and the prune a set of every row, each frame.
-    let rows = asset_grid_rows(ui, pane_key, &order, &visible);
+    let rows = asset_grid_rows(ui, kit, pane_key, &order, entries);
     update_multi(ui, |state| {
         state.assets = true;
         if !Arc::ptr_eq(&state.selection.rows, &rows) {
@@ -456,7 +456,7 @@ pub(in crate::app) fn draw_folder_asset_grid(
         .source
         .as_ref()
         .and_then(|source| source.game);
-    if visible.is_empty() {
+    if order.is_empty() {
         ui.label(RichText::new("No matching assets in this folder").color(subtle_dark()));
         return;
     }
@@ -472,24 +472,29 @@ pub(in crate::app) fn draw_folder_asset_grid(
     let height = cell + CELL_CAPTION + CELL_GAP;
     if browser_navigation_building(ui) {
         browser_navigation_columns(ui, columns, height);
-        for entry in &visible {
+        for &index in order.iter() {
+            let entry = &entries[index];
             register_browser_navigation(ui, &entry.key, browser_asset_navigation_id(ui, &entry.key));
             register_browser_name(ui,&entry.key,tag_path::name(&entry.display_path));
         }
     }
     let mut scroll = ScrollArea::vertical().id_salt(("folder_assets", pane_key)).auto_shrink([false, false]);
     if let Some((key, _)) = browser_navigation_target(ui)
-        && let Some(index) = visible.iter().position(|entry| entry.key == key)
+        && let Some(index) = order.iter().position(|&index| entries[index].key == key)
     {
         scroll = scroll.vertical_scroll_offset(asset_grid_scroll_offset(index, columns, height));
     }
+    let row_count = order.len().div_ceil(columns);
     scroll
-        .show_rows(ui, row_stride_sans_spacing(ui, height), visible.len().div_ceil(columns), |ui, rows| {
-            let at_end = rows.end == visible.len().div_ceil(columns);
+        .show_rows(ui, row_stride_sans_spacing(ui, height), row_count, |ui, rows| {
+            let at_end = rows.end == row_count;
             ui.spacing_mut().item_spacing = Vec2::new(CELL_GAP, 0.0);
             for row in rows {
                 ui.horizontal(|ui| {
-                    for entry in visible.iter().skip(row * columns).take(columns) {
+                    let start = row * columns;
+                    let end = (start + columns).min(order.len());
+                    for &index in &order[start..end] {
+                        let entry = &entries[index];
                         let cell_action = if Bitmaps::lists(entry) {
                             draw_thumbnail_entry(ui, pictures, bitmaps, entry, cell, CellKind::Mixed { game })
                                 .map(|action| (Bitmaps::LIBRARY, action))
@@ -526,21 +531,25 @@ pub(in crate::app) fn draw_folder_asset_grid(
 /// cache holds `order` itself, so its address cannot be reused by another.
 fn asset_grid_rows(
     ui: &Ui,
+    kit: KitId,
     pane_key: &str,
     order: &Arc<[usize]>,
-    visible: &[&TagEntry],
+    entries: &[TagEntry],
 ) -> Arc<Vec<(String, String)>> {
     type Cached = (Arc<[usize]>, Arc<Vec<(String, String)>>);
-    let id = egui::Id::unique(("asset_grid_rows", pane_key));
+    let id = egui::Id::unique(("asset_grid_rows", kit, pane_key));
     if let Some((cached, rows)) = ui.data(|data| data.get_temp::<Cached>(id))
         && Arc::ptr_eq(&cached, order)
     {
         return rows;
     }
     let rows: Arc<Vec<(String, String)>> = Arc::new(
-        visible
+        order
             .iter()
-            .map(|entry| (entry.key.clone(), tag_path::name(&entry.display_path).into()))
+            .map(|&index| {
+                let entry = &entries[index];
+                (entry.key.clone(), tag_path::name(&entry.display_path).into())
+            })
             .collect(),
     );
     ui.data_mut(|data| data.insert_temp::<Cached>(id, (Arc::clone(order), Arc::clone(&rows))));
@@ -1190,6 +1199,44 @@ mod tests {
         let mine = grid(KitId(0), Some(7));
         let _theirs = grid(KitId(1), Some(8));
         assert!(std::sync::Arc::ptr_eq(&mine, &grid(KitId(0), Some(7))), "still this kit's");
+    }
+
+    #[test]
+    fn asset_order_splits_the_folder_once_only_on_a_cache_miss() {
+        let entries: Vec<_> = (0..200)
+            .map(|index| loose_entry(&format!("objects\\brute\\{index}.bitmap"), *b"bitm"))
+            .collect();
+        let ctx = egui::Context::default();
+        let pane = folder_pane();
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            let before = crate::core::source::folder_splits();
+            let first = asset_grid_order(ui, KitId(0), "counted", &pane, &entries, Some(1));
+            assert_eq!(first.len(), entries.len());
+            assert_eq!(crate::core::source::folder_splits() - before, 1);
+            let again = asset_grid_order(ui, KitId(0), "counted", &pane, &entries, Some(1));
+            assert!(Arc::ptr_eq(&first, &again));
+            assert_eq!(crate::core::source::folder_splits() - before, 1);
+        });
+    }
+
+    #[test]
+    fn asset_selection_rows_follow_sorted_indices_and_cache_per_kit() {
+        let ctx = egui::Context::default();
+        let first = [loose_entry(r"objects\other\skip.bitmap", *b"bitm"),
+                     loose_entry(r"objects\brute\first.bitmap", *b"bitm"),
+                     loose_entry(r"objects\brute\second.bitmap", *b"bitm")];
+        let second = [loose_entry(r"objects\brute\another.bitmap", *b"bitm")];
+        let first_order: Arc<[usize]> = Arc::from([2, 1]);
+        let second_order: Arc<[usize]> = Arc::from([0]);
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            let mine = asset_grid_rows(ui, KitId(0), "selected", &first_order, &first);
+            let theirs = asset_grid_rows(ui, KitId(1), "selected", &second_order, &second);
+            assert_eq!(mine.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+                [first[2].key.as_str(), first[1].key.as_str()]);
+            assert_eq!(theirs[0].0, second[0].key);
+            let again = asset_grid_rows(ui, KitId(0), "selected", &first_order, &first);
+            assert!(Arc::ptr_eq(&mine, &again));
+        });
     }
 
     /// The Asset Browser grid shows only what is beneath its folder, of the

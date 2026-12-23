@@ -6,6 +6,7 @@
 //! owns only the job itself and the shape of what it reports.
 
 use super::*;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, VecDeque};
 
 use std::fmt::Write as _;
@@ -405,9 +406,9 @@ pub(in crate::app) fn run_id(cancel: &Arc<AtomicBool>) -> usize {
 }
 
 /// What a run's scan found: the tags it starts from.
-struct ConversionScan {
+struct ConversionScan<'a> {
     /// The seed entries, sorted by key.
-    entries: Vec<TagEntry>,
+    entries: Vec<Cow<'a, TagEntry>>,
     /// The files that were not tags.
     ignored_files: Vec<String>,
     /// A row for each file that could not be identified.
@@ -423,10 +424,10 @@ type Landing = Result<(u32, String), String>;
 /// Returns the seed entries, the files that were not tags, and a row for each
 /// one that could not be identified — those are reported rather than fatal,
 /// because one unreadable file in a kit should not cost the other 96,000.
-fn scan_folder_conversion_source(
-    job: &FolderConversionJob,
+fn scan_folder_conversion_source<'a>(
+    job: &'a FolderConversionJob,
     tx: &Sender<WorkerMessage>,
-) -> Result<ConversionScan, String> {
+) -> Result<ConversionScan<'a>, String> {
     let mut entries = Vec::new();
     let mut ignored_files = Vec::new();
     let mut scan_failures = Vec::new();
@@ -452,7 +453,7 @@ fn scan_folder_conversion_source(
             for (index, path) in disk_paths.iter().enumerate() {
                 let display = tag_path::relative_tag_path(path.strip_prefix(root).unwrap_or(path));
                 match loose_file_entry(root, path, &job.names) {
-                    Ok(Some(entry)) => entries.push(entry),
+                    Ok(Some(entry)) => entries.push(Cow::Owned(entry)),
                     Ok(None) => ignored_files.push(display.clone()),
                     Err(error) => scan_failures.push(FolderConversionFileResult {
                         source: display.clone(),
@@ -493,7 +494,7 @@ fn scan_folder_conversion_source(
                         CacheSeed::Folder => cache_entry_is_under(entry, prefix),
                         CacheSeed::Keys(keys) => keys.contains(&entry.key),
                     })
-                    .cloned(),
+                    .map(Cow::Borrowed),
             );
             send_folder_conversion_progress(
                 tx,
@@ -555,7 +556,7 @@ pub(in crate::app) fn run_folder_conversion_job(
         return Err("Folder conversion destination escapes the target tags folder".to_owned());
     }
 
-    let ConversionScan { entries, ignored_files, failures: scan_failures } = scan_folder_conversion_source(job, tx)?;
+    let ConversionScan { mut entries, ignored_files, failures: scan_failures } = scan_folder_conversion_source(job, tx)?;
 
     let definitions_root = locate_definitions_root();
     let source_groups = GameTagIndex::load(&definitions_root, job.source_game.as_str())?;
@@ -624,35 +625,21 @@ pub(in crate::app) fn run_folder_conversion_job(
         }
     }
 
-    // The index a reference resolves through. Built for a cache run whatever
-    // it converts, because working out what the run left behind needs it.
-    // Borrows the job's shared entry list rather than copying every entry.
-    let by_key: HashMap<String, &TagEntry> = match &job.scope {
-        FolderConversionScope::CacheSubtree { entries: all, .. } => all
-            .iter()
-            .filter_map(|entry| match &entry.location {
-                TagEntryLocation::Monolithic { name, group_tag } => {
-                    Some((folded_cache_key(*group_tag, name), entry))
-                }
-                _ => None,
-            })
-            .collect(),
-        _ => HashMap::new(),
-    };
-    let mut queue: VecDeque<TagEntry> = entries
-        .into_iter()
-        .filter(|entry| {
-            job.only
-                .as_ref()
-                .is_none_or(|only| only.contains(&entry.key))
-        })
-        .collect();
-    let converting: HashSet<String> = queue.iter().map(|entry| entry.key.clone()).collect();
+    if let Some(only) = &job.only {
+        entries.retain(|entry| only.contains(&entry.key));
+    }
     // What the converted tags turned out to need, gathered as they are read
     // so nothing is parsed twice for it.
     let wants_outside_report = matches!(job.scope, FolderConversionScope::CacheSubtree { .. });
+    let converting: HashSet<&str> = entries
+        .iter()
+        .filter_map(|entry| match *entry {
+            Cow::Borrowed(entry) => Some(entry.key.as_str()),
+            Cow::Owned(_) => None,
+        })
+        .collect();
     let mut reached: Vec<TagDependency> = Vec::new();
-    let selected = queue.len();
+    let selected = entries.len();
 
     let mut report = FolderConversionReport {
         source_root,
@@ -672,7 +659,6 @@ pub(in crate::app) fn run_folder_conversion_job(
     let mut held_back: Vec<FolderConversionHeldBack> = Vec::new();
     let mut converted = 0;
     let mut failed = report.files.len();
-    let mut processed = 0;
     let mut claimed_outputs = HashSet::<String>::new();
     let run = RunCtx {
         job,
@@ -682,16 +668,12 @@ pub(in crate::app) fn run_folder_conversion_job(
         destination_counts: &destination_counts,
         wants_outside_report,
     };
-    while let Some(entry) = queue.pop_front() {
+    for (index, entry) in entries.into_iter().enumerate() {
         if job.cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
             break;
         }
-        let source_label = entry.display_path.clone();
-        // Filled by the closure below whether the tag converted or not: a tag
-        // that failed, and a tag held back pending an answer, both still name
-        // the tags they need, and the held-back one may yet be accepted.
-        let mut discovered: Vec<TagDependency> = Vec::new();
+        let source_label = &entry.display_path;
         let landed = landing_group_for(
             &entry,
             &source_groups,
@@ -713,7 +695,7 @@ pub(in crate::app) fn run_folder_conversion_job(
                 &mut claimed_outputs,
                 &entry,
                 destination,
-                &mut discovered,
+                &mut reached,
             )
         }))
         .unwrap_or_else(|payload| {
@@ -729,12 +711,8 @@ pub(in crate::app) fn run_folder_conversion_job(
             Err(format!("Conversion panicked: {detail}"))
         });
 
-        // Banked, not acted on. What this tag needs is part of the answer the
-        // run reports at the end, and a tag that refused to convert still
-        // names what it would have needed.
-        reached.append(&mut discovered);
-        processed += 1;
-        let total = processed + queue.len();
+        let processed = index + 1;
+        let total = selected;
 
         let file_result = match result {
             Ok(FileOutcome::Written(result)) => {
@@ -760,13 +738,15 @@ pub(in crate::app) fn run_folder_conversion_job(
                     source: source_label.clone(),
                     losses,
                 });
-                send_folder_conversion_progress(
-                    tx,
-                    job,
-                    "Converting tags",
-                    &source_label,
-                    ConversionCounts { processed, total, converted, failed },
-                );
+                if processed == 1 || starts_a_new_percent(processed, total) {
+                    send_folder_conversion_progress(
+                        tx,
+                        job,
+                        "Converting tags",
+                        source_label,
+                        ConversionCounts { processed, total, converted, failed },
+                    );
+                }
                 continue;
             }
             Err(error) => {
@@ -799,15 +779,30 @@ pub(in crate::app) fn run_folder_conversion_job(
             file_result.source, file_result.detail
         )));
         report.files.push(file_result);
-        send_folder_conversion_progress(
-            tx,
-            job,
-            "Converting tags",
-            &source_label,
-            ConversionCounts { processed, total, converted, failed },
-        );
+        if processed == 1 || starts_a_new_percent(processed, total) {
+            send_folder_conversion_progress(
+                tx,
+                job,
+                "Converting tags",
+                source_label,
+                ConversionCounts { processed, total, converted, failed },
+            );
+        }
     }
-    if wants_outside_report && !report.cancelled {
+    if let FolderConversionScope::CacheSubtree { entries: all, .. } = &job.scope
+        && !report.cancelled
+        && !reached.is_empty()
+    {
+        // Build the lookup only for a run that reached the outside walk.
+        let by_key = all
+            .iter()
+            .filter_map(|entry| match &entry.location {
+                TagEntryLocation::Monolithic { name, group_tag } => {
+                    Some((folded_cache_key(*group_tag, name), entry))
+                }
+                _ => None,
+            })
+            .collect();
         let (outside, unresolved, cancelled) = discover_outside_references(
             job,
             OutsideWalk {
@@ -817,7 +812,7 @@ pub(in crate::app) fn run_folder_conversion_job(
                 source_groups: &source_groups,
                 definitions_root: &definitions_root,
             },
-            std::mem::take(&mut reached),
+            reached,
             &mut landing_groups,
             tx,
         );
@@ -887,19 +882,21 @@ fn convert_one(
             output.display()
         ));
     }
-    let source_tag = read_entry(&run.job.source, entry)
+    let source_tag = crate::core::source::read_entry_scan(&run.job.source, entry)
         .map_err(|error| format!("Could not read source tag: {error:#}"))?;
     if run.wants_outside_report {
         discovered.extend(crate::core::source::TagDependencies::of_tag(source_tag.root()));
     }
-    let mut draft = match convert_tag_outcome(
+    let outcome = convert_tag_outcome(
         &source_tag,
         run.job.source_game,
         run.job.target_game,
         run.definitions_root,
         run.kit_roots,
         templates,
-    ) {
+    );
+    drop(source_tag);
+    let mut draft = match outcome {
         ConversionOutcome::Clean(draft) => *draft,
         // Converts, but gives up audited data. Nothing is written until
         // somebody has seen what goes and said to go ahead.
@@ -928,16 +925,10 @@ fn convert_one(
         run.target_tags_root,
         &dependency_schema,
     )?;
-    let companion_outputs = prepared
-        .companions
-        .iter()
-        .map(|(path, _)| path.clone())
-        .collect::<Vec<_>>();
     let all_outputs = std::iter::once(&output)
-        .chain(companion_outputs.iter())
-        .collect::<Vec<_>>();
+        .chain(prepared.companions.iter().map(|(path, _)| path));
     let mut local_outputs = HashSet::new();
-    for path in &all_outputs {
+    for path in all_outputs.clone() {
         let key = normalize_conversion_path(path)
             .to_string_lossy()
             .to_ascii_lowercase();
@@ -953,11 +944,11 @@ fn convert_one(
     // would land as: a companion left behind while its tag is replaced
     // is a pair that no longer agrees.
     if !run.job.replace.allows(&entry.key)
-        && let Some(existing) = all_outputs.iter().find(|path| path.exists())
+        && let Some(existing) = all_outputs.clone().find(|path| path.exists())
     {
-        return Ok(FileOutcome::Kept((*existing).clone()));
+        return Ok(FileOutcome::Kept(existing.clone()));
     }
-    let overwritten = all_outputs.iter().any(|path| path.exists());
+    let overwritten = all_outputs.clone().any(|path| path.exists());
     let native_layout_template = draft.native_layout_template.clone();
     let route = draft.route.clone();
     let left_behind = left_behind(&draft.report);
@@ -975,7 +966,7 @@ fn convert_one(
             format!("{kind}: {} — {}", issue.path, issue.message)
         })
         .collect::<Vec<_>>();
-    for path in &all_outputs {
+    for path in all_outputs {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| {
                 format!("Could not create {}: {error}", parent.display())
@@ -1022,15 +1013,14 @@ fn convert_one(
         detail.push_str(" | ");
         detail.push_str(&conversion_details.join("; "));
     }
-    if !companion_outputs.is_empty() {
+    if !prepared.companions.is_empty() {
         detail.push_str(" | generated companions: ");
-        detail.push_str(
-            &companion_outputs
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
+        for (index, (path, _)) in prepared.companions.iter().enumerate() {
+            if index > 0 {
+                detail.push_str(", ");
+            }
+            let _ = write!(detail, "{}", path.display());
+        }
     }
     Ok(FileOutcome::Written(FolderConversionFileResult {
         source: entry.display_path.clone(),
@@ -1049,7 +1039,7 @@ fn convert_one(
 #[derive(Clone, Copy)]
 struct OutsideWalk<'a> {
     by_key: &'a HashMap<String, &'a TagEntry>,
-    converted: &'a HashSet<String>,
+    converted: &'a HashSet<&'a str>,
     destination_root: &'a Path,
     source_groups: &'a GameTagIndex,
     definitions_root: &'a Path,
@@ -1081,7 +1071,7 @@ fn discover_outside_references(
     let mut cancelled = false;
     let mut found: Vec<OutsideReference> = Vec::new();
     // The tags this run converts count as seen without copying their set.
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen = HashSet::new();
     let mut queue: VecDeque<TagDependency> = seed_refs.into();
     while let Some(reference) = queue.pop_front() {
         if job.cancel.load(Ordering::Relaxed) {
@@ -1100,7 +1090,7 @@ fn discover_outside_references(
             ));
             continue;
         };
-        if converted.contains(&entry.key) || !seen.insert(entry.key.clone()) {
+        if converted.contains(entry.key.as_str()) || !seen.insert(entry.key.as_str()) {
             continue;
         }
         // Already in the kit, from an earlier run or from the kit's own tags.
@@ -1126,12 +1116,8 @@ fn discover_outside_references(
         // what *it* needs is part of the same answer.
         // One that cannot be read ends the walk down its branch, and the count
         // is short by whatever it needs, so it is named with the rest.
-        match read_entry(&job.source, entry) {
-            Ok(tag) => {
-                let mut refs = Vec::new();
-                refs.extend(crate::core::source::TagDependencies::of_tag(tag.root()));
-                queue.extend(refs);
-            }
+        match crate::core::source::read_entry_scan(&job.source, entry) {
+            Ok(tag) => queue.extend(crate::core::source::TagDependencies::of_tag(tag.root())),
             Err(error) => {
                 unresolved.insert(format!(
                     "{} (could not be read, so what it references is not counted: {error:#})",
@@ -2251,31 +2237,31 @@ mod tests {
 
         let run = |seed: CacheSeed| {
             let (tx, _rx) = mpsc::channel();
-            run_folder_conversion_job(
-                &FolderConversionJob {
-                    source: loaded.source.clone(),
-                    names: names.clone(),
-                    scope: FolderConversionScope::CacheSubtree {
-                        destination: CacheDestination::OwnPath,
-                        prefix: prefix.clone(),
-                        entries: loaded.entries.shared(),
-                        seed,
-                    },
-                    // The pair the byte order makes real. See
-                    // `blam_tags::convert::analyze_conversion_inner`.
-                    source_game: GameId::HaloReach,
-                    target_game: GameId::HaloReach,
-                    target_tags_root: target_tags.clone(),
-                    templates_root: templates_root.clone(),
-                    kit_roots: HashMap::new(),
-                    accept_loss: false,
-                    replace: ReplacePolicy::Always,
-                    only: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
+            let job = FolderConversionJob {
+                source: loaded.source.clone(),
+                names: names.clone(),
+                scope: FolderConversionScope::CacheSubtree {
+                    destination: CacheDestination::OwnPath,
+                    prefix: prefix.clone(),
+                    entries: loaded.entries.shared(),
+                    seed,
                 },
-                &tx,
-            )
-            .unwrap()
+                // The pair the byte order makes real. See
+                // `blam_tags::convert::analyze_conversion_inner`.
+                source_game: GameId::HaloReach,
+                target_game: GameId::HaloReach,
+                target_tags_root: target_tags.clone(),
+                templates_root: templates_root.clone(),
+                kit_roots: HashMap::new(),
+                accept_loss: false,
+                replace: ReplacePolicy::Always,
+                only: None,
+                cancel: Arc::new(AtomicBool::new(false)),
+            };
+            let scan = scan_folder_conversion_source(&job, &tx).unwrap();
+            assert!(scan.entries.iter().all(|entry| matches!(entry, Cow::Borrowed(_))));
+            drop(scan);
+            run_folder_conversion_job(&job, &tx).unwrap()
         };
 
         let report = run(CacheSeed::Folder);

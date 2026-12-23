@@ -3,7 +3,6 @@
 
 use super::*;
 
-use std::borrow::Cow;
 use std::ops::ControlFlow;
 
 use blam_sim::tag_files::TagKit;
@@ -11,7 +10,7 @@ use blam_sim::tag_files::TagKit;
 use crate::app::kits::ScanCancel;
 use crate::app::ui_kit::pace;
 use crate::core::document::ContentStamp;
-use crate::core::source::rows::{RowParts, scan_stamped_rows};
+use crate::core::source::rows::{RowParts, scan_stamped_rows_by};
 use crate::core::source::{ReadStamp, load_reverse_dependency_index_for_build, read_entry_scan, save_reference_rows};
 
 /// The undo step a fix makes.
@@ -359,21 +358,21 @@ impl Baboon {
 /// `known` holds references that are up to date already; only the other tags
 /// are read. `progress` hears how many of all entries are done, and of how
 /// many.
-fn build_reference_index(
+fn build_reference_index<'a>(
     tags: &TagKit,
     source: &TagSource,
-    entries: &[TagEntry],
+    entries: &'a [TagEntry],
     known: Option<TagDependencies>,
     stop: &AtomicBool,
     progress: &(dyn Fn(usize, usize) + Sync),
-) -> (TagDependencies, usize, Vec<(TagEntry, ReadStamp)>) {
+) -> (TagDependencies, usize, Vec<(&'a TagEntry, ReadStamp)>) {
     if stop.load(Ordering::Relaxed) {
         return (TagDependencies::default(), entries.len(), Vec::new());
     }
     let total = entries.len();
     let mut index = known.unwrap_or_default();
-    let unread: Cow<'_, [TagEntry]> = if index.is_empty() {
-        Cow::Borrowed(entries)
+    let unread: Option<Vec<&TagEntry>> = if index.is_empty() {
+        None
     } else {
         let listed: HashSet<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
         let gone: Vec<String> =
@@ -381,33 +380,35 @@ fn build_reference_index(
         for key in &gone {
             index.clear_tag(key);
         }
-        Cow::Owned(entries.iter().filter(|entry| !index.contains_tag(&entry.key)).cloned().collect())
+        Some(entries.iter().filter(|entry| !index.contains_tag(&entry.key)).collect())
     };
-    let done_before = total - unread.len();
-    let mut read = Vec::with_capacity(unread.len());
+    let unread_count = unread.as_ref().map_or(total, Vec::len);
+    let entry_at = |at: usize| unread.as_ref().map_or_else(|| &entries[at], |unread| unread[at]);
+    let done_before = total - unread_count;
+    let mut read = Vec::with_capacity(unread_count);
     let mut stamps = Vec::new();
     let loose = source.is_loose_folder();
-    scan_stamped_rows(
+    scan_stamped_rows_by(
         tags,
         source,
-        &unread,
+        (unread_count, entry_at),
         RowParts { references: true, values: false },
         stop,
         &|processed, _| progress(done_before + processed, total),
         &mut |at, stamp, row| {
-            let entry = &unread[at];
+            let entry = entry_at(at);
             if let Ok(row) = row
                 && (!loose || stamp.still_current(entry))
             {
                 read.push((entry.key.clone(), row.references));
                 if loose {
-                    stamps.push((entry.clone(), stamp));
+                    stamps.push((entry, stamp));
                 }
             }
             ControlFlow::Continue(())
         },
     );
-    let missing = unread.len() - read.len();
+    let missing = unread_count - read.len();
     index.set_many(read);
     (index, missing, stamps)
 }
@@ -818,16 +819,19 @@ pub(in crate::app) mod tests {
         known.set_tag_dependencies(known_entry.key.clone(), [dependency.clone()]);
         known.set_tag_dependencies("file:objects\\gone.model".to_owned(), [dependency]);
         let tags = TagKit::of_source(&source, Path::new(""));
+        let entries = [known_entry, unread_entry];
+        let progress = std::sync::Mutex::new(Vec::new());
         let (index, missing, _) = build_reference_index(
             &tags,
             &source,
-            &[known_entry.clone(), unread_entry],
+            &entries,
             Some(known),
             &AtomicBool::new(false),
-            &|_, _| {},
+            &|done, total| progress.lock().unwrap().push((done, total)),
         );
         assert_eq!(missing, 1, "only the tag without saved references was read");
-        assert_eq!(index.dependents_for(bitmap, "bitmaps\\shared").to_vec(), [known_entry.key]);
+        assert_eq!(progress.into_inner().unwrap(), [(2, 2)]);
+        assert_eq!(index.dependents_for(bitmap, "bitmaps\\shared").to_vec(), [entries[0].key.as_str()]);
     }
 
     pub(in crate::app) fn entry(display_path: &str, group_tag: u32) -> TagEntry {

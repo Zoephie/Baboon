@@ -309,16 +309,14 @@ impl ValueJob {
     /// Reads every tag asked for once, those the search waits for first, and
     /// answers the search as soon as no other tag can add to the answer.
     fn run(&self, mut end: PassEnd, stop: &AtomicBool) {
-        let mut later: Vec<usize> = self.reads.to_vec();
         if let Some(search) = &self.search {
             let asks_for = |entry: &TagEntry| search.asks_for(entry);
             let known = self.known.search(&self.entries, &search.text, FIELD_SEARCH_CAP, &asks_for, stop);
             let mut answer = Some(FieldAnswer { known, ..FieldAnswer::default() });
-            let (first, others): (Vec<usize>, Vec<usize>) = later.into_iter().partition(|&place| {
+            let (first, later): (Vec<usize>, Vec<usize>) = self.reads.iter().copied().partition(|&place| {
                 let entry = &self.entries[place];
                 asks_for(entry) && text_is_searched(entry.group_tag, self.game)
             });
-            later = others;
             self.read(&first, stop, &mut |place, values| {
                 let entry = &self.entries[place];
                 if let Some(answer) = &mut answer {
@@ -341,8 +339,10 @@ impl ValueJob {
             {
                 end.answer(Ok(answer.into_search(&self.entries)));
             }
+            self.read(&later, stop, &mut |place, values| end.take(&self.entries[place].key, values));
+        } else {
+            self.read(&self.reads, stop, &mut |place, values| end.take(&self.entries[place].key, values));
         }
-        self.read(&later, stop, &mut |place, values| end.take(&self.entries[place].key, values));
     }
 
     /// Reads the tags at `places` on several threads and hands each to `each`,
@@ -357,11 +357,13 @@ impl ValueJob {
             if stop.load(Ordering::Relaxed) {
                 return;
             }
-            let chunk: Vec<TagEntry> = places.iter().map(|&place| self.entries[place].clone()).collect();
-            scan_rows(&self.tags, &self.source, &chunk, VALUES_ONLY, stop, &|_, _| {}, &mut |at, row| {
-                each(places[at], row.map(|row| row.values));
-                ControlFlow::Continue(())
-            });
+            scan_rows(
+                &self.tags, &self.source, (places.len(), |at| &self.entries[places[at]]),
+                VALUES_ONLY, stop, &|_, _| {}, &mut |at, row| {
+                    each(places[at], row.map(|row| row.values));
+                    ControlFlow::Continue(())
+                },
+            );
         }
     }
 

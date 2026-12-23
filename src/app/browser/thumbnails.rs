@@ -345,9 +345,14 @@ impl Shared {
 
     /// Put away what decode `number` of `id`, asked for at `edge`, came to.
     fn land(&self, id: Id, number: u64, edge: u32, decoded: Decoded, reads: TagReadList) {
-        // Allocate and publish under the same lock as device-loss invalidation.
-        // A texture queued on the old device cannot appear after the reset.
+        // Reject obsolete results before egui sees the pixels. Validation,
+        // allocation, and publication share the device-loss lock.
         let mut state = self.state();
+        let Some(drawn) = state.finish(&id, number, matches!(decoded, Decoded::Overtaken), &reads) else {
+            drop(state);
+            pace::answer(&self.ctx);
+            return;
+        };
         let made = match decoded {
             Decoded::Picture(image) => {
                 let size = image.resolution();
@@ -357,23 +362,16 @@ impl Shared {
                     egui::TextureOptions::LINEAR,
                     egui::TextureRetention::Recreate,
                 );
-                Made::Picture(texture, size)
+                Some((texture, size))
             }
-            Decoded::Overtaken => Made::Overtaken,
-            Decoded::Failed => Made::Failed,
+            Decoded::Overtaken => unreachable!("rejected before uploading"),
+            Decoded::Failed => None,
         };
-        let freed = state.land(id, number, edge, made, reads);
+        let freed = state.publish(id, drawn, edge, made, reads);
         drop(state);
         drop(freed);
         pace::answer(&self.ctx);
     }
-}
-
-/// [`Decoded`], with its picture on the way to the graphics card.
-enum Made {
-    Picture(egui::TextureHandle, [usize; 2]),
-    Overtaken,
-    Failed,
 }
 
 impl State {
@@ -417,11 +415,13 @@ impl State {
                 request.edge = request.edge.max(edge);
                 // Something was mounted since it was asked for.
                 if !Arc::ptr_eq(request.kit.store().backend(), tags.store().backend()) {
-                    request.kit = tags.saved_only();
+                    request.kit = tags.clone();
                 }
             }
             Slot::Vacant(slot) => {
-                slot.insert(Request { kit: tags.saved_only(), edge, drawn });
+                // Opening a saved-only reader can wait until the request is
+                // actually picked; scrolled-past rows may never use it.
+                slot.insert(Request { kit: tags.clone(), edge, drawn });
             }
         }
         #[cfg(test)]
@@ -466,52 +466,51 @@ impl State {
         }
     }
 
-    /// Store what decode `number` of `id` made. Returns the textures it is
-    /// done with, for the caller to free with the store unlocked.
-    fn land(&mut self, id: Id, number: u64, edge: u32, made: Made, reads: TagReadList) -> Vec<egui::TextureHandle> {
+    /// Take the finished request if it still owns the result and its reads
+    /// are current. Keep the previous picture on screen on a stale read.
+    fn finish(&mut self, id: &Id, number: u64, overtaken: bool, reads: &TagReadList) -> Option<Drawn> {
         let running = match self.running.entry(id.clone()) {
             Slot::Occupied(running) if running.get().number == number => running.remove(),
-            // Its kit was closed while it ran.
-            Slot::Occupied(_) | Slot::Vacant(_) => {
-                return match made {
-                    Made::Picture(texture, _) => vec![texture],
-                    Made::Overtaken | Made::Failed => Vec::new(),
-                };
-            }
+            Slot::Occupied(_) | Slot::Vacant(_) => return None,
         };
         let stale = reads.iter().any(|(key, version)| {
             running.changes.iter().rev().flat_map(|changes| changes.iter().rev())
                 .find(|change| &change.tag == key)
                 .is_some_and(|change| !version.same(&change.to))
         });
-        if stale || matches!(made, Made::Overtaken) {
-            if let Some(old) = self.entries.get_mut(&id) {
+        if stale || overtaken {
+            if let Some(old) = self.entries.get_mut(id) {
                 old.stale = true;
                 old.drawn = running.drawn;
             }
-            return match made {
-                Made::Picture(texture, _) => vec![texture],
-                Made::Overtaken | Made::Failed => Vec::new(),
-            };
+            return None;
         }
+        Some(running.drawn)
+    }
+
+    /// Publish an accepted result and return the textures to free unlocked.
+    fn publish(
+        &mut self,
+        id: Id,
+        drawn: Drawn,
+        edge: u32,
+        made: Option<(egui::TextureHandle, [usize; 2])>,
+        reads: TagReadList,
+    ) -> Vec<egui::TextureHandle> {
         let old = self.remove(&id);
         let drawn = match &old {
-            Some(old) if old.drawn.order > running.drawn.order => old.drawn,
-            Some(_) | None => running.drawn,
+            Some(old) if old.drawn.order > drawn.order => old.drawn,
+            Some(_) | None => drawn,
         };
         let mut freed = Vec::new();
+        freed.extend(old.and_then(|old| old.texture));
         let (texture, bytes, edge) = match made {
-            Made::Picture(texture, [width, height]) => {
-                freed.extend(old.and_then(|old| old.texture));
+            Some((texture, [width, height])) => {
                 // Smaller than asked is all there is of it.
                 let whole = width.max(height) < edge as usize;
                 (Some(texture), width * height * 4, if whole { u32::MAX } else { edge })
             }
-            Made::Overtaken => unreachable!("handled before replacing the entry"),
-            Made::Failed => {
-                freed.extend(old.and_then(|old| old.texture));
-                (None, 0, u32::MAX)
-            }
+            None => (None, 0, u32::MAX),
         };
         self.bytes += bytes;
         self.entries.insert(id, Entry { texture, bytes, edge, reads, stale: false, drawn });
@@ -608,7 +607,7 @@ fn decode(job: &Job) -> (Decoded, TagReadList) {
     let tags = match kind {
         // A bitmap's header is a few hundred bytes and one level of it is
         // read by range, so nothing large enters the shared tables.
-        ThumbnailKind::Bitmap => job.kit.tags(),
+        ThumbnailKind::Bitmap => job.kit.saved_only().tags(),
         ThumbnailKind::Model => passing(&job.kit).tags(),
     };
     let made = catch_unwind(AssertUnwindSafe(|| match kind {
@@ -945,13 +944,16 @@ mod tests {
         });
         let mut reads = TagReadList::default();
         reads.set(&tag, TagVersion::Missing);
-        thumbnails.0.land(job.id, job.number, job.edge, Decoded::Failed, reads);
+        let manager = thumbnails.0.ctx.tex_manager();
+        drop(manager.write().take_delta());
+        let picture = || Decoded::Picture(egui::ColorImage::filled([16, 16], egui::Color32::WHITE));
+        thumbnails.0.land(job.id, job.number, job.edge, picture(), reads);
+        assert!(manager.write().take_delta().is_empty(), "stale pixels never enter the texture manager");
         assert_eq!(thumbnails.get(&kit, &tag, ThumbnailKind::Bitmap, 16).texture().unwrap().id(), previous);
         let job = thumbnails.0.state().take(Rows::OnScreen).expect("retried thumbnail");
         let mut reads = TagReadList::default();
         reads.set(&tag, new);
-        let picture = egui::ColorImage::filled([16, 16], egui::Color32::WHITE);
-        thumbnails.0.land(job.id, job.number, job.edge, Decoded::Picture(picture), reads);
+        thumbnails.0.land(job.id, job.number, job.edge, picture(), reads);
         assert_ne!(thumbnails.get(&kit, &tag, ThumbnailKind::Bitmap, 16).texture().unwrap().id(), previous);
     }
 
@@ -967,7 +969,11 @@ mod tests {
         thumbnails.get(&kit, &key(&kit, "waiting"), ThumbnailKind::Bitmap, 8);
 
         thumbnails.forget_kit(kit.store().id());
-        thumbnails.0.land(job.id, job.number, job.edge, Decoded::Failed, TagReadList::default());
+        let manager = thumbnails.0.ctx.tex_manager();
+        drop(manager.write().take_delta());
+        let picture = Decoded::Picture(egui::ColorImage::filled([8, 8], egui::Color32::WHITE));
+        thumbnails.0.land(job.id, job.number, job.edge, picture, TagReadList::default());
+        assert!(manager.write().take_delta().is_empty(), "closed-kit pixels never enter the texture manager");
         assert!(thumbnails.asked().is_empty());
         assert_eq!(thumbnails.bytes(), 0);
     }
