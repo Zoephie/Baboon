@@ -49,6 +49,8 @@ python3 todo/efficiency/measure.py "$APP_TEST" --routes h2amp --trace --budget 1
 BABOON_READ_INTERVALS=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes h2 kiva --trace
 BLAM_PROFILE_IMPOSTER_SPANS=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes kiva --trace
 BLAM_FRAME_RESIDENCY=1 BLAM_TRACE_WAITING_IMAGES=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes h2amp sanctuary --trace --budget 1024
+BLAM_FRAME_RESIDENCY=1 BLAM_PROFILE_VERTEX_PAGES=1 python3 -B todo/efficiency/measure.py "$APP_TEST" --trace --budget 1024 --routes h2amp sanctuary
+python3 -B todo/efficiency/vertex_pages.py "$PRESSURE_RESULTS/sanctuary-0-candidate.log"
 python3 todo/efficiency/texture_pressure.py "$PRESSURE_RESULTS"/*.log
 python3 todo/efficiency/measure.py "$APP_TEST" --control "$BASE_TEST" --trace --same-path --repeat 2 --routes b30 h2 h3 odst kiva h4 h2amp sanctuary
 python3 todo/efficiency/measure.py "$APP_TEST" --control "$BASE_TEST" --repeat 5
@@ -68,6 +70,8 @@ For the release timing comparison run `python3 -B todo/efficiency/measure.py "$A
 
 - `held_steps` splits held pictures by required demand on that step. `reclaimable` includes unprotected cache texture and geometry bytes. Idle scratch is reported separately; live bindings can prolong the lifetime of an evicted entry. `sample_byte_totals` adds samples across time and can count the same allocation many times.
 - `held_texture_waits` counts finished candidates at sampling time; these counts cannot establish that a particular key was ready at the draw gate. `late_texture_publications` counts results taken during draw preparation since settle. Its bytes follow worker charges, which can exceed logical GPU bytes. An early refill can publish before the final `use` event; compare `republishes_after_eviction` to measure transfer churn.
+- `republish_by_gap` classifies a republished key by whether it had been used for a real draw **before eviction**, then by elapsed app frames from eviction through publication (1–8, 9–32, 33–120, later). Its counts reset at settle, preserving earlier use and eviction history. `texture_transfers.cache_bytes` covers the entire run and includes uploads that were never admitted.
+- `dual_view_bytes` counts scratch rows using an alternate linear/sRGB view. Compare `graph` and `targets` against a control to confirm actual allocations displaced. `BLAM_PROFILE_VERTEX_PAGES=1` adds run-local buffer IDs and byte offsets to the log only, with no vertex data. The replay reports how many bytes smaller pages would protect on frames touching each large vertex backing. It rejects gaps and overlaps and never splits a mesh. It cannot predict eviction order, reload cost or draw time.
 
 - `required` estimates the requested image bytes by key, current-frame protected geometry pages, frame buffers and targets less idle scratch. Whole pages can contain unused ranges. `graph` describes the target plan, overlapping `targets`. `uploads` is traffic.
 - `live_estimate` counts cached textures, distinct additional backings held by persistent material groups, geometry, targets, frame buffers and completed GPU images waiting for publication. It excludes driver overhead, briefly retained groups and CPU storage. It does not establish a physical allocation peak.

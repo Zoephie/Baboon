@@ -350,6 +350,34 @@ Zanzibar passed all five ordinary pairs. At 896 MiB (`n5iz3gc6`) Sanctuary held 
 
 `2ocm2tsy` (1 GiB) and `tdpw3r9f` (default, paired) each completed all seven kits and Sanctuary with no held pictures or turn frames over 33 ms. `scratch-compare-fk07zxno` passed all seven opening comparisons with a saved control renderer. The candidate additionally evicted and redrew each opening and Sanctuary's ruins, checking draw counts and pixels at the existing tolerance. Physical device memory and matched Sapien comparisons remain separate.
 
+## Texture admission and simultaneous backing
+
+Engine `4996c4ee` and `44479394`, control Baboon `ce43d714` / engine `9d01ab86`. Apple M5 Metal, 2460 × 1568. [Runner and metric definitions](measurements.md#crossing-memory). All figures below are logical MiB. OS footprint and driver allocations have different lifetimes.
+
+**Why these changes.** In `eaf92011`, 191.14 of 495.47 MiB reuploaded after settle had been evicted before first visible use. Load hints now leave half the available texture room (up to 512 MiB) for the graph and opening camera, with half that reservation for images through 1 MiB. Once the graph is known, warm admission accounts for its targets and the spare LDR picture. Small feature images without a nearby mesh rank before large unranked images. Real draws retain full access. An earlier quarter-only policy (`g2sbbol7`) held a Zanzibar step in one of three runs, motivating the small-image priority.
+
+**Backing.** On adapters with `VIEW_FORMATS`, a frame-local RGBA8 backing can have distinct linear and sRGB views for disjoint lifetimes. A later occupant must fully replace the previous contents. The graph excludes overlapping passes, raw copy endpoints, hooks, retained content and requested outputs. Fullscreen groups use view identity. The saving is 14.71 MiB when one full-size pair shares. Retained object/material rows and large heap capacities use smaller aligned steps. Authored per-instance UVs now occupy 512 KiB pages of whole rows; a larger row stays intact.
+
+**Paired pressure captures** `65k7p2wj`, 1,024 MiB soft target, two pairs with both image and frame tracing. No missing demand samples.
+
+| Metric | Control | Candidate |
+|---|---:|---:|
+| Sanctuary peak required | 1,115.66 / 1,118.35 | 1,096.45 / 1,096.20 |
+| Sanctuary peak tracked live | 1,142.90 / 1,144.85 | 1,123.69 / 1,123.69 |
+| Sanctuary above target, of 482 | 202 / 202 | 194 / 194 |
+| Sanctuary whole-run texture uploads | 1,446.36 / 1,468.65 | 1,402.18 / 1,403.85 |
+| Sanctuary post-settle reuploads | 488.01 / 510.88 | 452.42 / 454.08 |
+| Of those, evicted before first use | 191.27 / 190.73 | 148.57 / 146.32 |
+| Sanctuary instrumented holds | 4 / 2 | 2 / 1 |
+| Zanzibar peak required | 702.13 / 702.13 | 681.24 / 681.24 |
+| Zanzibar whole-run texture uploads | 1,087.59 / 1,109.35 | 898.14 / 900.14 |
+
+At Sanctuary step 176, targets dropped 149.05 → 134.34, frame buffers 29.94 → 25.44 and protected geometry stayed 75.55. At Zanzibar's peak, protected geometry dropped 199.56 → 193.38; geometry creations after the first sample rose 0 → 2.38 MiB per trial. No Zanzibar texture reuploads or holds in those pairs. The vertex replay (`r8fmp0m0`) found every hypothetical 8 MiB page of Sanctuary's 37,866,752-byte vertex backing would be touched in 246 of 260 samples that used it. The second 8,939,072-byte backing used all proposed pages in 250 of 262. Dense pages stay unchanged.
+
+**Seven kits.** `3bq40p6f`, default paired trace, peak required MiB control → candidate: CE 108.41 → 108.41, H2 112.22 → 112.32, H3 229.68 → 214.96, ODST 372.38 → 371.38, Reach Kiva 322.92 → 322.25, H4 329.84 → 314.13, Zanzibar 702.13 → 681.24, Sanctuary 1,115.41 → 1,096.45. Identical whole-run texture upload volume per route and zero reuploads across the default pairs. The candidate had no virtual audio underruns; one control recorded two.
+
+`5ms0fr97`: five alternating ordinary pairs each on Zanzibar and Sanctuary, zero holds at 1 GiB. `atlw1zpj` and `fvy6fvxr`: full 1 GiB and default sweeps, each with 3,240 turn frames and 482 crossing steps; no holds or turns over 33 ms. In four more default pairs (`oq_byqd4`) median p95 ms was ODST 14.23 → 13.20, H4 9.28 → 8.98, Zanzibar 9.75 → 9.19 and Kiva 15.54 → 15.74. CPU and process peaks varied; no general timing claim. `scratch-compare-p9gz7xly` passed seven opening pixel comparisons against the saved renderer plus candidate redraws after eviction. Sanctuary's separate fog/imposter test passed on Metal. Other backends, actual hardware residency and remaining over-budget demand are open.
+
 ## Landed changes and remaining gates
 
 | Scope | Changes | Remaining evidence or work |

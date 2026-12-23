@@ -55,13 +55,16 @@ impl Trace {
         if !self.pressure {
             return;
         }
-        let (held, waiting, graph, uploads) = report(h, page, |view| {
+        let (held, waiting, graph, uploads, dual_views) = report(h, page, |view| {
             let stats = &view.stats;
-            (stats.picture_held, stats.waiting_textures, stats.targets_bytes, stats.bytes_uploaded)
+            (stats.picture_held, stats.waiting_textures, stats.targets_bytes, stats.bytes_uploaded, stats.dual_view_bytes)
         });
         let sample = host(&h.ctx).and_then(|host| host.with_viewport(|v| v.frame_pressure())).expect("live viewport");
         let g = sample.residency;
         let [used, unused, created, retired] = sample.geometry;
+        for (id, spans) in &sample.ranges.large_ranges {
+            println!("mesh_spans {}", serde_json::json!({"id": format!("{id:?}"), "frame": sample.frame, "ranges": spans}));
+        }
         println!("frame_storage {}", serde_json::json!({
             "frame": sample.frame, "pass": pass, "step": step, "held": held, "waiting": waiting, "budget": g.budget,
             "textures": g.held.textures, "texture_protected": g.held.textures - g.textures_reclaimable,
@@ -69,6 +72,7 @@ impl Trace {
             "geometry": g.held.meshes, "geometry_used": used, "geometry_unused": unused,
             "geometry_created": created, "geometry_retired": retired,
             "targets": g.held.targets, "graph": graph, "idle_scratch": sample.idle_scratch,
+            "dual_view_bytes": dual_views,
             "buffers": g.held.buffers, "uploads": uploads, "workers": sample.workers,
             "lanes": sample.lanes, "heaps": sample.heaps, "draw_other": sample.other,
             "mesh_requested": sample.ranges.requested_bytes, "mesh_backing": sample.ranges.backing_bytes,
@@ -190,9 +194,16 @@ impl Trace {
         // Count each shared backing once across meshes, including when two
         // distinct buffer IDs wrap the same Arc. Length excludes spare capacity.
         let mut seen = std::collections::HashSet::new();
+        let trace_pages = self.pressure && std::env::var_os("BLAM_PROFILE_VERTEX_PAGES").is_some_and(|v| v == "1");
+        let mut pages = std::collections::BTreeMap::new();
         let mut bytes = [0usize; 3];
         for entry in world.assets.meshes.iter() {
             let mesh = &entry.desc;
+            if trace_pages && mesh.vertices.buffer.bytes().len() > 1 << 20 && !mesh.vertices.bytes().is_empty() {
+                let v = &mesh.vertices;
+                let (_, runs) = pages.entry(v.buffer.id()).or_insert_with(|| (v.buffer.bytes().len(), std::collections::BTreeSet::new()));
+                runs.insert([u64::from(v.offset), u64::from(v.offset) + u64::from(v.len)]);
+            }
             let streams = mesh.streams.iter().filter_map(|s| s.data.as_ref().map(|v| (2, &v.buffer)));
             for (kind, buffer) in [(0, &mesh.vertices.buffer), (1, &mesh.indices.buffer)].into_iter().chain(streams) {
                 let data = buffer.bytes();
@@ -200,6 +211,9 @@ impl Trace {
                     bytes[kind] += data.len();
                 }
             }
+        }
+        for (id, (bytes, runs)) in pages {
+            println!("mesh_page {}", serde_json::json!({"id": format!("{id:?}"), "bytes": bytes, "ranges": runs}));
         }
         println!("scene {}", serde_json::json!({
             "tags": loaded.reads.len(),

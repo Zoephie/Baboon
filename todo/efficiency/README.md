@@ -106,9 +106,14 @@ For E1–E11, track completion separately:
 - [ ] E4 residency and pressure
   - [x] Distinguish warmed geometry from live draws, defer warm texture OOM recovery and nudge panes on a budget cut.
   - [x] [Overlap visible refills with preparation](progress.md#sanctuary-refills-under-pressure) and verify the 1 GiB Sanctuary crossing in five ordinary pairs, three residency pairs and an eight-route sweep.
-  - [ ] Reduce simultaneous backing demand and repeated transfers. Investigate remaining instrumented stalls, rapid reversals, multi-pane pressure and device loss.
+  - [x] [Reduce simultaneous backing demand and repeated transfers](progress.md#texture-admission-and-simultaneous-backing) with graph-aware texture admission, shared typed scratch views and smaller heaps.
+  - [ ] Investigate remaining instrumented stalls, rapid reversals, multi-pane pressure and device loss. Required Sanctuary backing can still exceed the soft limit.
 - [ ] E5 textures
+  - [x] Separate pre-use eviction from later reuploads, prioritize small feature images under pressure and compare total upload volume against control.
+  - [ ] Validate packed-format candidates at the actual shader bindings and measure staging and device-specific fallback costs.
 - [ ] E6 geometry
+  - [x] Page authored instance lightmap UVs without splitting rows. Replay whole-mesh vertex page candidates and check camera turn traffic.
+  - [ ] Evaluate grouping by shared visibility, including churn and picking after reload. Avoid blanket vertex page caps.
 - [ ] E7 shaders and pipelines
 - [ ] E8 frame resources
 - [ ] E9 simulation and frame CPU

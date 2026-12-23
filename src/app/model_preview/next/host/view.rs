@@ -1210,6 +1210,7 @@ mod tests {
             unorm16: false,
             packed_hdr: false,
             transient: false,
+            view_formats: false,
             uniform_limit: 65536,
         };
         let mut state = ViewState::new(pane.id(), owner, world);

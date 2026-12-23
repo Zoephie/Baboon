@@ -180,6 +180,7 @@ def main():
                     spans=os.getenv("BLAM_PROFILE_IMPOSTER_SPANS") == "1",
                     waiting_images=os.getenv("BLAM_TRACE_WAITING_IMAGES") == "1",
                     frame_residency=os.getenv("BLAM_FRAME_RESIDENCY") == "1",
+                    vertex_pages=os.getenv("BLAM_PROFILE_VERTEX_PAGES") == "1",
                     size=args.size, trace=args.trace, same_path=args.same_path,
                     repeat=args.repeat, idle=args.idle, natural_idle=args.natural_idle, load_threads=args.load_threads,
                     zones=args.zones, reopen=args.reopen, routes=args.routes,

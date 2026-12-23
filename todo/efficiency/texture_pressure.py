@@ -89,6 +89,10 @@ class Trace:
     def __init__(self):
         self.resident = set()
         self.evicted = set()
+        self.eviction_frame = {}
+        self.ever_visible = set()
+        self.refill_age = Counter()
+        self.refill_volume = Counter()
         self.requested = set()
         self.waiting = set()
         self.sizes = {}
@@ -112,6 +116,8 @@ class Trace:
         self.republishes.clear()
         self.republished_bytes.clear()
         self.refill_requests.clear()
+        self.refill_age.clear()
+        self.refill_volume.clear()
 
     def event(self, frame, action, key, size):
         self.counts[action] += 1
@@ -123,15 +129,24 @@ class Trace:
             if action == "publish" and key in self.evicted:
                 self.republishes[key] += 1
                 self.republished_bytes[key] += size
+                when, seen = self.eviction_frame[key]
+                age = frame - when
+                bucket = ("before_first_use" if not seen else "within_8" if age <= 8
+                          else "within_32" if age <= 32 else "within_120" if age <= 120 else "later")
+                self.refill_age[bucket] += 1
+                self.refill_volume[bucket] += size
             self.evicted.discard(key)
+            self.eviction_frame.pop(key, None)
             self.resident.add(key)
             self.waiting.discard(key)
         elif action == "evict":
+            self.eviction_frame[key] = (frame, key in self.ever_visible)
             self.resident.discard(key)
             self.evicted.add(key)
         elif action == "skip":
             self.skipped.add(key)
         else:
+            self.ever_visible.add(key)
             keys = self.frames[frame]
             if key in keys:
                 return
@@ -176,6 +191,8 @@ class Trace:
                              "estimated_bytes": self.bytes["skip"]},
             "republishes_after_eviction": {"events": sum(self.republishes.values()),
                                             "bytes": sum(self.republished_bytes.values())},
+            "republish_by_gap": {k: {"events": self.refill_age[k], "bytes": self.refill_volume[k]}
+                                 for k in ("before_first_use", "within_8", "within_32", "within_120", "later")},
             "biggest_repeated_churn": [
                 {"key": key, "known_bytes": sizes.get(key),
                  "refill_requests": self.refill_requests[key], "republishes": self.republishes[key],
