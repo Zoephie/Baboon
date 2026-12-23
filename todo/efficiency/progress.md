@@ -119,6 +119,45 @@ The 1,024 MiB goal still fails. After settling, Zanzibar’s first 60 frames req
 
 Both builds had zero holds across 6,480 timed turns and 964 crossing steps each. Worst candidate turn 27.687 ms; worst crossing 21.97 ms. Kiva and H4 tails need more samples. All seven old dedicated vs new shared opening renders passed (`scratch-compare-nybpkuwo`). Same-order level and first-shown tests against the old temporary baseline passed 34 per build with one ignored (`admission-level-haytcbbf`). These comparisons protect the previous output and do not certify Sapien parity.
 
+## Simultaneous demand and texture reuse
+
+Engine `b8f428da` adds frame-level accounting and removes a duplicate frame-buffer inventory walk. `53d92202` lets material groups keep the original image handle in place of its raw view. On eviction a bounded weak index allows an exact-key hit to recover the same live GPU allocation, without keeping it alive independently. `fe94e0ee` prioritizes opening and nearby portal-visible materials when predicted target demand exceeds the room available. A wider horizontal portal walk informs only speculative admission. It never changes camera visibility. Ordering affects never-drawn images, below visible history; the table expires after 120 displayed app frames. The default device budget, asset fidelity and whole-frame gate are unchanged.
+
+### H2A at 2460 × 1568, M5 Metal
+
+The previous [1 GiB study](#full-quality-pressure-checks) compared snapshots from different times. [Same-frame accounting](measurements.md#crossing-memory) now gives these results for `tuwitvt8` before and `o9yvw09b` after. Two candidate runs. Sizes in MiB.
+
+| Sanctuary, 482 steps | Before | After |
+|---|---:|---:|
+| Frames with estimated demand above 1,024 MiB | 205 | 205 / 205 |
+| Stalls | 114 | 93 / 91 |
+| Uploads after eviction, after settle | 537 | 355 / 359 |
+| Reuploaded bytes | 843.5 | 508.1 / 514.2 |
+| Reused live backing, cumulative | 0 | 319.0 / 315.5 |
+| Peak additional backing held by persistent bindings | 242.6 | 116.6 / 116.6 |
+| Peak tracked live GPU storage | 1,265.4 | 1,170.0 / 1,172.4 |
+
+At the first candidate's demand peak (app frame 5041, step 176), textures were 860.87, geometry 82.94, targets 149.05 and frame buffers 50.38: **1,143.24 MiB**. Visible reservations and finished worker backing were both 10 MiB and overlap the requested images. Finished worker backing peaked at 53.7 MiB over the crossing; queued/running and outstanding retirement were zero at the sample boundaries. No unknown demand frames. The second trial's demand peak was 1,145.92 MiB. The route cannot meet a hard 1 GiB target under this allocation scheme without further savings.
+
+Zanzibar's first 60 steps previously had six holds and 23 refills. The candidate completed 720 steps twice with **zero holds and zero refills**; peak demand was 721.64 and 721.32 MiB. With detailed image and frame tracing off, `7v2i88fa` confirmed zero Zanzibar holds and 92/90 Sanctuary stalls. At 1,152 MiB (`j0zoahfk`) Sanctuary still stalled 62 times; at 1,280 MiB (`wcw6k92g`) both passed. These are explicit stress limits, not recommended defaults.
+
+### Seven-game defaults vs Baboon 501cbd3d
+
+`o062xqdu` and `8o97hzq1` used the same temporary launch path within each pair, reversed the control/candidate arguments for the second batch and verified hashes. Four trials per route per build, untraced. Each build completed 12,960 turn frames and 1,928 crossing steps with zero holds. Total CPU time was 383.69 → 378.30 seconds; worst turn was 21.88 → 23.60 ms. The traced pair alone (`vhfs06z1`) went the other way on CPU, 240.24 → 260.21 seconds. Launch order and cache state matter; there is no reliable universal CPU reduction here.
+
+| Route | Mean peak process footprint MiB, old → new | Median of turn p95 ms, old → new |
+|---|---:|---:|
+| CE b30 | 855 → 854 | 4.84 → 4.83 |
+| Halo 2 | 1,413 → 1,404 | 4.80 → 4.76 |
+| Guardian | 1,658 → 1,658 | 10.54 → 10.54 |
+| ODST | 2,037 → 2,040 | 13.10 → 12.95 |
+| Reach Kiva | 3,270 → 3,251 | 15.47 → 15.28 |
+| Halo 4 | 1,665 → 1,653 | 9.53 → 9.52 |
+| Zanzibar | 3,919 → 3,898 | 9.34 → 9.34 |
+| Sanctuary | 3,295 → 3,297 | crossing max 20.77 → 20.14 |
+
+On the original `admission-level-haytcbbf` baseline the first full suite had a two-pixel H2A toggle mismatch (2/255 maximum, 1/255 tolerance). Both isolated repeats per build and a full candidate repeat passed without changing the baseline or tolerance. Root cause remains open. Guardian move/undo also passed separately.
+
 ## Landed changes and remaining gates
 
 | Scope | Changes | Remaining evidence or work |

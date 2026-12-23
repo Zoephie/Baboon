@@ -17,6 +17,7 @@ pub(super) struct Trace {
     start: Instant,
     enabled: bool,
     intervals: bool,
+    pressure: bool,
     budget: Option<u64>,
     owners: Vec<Owners>,
     gate: Option<(u64, bool, bool, bool, bool, bool)>,
@@ -46,7 +47,30 @@ impl Trace {
             s.parse::<u64>().ok().and_then(|n| n.checked_mul(1 << 20)).expect("GPU budget in MiB")
         });
         let start = Instant::now();
-        Self { start, enabled, intervals, budget, gate: None, owners: Vec::new(), _samples: enabled.then(|| process::Samples::start(start)) }
+        let pressure = enabled && std::env::var_os("BLAM_FRAME_RESIDENCY").is_some_and(|value| value == "1");
+        Self { start, enabled, intervals, pressure, budget, gate: None, owners: Vec::new(), _samples: enabled.then(|| process::Samples::start(start)) }
+    }
+
+    pub(super) fn frame(&self, h: &Harness, page: &PageOf, pass: usize, step: usize) {
+        if !self.pressure {
+            return;
+        }
+        let (held, waiting, graph, uploads) = report(h, page, |view| {
+            let stats = &view.stats;
+            (stats.picture_held, stats.waiting_textures, stats.targets_bytes, stats.bytes_uploaded)
+        });
+        let sample = host(&h.ctx).and_then(|host| host.with_viewport(|v| v.frame_pressure())).expect("live viewport");
+        let g = sample.residency;
+        let [used, unused, created, retired] = sample.geometry;
+        println!("frame_storage {}", serde_json::json!({
+            "frame": sample.frame, "pass": pass, "step": step, "held": held, "waiting": waiting, "budget": g.budget,
+            "textures": g.held.textures, "texture_protected": g.held.textures - g.textures_reclaimable,
+            "evicted": g.textures_evicted_bytes, "bound_only": sample.bound_only,
+            "geometry": g.held.meshes, "geometry_used": used, "geometry_unused": unused,
+            "geometry_created": created, "geometry_retired": retired,
+            "targets": g.held.targets, "graph": graph, "idle_scratch": sample.idle_scratch,
+            "buffers": g.held.buffers, "uploads": uploads, "workers": sample.workers,
+        }));
     }
 
     pub(super) fn gate(&mut self, h: &Harness, page: &PageOf) {

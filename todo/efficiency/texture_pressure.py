@@ -16,7 +16,7 @@ import re
 
 
 EVENT_START = re.compile(r"\bimage_event\s+")
-EVENT = re.compile(r"frame=([0-9]+) action=(publish|evict|use|skip) key=([0-9]+) bytes=([0-9]+)")
+EVENT = re.compile(r"frame=([0-9]+) action=(publish|restore|evict|use|skip) key=([0-9]+) bytes=([0-9]+)")
 RESIDENCY = re.compile(r"\bresidency (?=\{)")
 WARM_SETTLED = re.compile(r"^phase\s+settled(?:\s|$)")
 CROSSING = re.compile(r"^\S.*?\s[0-9]+:[0-9]+ at .*?\bheld=(true|false)\b")
@@ -28,7 +28,7 @@ SNAPSHOT_FIELDS = ("phase", "ms", "budget", "gpu_estimate", "textures", "geometr
 
 def totals(counts, byte_totals):
     return {action: {"events": counts[action], "bytes": byte_totals[action]}
-            for action in ("publish", "evict", "use", "skip")}
+            for action in ("publish", "restore", "evict", "use", "skip")}
 
 
 def footprint(keys, sizes):
@@ -111,14 +111,14 @@ class Trace:
     def event(self, frame, action, key, size):
         self.counts[action] += 1
         self.bytes[action] += size
-        if action in ("publish", "evict"):
+        if action in ("publish", "restore", "evict"):
             if self.sizes.setdefault(key, size) != size:
                 self.size_conflicts.add(key)
-        if action == "publish":
-            if key in self.evicted:
+        if action in ("publish", "restore"):
+            if action == "publish" and key in self.evicted:
                 self.republishes[key] += 1
                 self.republished_bytes[key] += size
-                self.evicted.remove(key)
+            self.evicted.discard(key)
             self.resident.add(key)
             self.waiting.discard(key)
         elif action == "evict":
@@ -181,6 +181,34 @@ class Trace:
         }
 
 
+def simultaneous(rows, trace):
+    """Device estimates on the same frame. Reservations, retired work and
+    graph labels overlap other fields; keep them separate from the totals.
+    """
+    if not rows:
+        return None
+    missing = 0
+    for row in rows:
+        keys = trace.frames.get(row["frame"])
+        if not keys or any(k not in trace.sizes or k in trace.size_conflicts for k in keys):
+            missing += 1
+        else:
+            row["texture_demand"] = sum(trace.sizes[k] for k in keys)
+            row["required"] = (row["texture_demand"] + row["geometry_used"] + row["targets"]
+                               - row["idle_scratch"] + row["buffers"])
+        row["live_estimate"] = (row["textures"] + row["geometry"] + row["targets"] + row["buffers"]
+                                + row["bound_only"] + row["workers"][8])
+    measured = [r for r in rows if "required" in r]
+    return {
+        "frames": len(rows), "missing_demand": missing,
+        "over_budget": sum(r["required"] > r["budget"] for r in measured),
+        "peak_required": max(measured, key=lambda r: r["required"], default=None),
+        "peak_live": max(rows, key=lambda r: r["live_estimate"]),
+        "peak_bound_only": max(r["bound_only"] for r in rows),
+        "worker_peaks": [max(column) for column in zip(*(r["workers"] for r in rows))],
+    }
+
+
 def analyze(path, top):
     trace = Trace()
     file_counts = Counter()
@@ -188,11 +216,15 @@ def analyze(path, top):
     file_skipped = set()
     settled = None
     snapshots = []
+    storage = []
     phase_samples = crossing_waits = crossing_holds = 0
     assertion_count = None
     after_assertion = False
     with path.open(encoding="utf-8", errors="replace") as log:
         for number, line in enumerate(log, 1):
+            if line.startswith("frame_storage "):
+                storage.append(json.loads(line.split(" ", 1)[1]))
+                continue
             if start := EVENT_START.search(line):
                 match = EVENT.fullmatch(line[start.end():].strip())
                 if not match:
@@ -239,6 +271,7 @@ def analyze(path, top):
         "crossing": {"diagnostic_waits": crossing_waits, "held_pictures": crossing_holds,
                      "assertion_stalls": assertion_count},
         "residency_snapshots": snapshots,
+        "simultaneous": simultaneous(storage, trace),
         "texture_pressure": trace.report(top),
     }
 

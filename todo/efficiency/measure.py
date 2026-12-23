@@ -32,7 +32,10 @@ def identity(exe):
 
 def parse(text):
     lines = text.splitlines()
-    frames = [line.split() for line in lines if line.startswith("phase ")]
+    # With tracing off, libtest prints its test prefix on the same line
+    # as the first phase. Preserve step zero in both modes.
+    frames = [line.removeprefix(f"test {TEST} ... ").split() for line in lines
+              if line.startswith(("phase ", f"test {TEST} ... phase "))]
     times = sorted(float(row[-1]) for row in frames)
     report = {"frames": len(times)}
     if times:
@@ -48,7 +51,7 @@ def parse(text):
     if usage:
         report["cpu_user_s"] = float(usage[2])
         report["cpu_system_s"] = float(usage[3])
-    for label in ["residency", "scene", "textures", "process_sample", "gate"]:
+    for label in ["residency", "scene", "textures", "process_sample", "gate", "frame_storage"]:
         report[label] = [json.loads(line.split(label + " ", 1)[1])
                          for line in lines if label + " {" in line]
     for line in lines:
@@ -97,9 +100,17 @@ def trial(args, folder, exe, role, route, index):
         command[:0] = ["/usr/bin/time", "-l"]
     log = folder / (name + ".log")
     start = time.monotonic()
-    with log.open("w") as output:
+    # Worker diagnostics on stderr can split a single stdout JSON record
+    # mid-number. Only the image timeline needs cross-stream ordering.
+    timeline = env.get("BLAM_TRACE_WAITING_IMAGES") == "1" or env.get("BLAM_PROFILE_IMPOSTER_SPANS") == "1"
+    with log.open("wb") as output, tempfile.TemporaryFile(dir=folder) as diagnostics:
         result = subprocess.run(command, cwd=ROOT, env=env, stdout=output,
-                                stderr=subprocess.STDOUT, timeout=600 + args.idle + 480 * args.zones + 240 * args.reopen)
+                                stderr=subprocess.STDOUT if timeline else diagnostics,
+                                timeout=600 + args.idle + 480 * args.zones + 240 * args.reopen)
+        if not timeline:
+            output.write(b"\n")
+            diagnostics.seek(0)
+            shutil.copyfileobj(diagnostics, output)
     text = log.read_text(errors="replace")
     data = parse(text)
     data.update(name=name, seconds=round(time.monotonic() - start, 3), status=result.returncode)
@@ -154,6 +165,7 @@ def main():
                     intervals="BABOON_READ_INTERVALS" in os.environ,
                     spans=os.getenv("BLAM_PROFILE_IMPOSTER_SPANS") == "1",
                     waiting_images=os.getenv("BLAM_TRACE_WAITING_IMAGES") == "1",
+                    frame_residency=os.getenv("BLAM_FRAME_RESIDENCY") == "1",
                     size=args.size, trace=args.trace, same_path=args.same_path,
                     repeat=args.repeat, idle=args.idle, zones=args.zones, reopen=args.reopen, routes=args.routes,
                     budget_mib=args.budget, max_range_mib=args.max_range_mib,

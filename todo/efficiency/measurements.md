@@ -17,13 +17,22 @@ python3 todo/efficiency/measure.py "$APP_TEST" --routes kiva h2amp --trace --siz
 python3 todo/efficiency/measure.py "$APP_TEST" --routes h2amp --trace --budget 1024
 BABOON_READ_INTERVALS=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes h2 kiva --trace
 BLAM_PROFILE_IMPOSTER_SPANS=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes kiva --trace
-BLAM_TRACE_WAITING_IMAGES=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes sanctuary --trace --budget 1024
+BLAM_FRAME_RESIDENCY=1 BLAM_TRACE_WAITING_IMAGES=1 python3 todo/efficiency/measure.py "$APP_TEST" --routes h2amp sanctuary --trace --budget 1024
 python3 todo/efficiency/texture_pressure.py "$PRESSURE_RESULTS"/*.log
 python3 todo/efficiency/measure.py "$APP_TEST" --control "$BASE_TEST" --trace --same-path --repeat 2 --routes b30 h2 h3 odst kiva h4 h2amp sanctuary
 python3 todo/efficiency/measure.py "$APP_TEST" --control "$BASE_TEST" --repeat 5
 python3 todo/efficiency/summarize.py "$PAIRED_RESULTS"
 python3 todo/efficiency/check_targets.py "$RENDER_TEST"
 ```
+
+### Crossing memory
+
+Use both trace flags above and pass the resulting `.log` files to `texture_pressure.py`. Keep these traces separate from timings. `frame_storage` is sampled after each camera step. The `frame` ID joins the active binding requests (`image_event action=use`) to their backing sizes, even if first published later. `restore` means reuse of an existing texture through a live binding; `publish` after `evict` counts a new upload. Record the number of frames with incomplete demand. `h2amp` stops at the end of the first failed turn, while `sanctuary` runs two complete passes before its assertion.
+
+- `required` estimates the requested image bytes by key, current-frame protected geometry pages, frame buffers and targets less idle scratch. Whole pages can contain unused ranges. `graph` describes the target plan, overlapping `targets`. `uploads` is traffic.
+- `live_estimate` counts cached textures, distinct additional backings held by persistent material groups, geometry, targets, frame buffers and completed GPU images waiting for publication. It excludes driver overhead, briefly retained groups and CPU storage. It does not establish a physical allocation peak.
+- The ten `workers` slots are visible/warm backing reservations; queued input bytes/count; running input bytes/count; finished bytes/count; finished GPU backing bytes; and bytes logically evicted since the relevant queue callbacks were registered and still awaiting completion. Reservations overlap jobs. Finished totals charge the larger of source and backing per successful job. Eviction callbacks track submission completion, not physical destruction; those bytes can overlap still-bound images. A zero sample can miss work completed within the frame.
+- The paired runner uses a common launch path with `--same-path`. For another pair in reversed order, exchange the two executables and match the result roles by manifest hash. The runner separates worker stderr from normal JSON output unless chronological image or imposter logging is requested. For untraced runs, the first phase can follow the Rust test name on the same line; reparse older `.log` files to include that frame.
 
 `measure.py` defaults to `~/Halo/<game>_mcc/tags`; pass `--kits` for the directory containing the kits. The editor harness expects `BLAM_TEST_*` overrides to point to tag directories. The engine comparison expects kit roots. Both programs print a unique temporary results folder. Keep those folders local: they can contain paths or kit images. Do not point output at the original baseline.
 
