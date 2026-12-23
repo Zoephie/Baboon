@@ -1,0 +1,32 @@
+# Measuring MCC preview costs
+
+Run from the Baboon checkout with a matching sibling engine. The two Python runners take **already-built** release test binaries. Use the executable paths printed by the following commands. The engine test binary must have `test-support` enabled to switch off scratch target reuse.
+
+```sh
+cargo test --release --lib --no-run
+cargo test --manifest-path ../blam-tags/Cargo.toml --release -p blam-render --lib --features test-support --no-run
+```
+
+## Editor process
+
+```sh
+python3 todo/efficiency/measure.py "$APP_TEST" --trace
+python3 todo/efficiency/measure.py "$APP_TEST" --routes kiva --trace --zones 10 --idle 60
+python3 todo/efficiency/measure.py "$APP_TEST" --routes kiva h2amp --trace --size 1280x720
+python3 todo/efficiency/measure.py "$APP_TEST" --routes h2amp --trace --budget 1024
+python3 todo/efficiency/measure.py "$APP_TEST" --control "$BASE_TEST" --repeat 5
+python3 todo/efficiency/check_targets.py "$RENDER_TEST"
+```
+
+`measure.py` defaults to `~/Halo/<game>_mcc/tags`; pass `--kits` for the directory containing the kits. The editor harness expects `BLAM_TEST_*` overrides to point to tag directories. The engine comparison expects kit roots. Both programs print a unique temporary results folder. Keep those folders local: they can contain paths or kit images. Do not point output at the original baseline.
+
+- The default routes are b30, Old Mombasa, Guardian, sc100, Kiva, Valhalla and Zanzibar. Also try `--routes bridge sanctuary m10_walk voi m020`. The first two check moving through the map. `m10_walk` performs pixel readbacks at 2460 × 1568. Those three special routes do not emit the ordinary 60-frame cycle series.
+- One process per route and role. Use the same machine, power mode, refresh load, kit content, fixed test camera and simulation settings. The first run starts with an empty pipeline recipe directory, reused on subsequent trials for that role and route. System, shader and filesystem caches may already be warm. The runner records executable SHA-256 and adapter information. Record revisions and kit versions alongside results.
+- A control predating the new harness supports only ordinary, default-size trials. For clean timing use `--repeat 5` without `--trace` and avoid concurrent builds and GPU workloads. Alternate order to reduce drift. Compare per-run medians and tails, the worst sample, counts over 33 ms and all held frames. Zero holds can coexist with visible stutter.
+- With `--trace`, the test allocator tracks net requested Rust bytes since tracing started, including workers. It can count a free for storage allocated before tracing. It excludes foreign libraries and allocator slack. The atomics, logging, and driver queries can change timings. On macOS `footprint` and `rss` are process samples; `/usr/bin/time -l` also records high-water values. `disk_read` and `disk_write` count kernel-reported disk I/O; they need not match logical reads. Windows and Linux need separate OS-level traces for comparable process numbers.
+- `whole_bytes`, `skim_bytes` and `range_bytes` count logical reads cumulatively at instrumented loose-tag entry points. Skims include the window's read-ahead and seeks, excluding the preliminary format probe. Classic skims read full tags and count as whole reads. The simulation's `load_activity` lines count requests, including reuse. The job's `form_bytes_estimated` can count shared storage many times.
+- `raw_bytes` and `form_bytes` describe strong cache entries only. `scene` lists visible-world definitions and backing lengths deduplicated by address and length, attributed to their first consumer. The same bytes can appear in multiple views of this accounting. Scene lengths exclude spare capacity.
+- `gpu_estimate` sums logical textures, meshes, frame targets and frame buffers. `pooled_targets` is included. Reclaimable resources are unused by the current app frame when sampled. They might be needed on the very next turn. Driver allocated/reserved totals appear only where the backend reports them. On unified memory never add GPU estimates to process footprint.
+- `closed` follows four harness UI frames after closing the document. `trimmed` additionally drops the raw and runtime-form tables' unneeded strong references. The idle option then advances UI frames at 10 Hz for the requested wall time. The kit, app, offscreen surface, editor and shader library remain alive. A remaining process footprint alone cannot establish a leak.
+- `--budget` affects only the renderer's caches and frame resources. In-use resources stay protected even if the working set exceeds the chosen value. Look for repeated insert/evict cycles, pending work and held frames. A passing budget trial does not establish a total process limit.
+- `check_targets.py` uses the engine's kit golden comparator. It first captures a separate-texture reference with `BLAM_DISTINCT_TARGETS=1`, then compares the normal path in a fresh process using the same build. This tests the effect of sharing. Matched Sapien captures remain a separate requirement.
