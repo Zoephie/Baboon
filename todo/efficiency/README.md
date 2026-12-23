@@ -4,7 +4,7 @@
 
 **First milestone:** explain where the bytes go on Reach m10. Trace one BSP, one textured material and one shader from source to first draw, then through eviction and reopening. Prove that a preview can avoid reconstructing authoring data it never reads. Decide what to build next from the measured savings.
 
-**Evidence and results:** [measurement commands](measurements.md) · [progress and open gates](progress.md) · [original Xbox](original-xbox.md) · [360 tag builds](reference.md) · [MCC Sapien](mcc-reference.md). Workload notes: [CE](ce.md), [Halo 2](halo2.md), [Halo 3/ODST](h3-odst.md), [Reach](reach.md), [Halo 4](halo4.md), [H2A](h2a.md), [support tools](tools.md).
+**Evidence and results:** [47-database inventory](ida/README.md) · [measurement commands](measurements.md) · [progress and open gates](progress.md) · [original Xbox](original-xbox.md) · [360 tag builds](reference.md) · [MCC Sapien](mcc-reference.md). Workload notes: [CE](ce.md), [Halo 2](halo2.md), [Halo 3/ODST](h3-odst.md), [Reach](reach.md), [Halo 4](halo4.md), [H2A](h2a.md), [support tools](tools.md).
 
 This is a cross-repository backlog. `app/` below means the Baboon checkout, `engine/` means the sibling blam-tags checkout. Starting revisions: Baboon `0b62da84`, engine `a2776763`. Each checkbox needs evidence before closure. Record the revision, workload, before/after results, test or capture path, and any remaining exception next to its ID.
 
