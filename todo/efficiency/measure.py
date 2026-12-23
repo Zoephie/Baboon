@@ -101,8 +101,8 @@ def trial(args, folder, exe, role, route, index):
     log = folder / (name + ".log")
     start = time.monotonic()
     # Worker diagnostics on stderr can split a single stdout JSON record
-    # mid-number. Only the image timeline needs cross-stream ordering.
-    timeline = env.get("BLAM_TRACE_WAITING_IMAGES") == "1" or env.get("BLAM_PROFILE_IMPOSTER_SPANS") == "1"
+    # mid-number. Image timeline events share stdout with frame markers.
+    timeline = env.get("BLAM_PROFILE_IMPOSTER_SPANS") == "1"
     with log.open("wb") as output, tempfile.TemporaryFile(dir=folder) as diagnostics:
         result = subprocess.run(command, cwd=ROOT, env=env, stdout=output,
                                 stderr=subprocess.STDOUT if timeline else diagnostics,

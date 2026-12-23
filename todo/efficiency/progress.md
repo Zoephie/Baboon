@@ -198,6 +198,47 @@ Sanctuary, 2460 × 1568, 1,024 MiB stress target. `osgiz_3u` before, two `j_0_7o
 
 `scratch-compare-txngxd82` passed the seven old dedicated vs new shared opening-view comparisons. `admission-level-haytcbbf/page-buffers.log` passed all 34 enabled level and first-shown checks against the unchanged temporary baseline. The ignored Guardian move/undo case passed separately. This is renderer regression evidence, not matched Sapien capture evidence.
 
+## Texture transfer study
+
+Engine `1eb8154e` exposes checked decoding into a caller's existing output range. `16a5cc4d` decodes eligible multipart surfaces directly into their upload chain, combines contiguous array or cube layers of a mip into one queue write, and shares native flat images with their single-layer array bindings. The weak index can recover a whole backing when only an alternate binding survives eviction. The upload path keeps the original resolution, format, mip count, channel semantics and layer order. Padded or permuted parts break a run. Compressed formats unsupported on a device retain the existing fallback.
+
+### What is transferred
+
+The Sanctuary 1,024 MiB diagnostic before these changes (`d315809t`) recorded 1,425.92 MiB of cache upload payload, including 471.07 MiB of repeated keys. The largest individual repeat was the bomb dispenser control map, six additional 5.33 MiB uploads. All duplicate-content candidates across distinct keys combined represented only 4.59 MiB by diagnostic hash. In the candidate (`m9xu7030`), cache uploads were 1,424.79 MiB including 467.03 MiB of repeated keys. Estimated demand still exceeded the target on 202 of 482 steps. Peak demand was 1,117.9 MiB. No shader-side reinterpretation of packed RGB565 or BC formats was enabled.
+
+One instrumented default run per route, `nk40kxyu` and `04ie2yol`. The old uploader wrote each subresource separately. Comparing the same payload within the new run avoids conflating changes in requested keys with write batching.
+
+| Route | Additional CPU copy avoided, MiB | Subresources → GPU write calls |
+|---|---:|---:|
+| CE b30 | 17.10 | 2,189 → 2,038 |
+| Halo 2 | 40.88 | 4,180 → 4,045 |
+| Guardian | 24.75 | 3,247 → 3,111 |
+| ODST | 8.52 | 7,567 → 7,436 |
+| Kiva | 1.40 | 12,233 → 10,909 |
+| Halo 4 | 1.95 | 2,567 → 2,447 |
+| Zanzibar | 16.72 | 7,704 → 7,427 |
+| Sanctuary | 22.19 | 6,184 → 5,989 |
+| Total | 133.51 | 45,871 → 43,402 |
+
+The summed 3,325,316,752 logical upload bytes matched the cache payload in these runs. No repeated key uploads occurred at the default budget. The CPU savings and 2,469 avoided API calls are separate from the amount uploaded to the GPU.
+
+### Gates against Baboon `bc50bbbc`
+
+At 1,024 MiB, Sanctuary had 91/89 stalls versus 93/91 for control (`oocvxuax`). At 1,152 MiB both had 42 (`ri70cfv1`). At 1,280 MiB both passed (`emvi3gf6`). Zanzibar passed all pressure runs. A two-frame difference does not establish an improvement in stalls.
+
+Four untraced default trials per route, same executable path and reversed roles checked by hash (`0lhku2si`, `jo32p23a`). Both builds completed 12,960 turns and 1,928 crossing steps without holds. Total process CPU was 389.28 → 387.04 seconds. Worst turn was 20.62 → 20.87 ms and worst crossing 21.04 → 21.13 ms. These small differences do not prove a speedup. The level and first-shown suite passed 34 checks against the unchanged `admission-level-haytcbbf` baseline; Guardian move/undo passed separately.
+
+| Route | Mean peak process MiB, old → new | Median turn p95 ms, old → new |
+|---|---:|---:|
+| CE b30 | 854 → 853 | 4.98 → 4.94 |
+| Halo 2 | 1,410 → 1,401 | 4.87 → 4.90 |
+| Guardian | 1,663 → 1,647 | 10.69 → 10.59 |
+| ODST | 2,031 → 2,023 | 13.00 → 12.83 |
+| Kiva | 3,229 → 3,211 | 15.18 → 15.12 |
+| Halo 4 | 1,661 → 1,645 | 9.09 → 9.17 |
+| Zanzibar | 3,869 → 3,849 | 9.36 → 9.30 |
+| Sanctuary | 3,284 → 3,259 | crossing max 21.04 → 21.13 |
+
 ## Landed changes and remaining gates
 
 | Scope | Changes | Remaining evidence or work |

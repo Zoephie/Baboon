@@ -17,6 +17,9 @@ import re
 
 EVENT_START = re.compile(r"\bimage_event\s+")
 EVENT = re.compile(r"frame=([0-9]+) action=(publish|restore|evict|use|skip) key=([0-9]+) bytes=([0-9]+)")
+UPLOAD = re.compile(r"image_upload key=(\d+) bytes=(\d+) format=(\w+) source=(\w+) shape=(\w+) size=(\d+x\d+x\d+) mips=(\d+) parts=(\d+) content=(\d+)")
+WRITES = re.compile(r"image_writes bytes=(\d+) parts=(\d+) calls=(\d+)")
+DIRECT = re.compile(r"image_direct bytes=(\d+)")
 RESIDENCY = re.compile(r"\bresidency (?=\{)")
 WARM_SETTLED = re.compile(r"^phase\s+settled(?:\s|$)")
 CROSSING = re.compile(r"^\S.*?\s[0-9]+:[0-9]+ at .*?\bheld=(true|false)\b")
@@ -237,11 +240,35 @@ def analyze(path, top):
     settled = None
     snapshots = []
     storage = []
+    uploads = Counter()
+    by_format = Counter()
+    signatures = defaultdict(set)
+    first = {}
+    writes = Counter()
     phase_samples = crossing_waits = crossing_holds = 0
     assertion_count = None
     after_assertion = False
     with path.open(encoding="utf-8", errors="replace") as log:
         for number, line in enumerate(log, 1):
+            if match := UPLOAD.search(line):
+                key, size, fmt, src, shape, extent, mips, parts, content = match.groups()
+                key, size = int(key), int(size)
+                first.setdefault(key, size)
+                uploads[key] += size
+                by_format[fmt] += size
+                signatures[(fmt, src, extent, mips, content, size)].add(key)
+                writes["cached_parts"] += int(parts)
+                writes["cache_uploads"] += 1
+                continue
+            if match := WRITES.search(line):
+                size, parts, calls = map(int, match.groups())
+                writes["logical_bytes"] += size
+                writes["parts"] += parts
+                writes["calls"] += calls
+                continue
+            if match := DIRECT.search(line):
+                writes["direct_decode_bytes"] += int(match[1])
+                continue
             if line.startswith("frame_storage "):
                 storage.append(json.loads(line.split(" ", 1)[1]))
                 continue
@@ -284,6 +311,15 @@ def analyze(path, top):
 
     return {
         "file": str(path),
+        "texture_transfers": {
+            "whole_run": dict(writes),
+            "cache_bytes_by_format": dict(by_format.most_common()),
+            "cache_bytes": sum(uploads.values()),
+            "cache_unique_bytes": sum(first.values()),
+            "cache_repeat_bytes": sum(uploads.values()) - sum(first.values()),
+            "cache_unused_bytes": sum(n for key, n in uploads.items() if key not in trace.requested),
+            "possible_duplicate_bytes": sum(signature[-1] * (len(keys) - 1) for signature, keys in signatures.items()),
+        } if uploads else None,
         "file_totals": {"events": totals(file_counts, file_bytes), "warm_skipped_keys": len(file_skipped)},
         "scope": "after_first_settled" if settled is not None else "whole_file_no_settled_marker",
         "settled_line": settled,
