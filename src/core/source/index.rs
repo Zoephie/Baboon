@@ -607,7 +607,7 @@ pub fn save_tag_values(game: &str, root: &Path, values: &[(String, TagValues)]) 
 
 /// Which tags have values, with their facts and keys to the saved text.
 /// `None` for a folder with no index.
-pub(crate) fn load_saved_tag_values(game: &str, root: &Path) -> Option<Vec<(String, TagValues)>> {
+pub(crate) fn load_saved_tag_values(game: &str, root: &Path) -> Option<Vec<(Arc<str>, TagValues)>> {
     flush_index_row_writes();
     let conn = open_index_db().ok()?;
     let source_id = source_id(&conn, game, root).ok().flatten()?;
@@ -649,8 +649,9 @@ pub(crate) fn load_saved_tag_values(game: &str, root: &Path) -> Option<Vec<(Stri
                 }),
                 _ => None,
             };
+            let key: Arc<str> = key.into();
             let text = if has_text {
-                DeflatedText::from_saved(SavedTextKey { source_id, key: Arc::from(key.as_str()), fingerprint })
+                DeflatedText::from_saved(SavedTextKey { source_id, key: Arc::clone(&key), fingerprint })
             } else {
                 DeflatedText::not_searched()
             };
@@ -1311,7 +1312,7 @@ type ResolvedFiles = Vec<(String, Option<TagEntry>, bool, Option<(String, EntryF
 /// without case, beside the relative paths the walk found.
 #[derive(Clone, Copy)]
 struct CachedEntries<'a> {
-    by_rel: &'a HashMap<String, TagEntry>,
+    by_rel: &'a HashMap<String, &'a TagEntry>,
     by_folded: &'a HashMap<String, Vec<&'a String>>,
     walked: &'a HashSet<String>,
 }
@@ -1323,14 +1324,15 @@ impl<'a> CachedEntries<'a> {
     /// entry's file re-spelled (the merge re-keys it). A cached spelling that
     /// is on disk too is a sibling, never this file.
     fn entry_for(self, rel: &str) -> Option<(&'a String, &'a TagEntry)> {
-        if let Some(found) = self.by_rel.get_key_value(rel) {
-            return Some(found);
+        if let Some((path, &entry)) = self.by_rel.get_key_value(rel) {
+            return Some((path, entry));
         }
         self.by_folded
             .get(&rel.to_ascii_lowercase())?
             .iter()
             .find(|spelling| !self.walked.contains(spelling.as_str()))
             .and_then(|spelling| self.by_rel.get_key_value(spelling.as_str()))
+            .map(|(path, &entry)| (path, entry))
     }
 }
 
@@ -1375,7 +1377,7 @@ fn refresh_entry_index_remembering_non_tags(
         .filter_map(|entry| {
             Some((
                 path_to_display(&entry_relative_path(root, entry)?),
-                entry.clone(),
+                entry,
             ))
         })
         .collect::<HashMap<_, _>>();

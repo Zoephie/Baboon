@@ -75,8 +75,12 @@ impl KitValues {
     }
 
     pub fn set(&mut self, key: &str, values: TagValues) {
-        self.unmark(key);
-        Arc::make_mut(&mut self.rows).insert(key.into(), Arc::new(values));
+        self.set_shared(key.into(), values);
+    }
+
+    pub(crate) fn set_shared(&mut self, key: Arc<str>, values: TagValues) {
+        self.unmark(&key);
+        Arc::make_mut(&mut self.rows).insert(key, Arc::new(values));
     }
 
     /// Changed on disk: read again at the next search.

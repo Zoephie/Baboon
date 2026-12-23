@@ -22,7 +22,7 @@ use crate::app::documents::commit::written_changes;
 use crate::app::documents::disk_changes::is_read_again;
 use crate::app::shell::worker::{panic_text, spawn_pass};
 use crate::app::ui_kit::pace;
-use crate::core::source::rows::{lower_thread_priority, scan_stamped_rows};
+use crate::core::source::rows::{lower_thread_priority, scan_stamped_rows_by};
 use crate::core::source::{
     EntryIndexScanProgress, EntryIndexWriter, KitValues, ReadStamp, RowParts, SharedEntries, TagValues,
     folder_nodes, list_direct_child_nodes, load_saved_tag_values, refresh_entry_index_with_progress,
@@ -1704,7 +1704,7 @@ fn changes_found(tags: &TagKit, refresh: &EntryIndexRefresh) -> Vec<ChangedTag> 
 fn saved_values(game: GameId, root: &Path) -> Option<KitValues> {
     let mut values = KitValues::default();
     for (key, row) in load_saved_tag_values(game.as_str(), root)? {
-        values.set(&key, row);
+        values.set_shared(key, row);
     }
     Some(values)
 }
@@ -2432,10 +2432,12 @@ fn persist_changed_rows(
             refresh.errors.push(format!("{key}: {error:#}"));
         }
     }
-    let touched: Vec<TagEntry> = refresh.touched_entries().cloned().collect();
+    let entries = &refresh.entries;
+    let touched = &refresh.touched;
+    let entry_at = |at: usize| &entries[touched[at]];
     let parts = RowParts { references: true, values: true };
-    scan_stamped_rows(tags, tag_source, &touched, parts, stop, &|_, _| {}, &mut |at, stamp, row| {
-        let entry = &touched[at];
+    scan_stamped_rows_by(tags, tag_source, (touched.len(), entry_at), parts, stop, &|_, _| {}, &mut |at, stamp, row| {
+        let entry = entry_at(at);
         if row.is_ok() && !stamp.still_current(entry) {
             // Leave both the entry and its link/value rows for the next
             // refresh. This read cannot describe a stable file.

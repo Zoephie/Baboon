@@ -509,18 +509,6 @@ pub fn scan_rows<'a>(
     ordered_pass(count, stop, progress, &read, each);
 }
 
-pub(crate) fn scan_stamped_rows(
-    tags: &TagKit,
-    source: &TagSource,
-    entries: &[TagEntry],
-    parts: RowParts,
-    stop: &AtomicBool,
-    progress: &(dyn Fn(usize, usize) + Sync),
-    each: &mut dyn FnMut(usize, ReadStamp, Result<KitTagRow>) -> ControlFlow<()>,
-) {
-    scan_stamped_rows_by(tags, source, (entries.len(), |at| &entries[at]), parts, stop, progress, each);
-}
-
 pub(crate) fn scan_stamped_rows_by<'a>(
     tags: &TagKit,
     source: &TagSource,
