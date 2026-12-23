@@ -117,6 +117,10 @@ pub(super) fn install_kit_subtree(
     )
     .expect("scan the kit");
     h.app.install_loaded_source(LoadedSourceData {
+        // Only this scenario's subtree was enumerated. Treating that list
+        // as complete makes a refresh report the rest of the kit as new
+        // files during a camera benchmark.
+        complete_scan: false,
         tree: crate::core::source::build_folder_directory_tree(root).unwrap(),
         ..LoadedSourceData::for_entries(
             format!("{game:?}"),
