@@ -227,7 +227,32 @@ fn benchmark_fixture(fixture: &Fixture) {
     );
     let seconds = waveform.duration_secs();
     assert!((seconds - fixture.seconds).abs() < 0.75, "{}: expected {:.2}s, got {seconds:.3}s", fixture.path, fixture.seconds);
-    assert_eq!(pcm_bytes as u64, frames * u64::from(channels) * 2);
+    assert_eq!(waveform.clip().samples.len() as u64, frames * u64::from(channels));
+    // Compare against a separate checkout without holding a second recording
+    // in memory. Only the explicit reference run creates temporary PCM.
+    if let Some(dir) = std::env::var_os("BABOON_AUDIO_REFERENCE") {
+        use std::io::{Read, Write};
+        let path = std::path::PathBuf::from(dir).join(fixture.game.as_str());
+        let record = std::env::var_os("BABOON_AUDIO_RECORD_REFERENCE").is_some();
+        let mut file = std::fs::OpenOptions::new().read(!record).write(record).create_new(record).open(path).unwrap();
+        let mut block = [0u8; 16384];
+        for (i, samples) in waveform.clip().samples.chunks(8192).enumerate() {
+            let bytes = &mut block[..samples.len() * 2];
+            if record {
+                for (out, sample) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
+                    out.copy_from_slice(&sample.to_le_bytes());
+                }
+                file.write_all(bytes).unwrap();
+            } else {
+                file.read_exact(bytes).unwrap();
+                assert!(bytes.as_chunks::<2>().0.iter().zip(samples).all(|(b, s)| *b == s.to_le_bytes()), "PCM disagreement in block {i}");
+            }
+        }
+        if !record {
+            assert_eq!(file.read(&mut block).unwrap(), 0);
+            eprintln!("matched_samples={} ", waveform.clip().samples.len());
+        }
+    }
     let original_pcm = Arc::downgrade(&waveform.clip().samples);
 
     let warm_started = Instant::now();

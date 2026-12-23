@@ -375,7 +375,7 @@ const NO_SEEK: u64 = u64::MAX;
 /// play — reading and advancing [`PlaybackShared`] so the UI sees where it is
 /// and can move it.
 struct PcmSource {
-    samples: Arc<[i16]>,
+    samples: Arc<Vec<i16>>,
     shared: Arc<PlaybackShared>,
     channels: u16,
     sample_rate: u32,
@@ -389,7 +389,7 @@ struct PcmSource {
 }
 
 impl PcmSource {
-    fn new(waveform: &Waveform, samples: Arc<[i16]>, shared: Arc<PlaybackShared>, start: u64) -> Self {
+    fn new(waveform: &Waveform, samples: Arc<Vec<i16>>, shared: Arc<PlaybackShared>, start: u64) -> Self {
         let channels = waveform.channels().min(2);
         Self {
             frames: waveform.frames(),
@@ -484,7 +484,7 @@ impl Source for PcmSource {
 /// original clip; for wider recordings only the loaded voice keeps the fold.
 struct PreparedPlay {
     waveform: Arc<Waveform>,
-    samples: Arc<[i16]>,
+    samples: Arc<Vec<i16>>,
 }
 
 impl PreparedPlay {
@@ -493,7 +493,7 @@ impl PreparedPlay {
         let channels = usize::from(clip.channels);
         let samples = if channels > 2 {
             let valid = waveform.frames() as usize * channels;
-            blam_tags::audio::downmix_to_stereo(&clip.samples[..valid], channels).into()
+            Arc::new(blam_tags::audio::downmix_to_stereo(&clip.samples[..valid], channels))
         } else {
             Arc::clone(&clip.samples)
         };
@@ -510,7 +510,7 @@ struct Voice {
     label: Arc<str>,
     /// The sound as decoded, with its summaries.
     waveform: Arc<Waveform>,
-    samples: Arc<[i16]>,
+    samples: Arc<Vec<i16>>,
     shared: Arc<PlaybackShared>,
     sink: Option<Sink>,
     endpoint: u64,
@@ -761,13 +761,49 @@ fn resolve_named(kit: &TagKit, sound: &TagReference, params: &SoundParams) -> Re
     Ok(PlannedMedia { media: Arc::new(media), localized })
 }
 
-fn decode_recording(library: &MediaLibrary, planned: &PlannedMedia) -> Result<Arc<Clip>, String> {
+/// Dropping a play or preview wakes its worker immediately. Only the worker
+/// touches the library, even if a tab closes during a bank read.
+struct CancelAudition(Sender<bool>);
+
+impl Drop for CancelAudition {
+    fn drop(&mut self) {
+        let _ = self.0.send(false);
+    }
+}
+
+struct AuditionWait {
+    wake: Wake,
+    signals: Receiver<bool>,
+}
+
+fn audition_wait() -> (CancelAudition, AuditionWait) {
+    let (send, signals) = mpsc::channel();
+    let cancel = CancelAudition(send.clone());
+    let wake: Wake = Arc::new(move || { let _ = send.send(true); });
+    (cancel, AuditionWait { wake, signals })
+}
+
+impl AuditionWait {
+    fn clip(&self, library: &MediaLibrary, media: &PlannedMedia) -> Option<Result<Arc<Clip>, String>> {
+        if self.signals.try_recv() == Ok(false) {
+            return None;
+        }
+        match library.wait_for_recording(media, &self.wake, || self.signals.recv() == Ok(true))? {
+            ClipState::Ready(clip) => Some(Ok(clip)),
+            ClipState::Failed(_, detail) => Some(Err(detail.to_string())),
+            ClipState::Pending => None,
+        }
+    }
+}
+
+fn decode_recording(library: &MediaLibrary, planned: &PlannedMedia, wait: &AuditionWait) -> Result<Arc<Clip>, String> {
+    let withdrawn = || "audition withdrawn".to_owned();
     let MediaSource::WwiseEvent { packages, event, event_id, language, external } = &planned.media.source else {
         if matches!(planned.media.source, MediaSource::Fmod { audition: false, .. }) {
             let whole = PlannedMedia { media: Arc::new(planned.media.for_audition()), localized: planned.localized };
-            return wait_for_clip(|wake| library.clip(&whole, Some(wake)));
+            return wait.clip(library, &whole).ok_or_else(withdrawn)?;
         }
-        return wait_for_clip(|wake| library.clip(planned, Some(wake)));
+        return wait.clip(library, planned).ok_or_else(withdrawn)?;
     };
 
     let banks = EventBanks::open(library, packages, language.as_deref())
@@ -775,7 +811,7 @@ fn decode_recording(library: &MediaLibrary, planned: &PlannedMedia) -> Result<Ar
     let recordings = banks.recordings(event, *event_id, external.as_ref())?;
     let mut error = format!("event '{event}' plays no recording");
     for recording in recordings {
-        match wait_for_clip(|wake| library.clip(&recording, Some(wake))) {
+        match wait.clip(library, &recording).ok_or_else(withdrawn)? {
             Ok(clip) => return Ok(clip),
             Err(detail) => error = detail,
         }
@@ -843,13 +879,14 @@ fn resolve_waveform(
     summaries: &Waveforms,
     source: ClipSource,
     previous: Option<Arc<Waveform>>,
+    wait: &AuditionWait,
 ) -> Result<Arc<Waveform>, String> {
     let clip = match source {
-        ClipSource::Media(media) => decode_recording(library, &media),
+        ClipSource::Media(media) => decode_recording(library, &media, wait),
         ClipSource::Named { kit, sound, params } => {
             let media = resolve_named(&kit, &sound, &params)?;
             drop(kit);
-            decode_recording(library, &media)
+            decode_recording(library, &media, wait)
         }
         ClipSource::CampaignEvolved { sounds, tag, language, row } => decode_campaign_evolved(library, sounds, &tag, language.as_deref(), row),
         ClipSource::Nothing(reason) => return Err(reason.to_string()),
@@ -875,6 +912,7 @@ fn source_language(source: &ClipSource) -> Option<Option<Arc<str>>> {
 }
 
 struct PendingPlay {
+    _cancel: Option<CancelAudition>,
     id: u64,
     owner: Option<SoundOwner>,
     clip: Option<String>,
@@ -887,6 +925,7 @@ struct PendingPlay {
 }
 
 struct PreviewEntry {
+    _cancel: Option<CancelAudition>,
     preview: Preview,
     request: u64,
     language: Option<Option<Arc<str>>>,
@@ -1250,13 +1289,14 @@ impl AudioState {
             _ => PreviewState::Pending,
         };
         let pending = matches!(state, PreviewState::Pending);
-        self.previews.insert(owner.clone(), PreviewEntry { preview: Preview { clip, state }, request, language });
+        let (cancel, wait) = audition_wait();
+        self.previews.insert(owner.clone(), PreviewEntry { preview: Preview { clip, state }, request, language, _cancel: Some(cancel) });
         if pending {
             let library = scene::library(ctx);
             let summaries = Arc::clone(&self.jobs.summaries);
             let for_error = owner.clone();
             self.spawn_job(ctx,
-                move || AudioDone::Preview { request, owner, decoded: resolve_waveform(&library, &summaries, source, previous) },
+                move || AudioDone::Preview { request, owner, decoded: resolve_waveform(&library, &summaries, source, previous, &wait) },
                 move |error| AudioDone::Preview { request, owner: for_error, decoded: Err(error) },
             );
         }
@@ -1291,14 +1331,16 @@ impl AudioState {
         let request = self.next_request;
         let previous = self.preview_waveform(owner.as_ref(), clip.as_deref());
         self.set_status(owner.clone(), Status::info(decoding_status(&label)));
+        let (cancel, wait) = audition_wait();
         self.play = Some(PendingPlay {
+            _cancel: Some(cancel),
             id: request, owner, clip, label, language: source_language(&source),
             start: None, opening: false, prepared: None,
         });
         let library = scene::library(ctx);
         let summaries = Arc::clone(&self.jobs.summaries);
         self.spawn_job(ctx,
-            move || AudioDone::Play { request, decoded: resolve_waveform(&library, &summaries, source, previous).map(PreparedPlay::new) },
+            move || AudioDone::Play { request, decoded: resolve_waveform(&library, &summaries, source, previous, &wait).map(PreparedPlay::new) },
             move |error| AudioDone::Play { request, decoded: Err(error) },
         );
     }
@@ -1312,6 +1354,7 @@ impl AudioState {
         let reuse = voice.sink.as_ref().filter(|sink| !sink.empty()).map(|_| voice.endpoint);
         self.next_request += 1;
         let play = PendingPlay {
+            _cancel: None,
             id: self.next_request, owner: voice.owner.clone(), clip: voice.clip.as_deref().map(str::to_owned),
             label: voice.label.to_string(), language: None,
             start: None, opening: false, prepared: None,
@@ -1354,6 +1397,7 @@ impl AudioState {
         match done {
             AudioDone::Preview { request, owner, decoded } => {
                 if let Some(entry) = self.previews.get_mut(&owner).filter(|entry| entry.request == request) {
+                    entry._cancel = None;
                     entry.preview.state = match decoded {
                         Ok(waveform) => PreviewState::Ready(waveform),
                         Err(error) => PreviewState::Failed(error),
@@ -1361,7 +1405,8 @@ impl AudioState {
                 }
             }
             AudioDone::Play { request, decoded } => {
-                if self.play.as_ref().is_some_and(|play| play.id == request) {
+                if let Some(play) = self.play.as_mut().filter(|play| play.id == request) {
+                    play._cancel = None;
                     self.finish_decode(decoded, ctx);
                 }
             }
@@ -1384,6 +1429,7 @@ impl AudioState {
                 Err(error) => PreviewState::Failed(error.clone()),
             };
             self.previews.insert(owner.clone(), PreviewEntry {
+                _cancel: None,
                 preview: Preview { clip: clip.clone(), state },
                 request: play.id,
                 language: play.language.clone(),

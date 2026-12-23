@@ -449,7 +449,7 @@ fn waveform(channels: u16, samples: Vec<i16>) -> Arc<Waveform> {
         channels,
         sample_rate: 1000,
         frames: samples.len() as u64 / u64::from(channels),
-        samples: samples.into(),
+        samples: Arc::new(samples),
         loop_span: None,
         seek_anchors: None,
         markers: Vec::new(),

@@ -463,7 +463,7 @@ fn multichannel_play_uses_the_preview_but_owns_its_stereo_fold() {
     assert!(Arc::ptr_eq(&voice.waveform, &preview));
     let stereo = Arc::downgrade(&voice.samples);
     let expected = blam_tags::audio::downmix_to_stereo(&preview.clip().samples, 4);
-    assert_eq!(&*voice.samples, expected.as_slice());
+    assert_eq!(voice.samples.as_slice(), expected.as_slice());
     let mut pcm = PcmSource::new(&voice.waveform, voice.samples.clone(), voice.shared.clone(), 102);
     assert_eq!(pcm.channels(), 2);
     assert_eq!([pcm.next().unwrap(), pcm.next().unwrap()], [expected[204], expected[205]]);
@@ -543,6 +543,6 @@ fn a_pending_wwise_play_keeps_its_original_language_across_tabs() {
     let waveform = audio.preview_waveform(Some(&a), Some("event")).expect("French waveform");
     assert_eq!(waveform.clip().sample_rate, expected.sample_rate);
     assert_eq!(waveform.clip().channels, expected.channels);
-    assert_eq!(&*waveform.clip().samples, &expected.samples[..]);
+    assert_eq!(waveform.clip().samples.as_slice(), &expected.samples[..]);
     assert!(audio.status_is_for(&a) && !audio.status_is_for(&b));
 }

@@ -8,8 +8,19 @@
 cargo test --release --lib --no-run
 cargo test --manifest-path ../blam-tags/Cargo.toml --release -p blam-audio --lib --no-run
 python3 -B todo/efficiency/audio.py "$APP_TEST" "$AUDIO_TEST" --repeat 3
+python3 -B todo/efficiency/audio.py "$APP_TEST" "$AUDIO_TEST" --control "$REFERENCE_TEST" --repeat 3
 python3 -B todo/efficiency/measure.py "$APP_TEST" --trace --idle 13 --routes b30 h2 h3 odst kiva h4 h2amp sanctuary
 ```
+
+For a paired comparison build the previous revision with just the
+`BABOON_AUDIO_REFERENCE` block from `lifecycle_kit_tests.rs` added after
+the cold preview. Keep its original engine pin. For each kit the reference
+process writes the PCM to a new scratch file and the candidate compares
+every sample and the exact end of file in 16 KiB blocks. The runner deletes
+the reference after comparison. Do not distribute kit content. On macOS the
+runner also collects `/usr/bin/time -l` peak RSS and peak footprint in bytes.
+These peaks include the entire test process and the second load. Compare
+the cold request time printed before the reference I/O, not total wall time.
 
 Use the seven `BLAM_TEST_*` variables from `measure.py` pointing at each kit's `tags` directory for the engine's `cargo test --release -p blam-audio -- --ignored --nocapture --test-threads=1` in the engine checkout. Check that no kit was skipped. These include the seven `scene_kits` routes, the Reach seam check and external voice cases.
 

@@ -226,7 +226,7 @@ pub(super) fn clip_of(samples: Vec<i16>, channels: u16, sample_rate: u32) -> Arc
         channels,
         sample_rate,
         frames: (samples.len() as u64).checked_div(u64::from(channels)).unwrap_or(0),
-        samples: samples.into(),
+        samples: Arc::new(samples),
         loop_span: None,
         seek_anchors: None,
         markers: Vec::new(),

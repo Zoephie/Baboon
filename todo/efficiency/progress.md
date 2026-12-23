@@ -268,7 +268,27 @@ Cold here means first library request in a new process. OS caches are uncontroll
 - `audio-scenes-pko9t2rl`: all 21 opt-in engine cases passed. Reach Forge had zero dropout windows in 35,994 checks. The H2A Relic test previously reported zero Wwise starts despite audible output on both the old and new engines. Counting unique starts throughout the run instead of only the final rotating history found 284 voices; peak 0.1950 and RMS 0.02189 were unchanged. Some silence-named Wwise posts still report `UnsupportedCodec`, separate from media decode failures.
 - `baboon-efficiency-mavgy9yd`: the virtual paced reader recorded no underruns through drain. All 3,240 turn frames and 482 Sanctuary steps completed without held pictures at the default budget. Peak decoded cache MiB: CE 4.11, H2 5.23, Guardian 9.45, ODST 12.40, Kiva 21.39, H4 14.66, Zanzibar 75.59, Sanctuary 83.80. Every 13-second idle sample had zero cached PCM, pins, pending jobs and open FMOD/Wwise sets.
 
-**Limits:** This bounds recording lookahead and the mix ring. A single long Vorbis, Opus, FMOD or WEM recording still decodes to its full PCM extent. The 256 MiB cache target is soft under live holds and uncollected replies. Codec scratch, OS mappings, hardware-device timing and real underrun behavior remain open. Superseded audition replies cannot reopen a closed tab, but an already dispatched independent audition job can still finish.
+### Incremental decoding and shared PCM
+
+Engine `ceaf0ef3` and `7af69d26`. Opus, FMOD and Wwise Vorbis emit packets; inline PCM, Xbox ADPCM and Wwise PCM emit blocks. CE crosslaps in float and emits at most 4,096 frames at a time, retaining one stream's planes and the previous tail. An unsuccessful decoder can discard provisional samples before a retry. The worker validates lengths, applies playback boundaries and shares its allocation with the cache, scene and waveform. Capacity counts toward the budget. The stereo fold for wider auditions is still separate.
+
+Withdrawing the last waiting session or audition now signals the running decoder. Other owners keep their delivery. A worker that saw cancellation and then gained another owner restarts before publishing. Bank invalidation and shutdown also stop obsolete decoding. The callback still reads validated, directly indexed PCM.
+
+`audio-lifecycle-g7o62tlo`: three pairs per title against Baboon `01fdee65` with engine `5b09c03a`, using the [reference probe](measurements.md#audio-lifecycle). All 277,700,244 interleaved sample comparisons and all EOF checks matched. All 48 cases passed, including the queue and primed transport checks. Each title ended with zero cached and pinned PCM. Medians below are macOS process peaks over the complete lifecycle, and first preview latency before reference I/O. The reference ran first in each pair. Small timing differences with three pairs and uncontrolled OS caches need more trials.
+
+| Kit | Peak footprint MiB, old → new | Peak RSS MiB, old → new | Cold ms, old → new |
+|---|---:|---:|---:|
+| CE | 98.98 → 28.69 | 113.38 → 43.33 | 97.19 → 95.36 |
+| H2 | 72.75 → 31.47 | 87.05 → 46.05 | 143.81 → 142.37 |
+| H3 | 128.34 → 67.88 | 143.52 → 83.28 | 191.09 → 198.71 |
+| ODST | 125.80 → 56.36 | 141.03 → 71.78 | 211.88 → 206.81 |
+| Reach | 186.06 → 75.11 | 201.38 → 90.66 | 316.73 → 306.53 |
+| H4 | 89.98 → 68.58 | 104.11 → 82.92 | 95.00 → 97.10 |
+| H2A | 67.55 → 45.02 | 81.67 → 59.33 | 86.22 → 88.77 |
+
+`pcm-scenes-a_0ezb2c`: 21 engine checks passed, including all seven scene routes and 35,994 Reach Forge windows with zero dropouts. The primed transport had zero underruns in steady, post-seek and post-reset runs; the deliberate reset itself returned its expected silent block.
+
+**Limits:** Playback begins after the entire clip validates and holds its full PCM extent while in use. A valid single-stream CE recording can still require large float planes. Plain Ogg fallback can collect a whole stream. Encoded input, Wwise packet reconstruction, opening banks and one-shot foreign reads can still complete before cancellation takes effect. The 256 MiB cache target is soft under live holds and uncollected replies. Codec-specific scratch, OS mappings, hardware-device timing and real underrun behavior remain open.
 
 ## Landed changes and remaining gates
 
