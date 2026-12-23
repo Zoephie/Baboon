@@ -1454,7 +1454,7 @@ mod tests {
             let entries = app.model.kits[0].source.as_ref().unwrap().entries.clone();
             let indices = (0..entries.len()).rev().collect::<Vec<_>>();
             let mut time = 1.0;
-            let mut frame = |app: &mut Baboon, events| {
+            let mut frame = |app: &mut Baboon, events, capture_visible| {
                 time += 0.1;
                 let mut row = egui::Rect::NOTHING;
                 let mut visible = Vec::new();
@@ -1463,23 +1463,29 @@ mod tests {
                     events, time: Some(time), ..Default::default()
                 };
                 let (output, selected_key) = browser_frame(app, &context, input, pane.as_deref(), "navigation_test", |ui| {
-                    TREE_ROW_TOPS.with(|tops| tops.borrow_mut().clear());
                     ScrollArea::vertical().id_salt("navigation_test_scroll").auto_shrink([false, false]).show(ui, |ui| {
                         row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ui.spacing().interact_size.y));
+                        if capture_visible {
+                            start_tree_row_top_capture();
+                        }
                         draw_entry_list(ui, &indices, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: true, sort: BrowserSort::Name, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, None);
-                        visible = TREE_ROW_TOPS.with(|tops| tops.borrow().iter()
-                            .filter(|(_, y)| *y >= ui.clip_rect().top() && *y < ui.clip_rect().bottom())
-                            .map(|(key, _)| key.clone()).collect());
+                        if capture_visible {
+                            visible = take_tree_row_tops()
+                                .into_iter()
+                                .filter(|(_, y)| *y >= ui.clip_rect().top() && *y < ui.clip_rect().bottom())
+                                .map(|(key, _)| key)
+                                .collect();
+                        }
                     });
                 }, |_| {});
                 (output, row, visible, selected_key)
             };
-            let (_, row, _, _) = frame(&mut app, Vec::new());
+            let (_, row, _, _) = frame(&mut app, Vec::new(), false);
             let button = |pressed| egui::Event::PointerButton {
                 pos: row.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
             };
-            frame(&mut app, vec![egui::Event::PointerMoved(row.center()), button(true)]);
-            let (_, _, _, selected) = frame(&mut app, vec![button(false)]);
+            frame(&mut app, vec![egui::Event::PointerMoved(row.center()), button(true)], false);
+            let (_, _, _, selected) = frame(&mut app, vec![button(false)], false);
             assert_eq!(selected, Some(barrel.clone()), "the browser's sort order wins over source order");
             let key_event = |key| egui::Event::Key {
                 key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
@@ -1487,28 +1493,28 @@ mod tests {
             for (key, expected) in [(egui::Key::ArrowDown, &model), (egui::Key::ArrowDown, &render),
                 (egui::Key::ArrowDown, &render), (egui::Key::ArrowUp, &model),
                 (egui::Key::Home, &barrel), (egui::Key::End, &render)] {
-                frame(&mut app, vec![key_event(key)]);
-                for _ in 0..4 { frame(&mut app, Vec::new()); }
-                let (_, _, visible, selected) = frame(&mut app, Vec::new());
+                frame(&mut app, vec![key_event(key)], false);
+                for _ in 0..4 { frame(&mut app, Vec::new(), false); }
+                let (_, _, visible, selected) = frame(&mut app, Vec::new(), true);
                 assert_eq!(selected.as_ref(), Some(expected));
                 assert!(visible.contains(expected), "keyboard selection must scroll into view");
                 assert!(!app.model.kits[0].open_tabs.contains(&model), "arrows must not open a tag");
             }
-            frame(&mut app, vec![key_event(egui::Key::PageUp)]);
-            for _ in 0..4 { frame(&mut app, Vec::new()); }
-            assert_ne!(frame(&mut app, Vec::new()).3, Some(render.clone()));
-            frame(&mut app, vec![key_event(egui::Key::Home)]);
-            for _ in 0..4 { frame(&mut app, Vec::new()); }
-            frame(&mut app, vec![key_event(egui::Key::PageDown)]);
-            for _ in 0..4 { frame(&mut app, Vec::new()); }
-            assert_ne!(frame(&mut app, Vec::new()).3, Some(barrel));
-            frame(&mut app, vec![key_event(egui::Key::Home)]);
-            for _ in 0..4 { frame(&mut app, Vec::new()); }
-            frame(&mut app, vec![key_event(egui::Key::ArrowDown)]);
-            for _ in 0..4 { frame(&mut app, Vec::new()); }
-            let (output, _, _, _) = frame(&mut app, vec![egui::Event::Copy]);
+            frame(&mut app, vec![key_event(egui::Key::PageUp)], false);
+            for _ in 0..4 { frame(&mut app, Vec::new(), false); }
+            assert_ne!(frame(&mut app, Vec::new(), false).3, Some(render.clone()));
+            frame(&mut app, vec![key_event(egui::Key::Home)], false);
+            for _ in 0..4 { frame(&mut app, Vec::new(), false); }
+            frame(&mut app, vec![key_event(egui::Key::PageDown)], false);
+            for _ in 0..4 { frame(&mut app, Vec::new(), false); }
+            assert_ne!(frame(&mut app, Vec::new(), false).3, Some(barrel));
+            frame(&mut app, vec![key_event(egui::Key::Home)], false);
+            for _ in 0..4 { frame(&mut app, Vec::new(), false); }
+            frame(&mut app, vec![key_event(egui::Key::ArrowDown)], false);
+            for _ in 0..4 { frame(&mut app, Vec::new(), false); }
+            let (output, _, _, _) = frame(&mut app, vec![egui::Event::Copy], false);
             assert_eq!(crate::app::copied_text(&output.platform_output), MODEL);
-            frame(&mut app, vec![key_event(egui::Key::Enter)]);
+            frame(&mut app, vec![key_event(egui::Key::Enter)], false);
             assert_eq!(app.model.kits[0].selected_key, Some(model.clone()));
             let tree = app.views[id].tag_trees.home_tree().unwrap();
             let tile = |key: &str| tree.tiles.iter().find_map(|(id, tile)|

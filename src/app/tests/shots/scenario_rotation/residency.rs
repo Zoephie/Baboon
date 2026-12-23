@@ -266,6 +266,16 @@ impl Trace {
             if let Ok(seconds) = std::env::var("BABOON_REOPEN_DELAY") {
                 Self::wait_idle(h, &seconds);
                 self.mark(h, "before_reopen");
+                #[cfg(target_os = "macos")]
+                if std::env::var_os("BABOON_STACK_BARRIER").is_some() {
+                    // The profiling parent reads the idle marker, takes
+                    // a live heap snapshot, then lets this test continue.
+                    use std::io::Write as _;
+                    std::io::stdout().flush().unwrap();
+                    let mut reply = String::new();
+                    std::io::stdin().read_line(&mut reply).unwrap();
+                    assert_eq!(reply.trim(), "next", "allocation profiler disconnected");
+                }
             }
             h.app.select_entry(page.key.clone(), &h.ctx.clone());
             let start = Instant::now();

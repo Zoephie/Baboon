@@ -159,7 +159,8 @@ fn a_name_wider_than_its_row_gets_no_path_prefix() {
     assert_eq!(wide, "objects\\props\\an_extremely_long_tag_name_that_cannot_fit");
 }
 use super::{
-    Reveal, TREE_ROW_TOPS, TREE_ROWS_LAID_OUT, TREE_SKIPS_ROWS, draw_tree, draw_tree_lazy,
+    Reveal, TREE_ROWS_LAID_OUT, TREE_SKIPS_ROWS, draw_tree, draw_tree_lazy,
+    start_tree_row_top_capture, take_tree_row_tops,
 };
 
 fn test_opening(default_open: bool, force_open: bool) -> HeaderOpening<'static> {
@@ -2213,7 +2214,7 @@ struct Browser {
     lazy_root: Option<std::path::PathBuf>,
     skips: bool,
     time: f64,
-    /// Where the previous frame put each row, for aiming a click.
+    /// Where the previous frame put each row, if captured for aiming a click.
     last: Vec<(String, f32)>,
     content_height: f32,
     /// The offset the last frame was drawn at. A frame given no offset
@@ -2250,6 +2251,7 @@ impl Browser {
         offset: Option<f32>,
         events: Vec<egui::Event>,
         reveal: Option<Reveal<'_>>,
+        capture_rows: bool,
     ) -> Frame {
         self.time += 1.0 / 60.0;
         // A reveal scrolls the area itself, so its frames are left free.
@@ -2270,7 +2272,9 @@ impl Browser {
         };
         TREE_SKIPS_ROWS.with(|skips| skips.set(self.skips));
         TREE_ROWS_LAID_OUT.with(|count| count.set(0));
-        TREE_ROW_TOPS.with(|tops| tops.borrow_mut().clear());
+        if capture_rows {
+            start_tree_row_top_capture();
+        }
         let mut viewport = egui::Rect::NOTHING;
         let mut content_height = 0.0;
         let mut shown_offset = 0.0;
@@ -2296,13 +2300,17 @@ impl Browser {
                 content_height = output.content_size.y;
             });
         });
+        let tops = if capture_rows {
+            take_tree_row_tops()
+        } else {
+            Vec::new()
+        };
         // What the frame asked to load, loaded once it has drawn, as the
         // browser's command does.
         if let Some(root) = lazy_root {
             super::load_lazy_folders(tree, entries, None, root, &names, &load_requests);
         }
         TREE_SKIPS_ROWS.with(|skips| skips.set(true));
-        let tops = TREE_ROW_TOPS.with(|tops| std::mem::take(&mut *tops.borrow_mut()));
         let row_height = self.ctx.global_style().spacing.interact_size.y;
         let visible = tops
             .iter()
@@ -2339,7 +2347,11 @@ impl Browser {
     }
 
     fn scrolled(&mut self, offset: f32) -> Frame {
-        self.frame(Some(offset), Vec::new(), None)
+        self.frame(Some(offset), Vec::new(), None, true)
+    }
+
+    fn advance(&mut self, offset: Option<f32>, reveal: Option<Reveal<'_>>) {
+        self.frame(offset, Vec::new(), reveal, false);
     }
 
     /// `END` resolved against the last frame's content height.
@@ -2351,9 +2363,9 @@ impl Browser {
         }
     }
 
-    /// Press and release on the first row labelled `label`. Returns the
-    /// release frame, the one the click lands on.
-    fn click_row(&mut self, label: &str) -> Frame {
+    /// Press and release on the first row labelled `label`. The release
+    /// frame can be captured for assertions or for aiming the next click.
+    fn click_row(&mut self, label: &str, capture_release: bool) -> Frame {
         let (_, top) = self
             .last
             .iter()
@@ -2371,8 +2383,9 @@ impl Browser {
             None,
             vec![egui::Event::PointerMoved(pos), button(true)],
             None,
+            false,
         );
-        self.frame(None, vec![button(false)], None)
+        self.frame(None, vec![button(false)], None, capture_release)
     }
 }
 
@@ -2415,7 +2428,7 @@ fn skipping_rows_shows_what_laying_out_every_row_shows() {
 fn an_expanded_tree_lays_out_only_the_rows_it_shows() {
     let mut browser = Browser::new(true);
     for offset in OFFSETS {
-        browser.scrolled(offset);
+        browser.advance(Some(offset), None);
         let frame = browser.scrolled(offset);
         assert!(
             frame.laid_out <= frame.visible.len() + 16,
@@ -2435,10 +2448,10 @@ fn a_folder_scrolled_away_mid_animation_is_measured_again() {
     let mut full = Browser::new(false);
     for browser in [&mut skipping, &mut full] {
         browser.scrolled(0.0);
-        browser.click_row("sub_00");
+        browser.click_row("sub_00", false);
         // One frame into the close animation, then scroll far past it.
-        browser.frame(None, Vec::new(), None);
-        browser.scrolled(200_000.0);
+        browser.advance(None, None);
+        browser.advance(Some(200_000.0), None);
         // Let the animation finish while the folder is off screen.
         browser.time += 1.0;
     }
@@ -2459,11 +2472,11 @@ fn a_folder_scrolled_away_mid_animation_is_measured_again() {
 fn clicking_a_tag_draws_the_rest_of_the_tree() {
     for skips in [true, false] {
         let mut browser = Browser::new(skips);
-        browser.scrolled(90_000.0);
+        browser.advance(Some(90_000.0), None);
         let before = browser.scrolled(90_000.0);
         let (label, _) = before.visible[before.visible.len() / 2].clone();
         assert!(label.starts_with("file:"), "aimed at `{label}`, not a tag");
-        let clicked = browser.click_row(&label);
+        let clicked = browser.click_row(&label, true);
         let context = format!("skips {skips}, clicking `{label}`");
         assert_eq!(
             clicked.content_height, before.content_height,
@@ -2478,7 +2491,7 @@ fn clicking_a_tag_draws_the_rest_of_the_tree() {
 #[test]
 fn revealing_a_skipped_tag_scrolls_it_into_view() {
     let mut browser = Browser::new(true);
-    browser.scrolled(0.0);
+    browser.advance(Some(0.0), None);
     let key = "file:folder_30/sub_05/tag_100.biped";
     let ancestors = vec!["folder_30".to_owned(), "sub_05".to_owned()];
     let reveal = Reveal {
@@ -2486,11 +2499,11 @@ fn revealing_a_skipped_tag_scrolls_it_into_view() {
         remaining: &ancestors,
         folder: false,
     };
-    let mut shown = false;
-    for _ in 0..4 {
-        let frame = browser.frame(None, Vec::new(), Some(reveal));
-        shown = frame.visible.iter().any(|(name, _)| name == key);
+    for _ in 0..3 {
+        browser.advance(None, Some(reveal));
     }
+    let frame = browser.frame(None, Vec::new(), Some(reveal), true);
+    let shown = frame.visible.iter().any(|(name, _)| name == key);
     assert!(shown, "the revealed tag never came into view");
 }
 
@@ -2524,7 +2537,7 @@ fn the_current_tag_or_folder_is_highlighted() {
 #[test]
 fn revealing_a_folder_brings_its_row_into_view() {
     let mut browser = Browser::new(true);
-    browser.scrolled(0.0);
+    browser.advance(Some(0.0), None);
     set_reveal_align(&browser.ctx, Some(egui::Align::Center));
     let ancestors = vec!["folder_30".to_owned()];
     let reveal = Reveal {
@@ -2532,13 +2545,13 @@ fn revealing_a_folder_brings_its_row_into_view() {
         remaining: &ancestors,
         folder: true,
     };
-    let mut shown = false;
-    for _ in 0..4 {
-        let frame = browser.frame(None, Vec::new(), Some(reveal));
-        // Folder rows are named by label alone; the first tag under it
-        // says which `sub_05` came into view.
-        shown = frame.visible.iter().any(|(name, _)| name == "file:folder_30/sub_05/tag_000.biped");
+    for _ in 0..3 {
+        browser.advance(None, Some(reveal));
     }
+    let frame = browser.frame(None, Vec::new(), Some(reveal), true);
+    // Folder rows are named by label alone; the first tag under it
+    // says which `sub_05` came into view.
+    let shown = frame.visible.iter().any(|(name, _)| name == "file:folder_30/sub_05/tag_000.biped");
     assert!(shown, "the revealed folder never came into view");
 }
 
@@ -2560,7 +2573,7 @@ fn following_the_current_tab_leaves_a_row_in_view_where_it_is() {
         assert!(frame.visible.iter().any(|(name, _)| name == key), "{key} starts in view");
         set_reveal_align(&browser.ctx, align);
         for _ in 0..4 {
-            browser.frame(None, Vec::new(), Some(reveal));
+            browser.advance(None, Some(reveal));
         }
         browser.offset
     };
@@ -2582,7 +2595,7 @@ fn revealing_into_a_collapsed_off_screen_folder_opens_it() {
         .map(|(_, top)| *top)
         .expect("folder_30 was laid out on the first frame");
     browser.scrolled(offset);
-    browser.click_row("folder_30");
+    browser.click_row("folder_30", false);
     browser.time += 1.0;
     let collapsed = browser.scrolled(0.0);
     assert!(
@@ -2600,11 +2613,11 @@ fn revealing_into_a_collapsed_off_screen_folder_opens_it() {
         remaining: &ancestors,
         folder: false,
     };
-    let mut shown = false;
-    for _ in 0..4 {
-        let frame = browser.frame(None, Vec::new(), Some(reveal));
-        shown = frame.visible.iter().any(|(name, _)| name == key);
+    for _ in 0..3 {
+        browser.advance(None, Some(reveal));
     }
+    let frame = browser.frame(None, Vec::new(), Some(reveal), true);
+    let shown = frame.visible.iter().any(|(name, _)| name == key);
     assert!(shown, "the revealed tag never came into view");
 }
 
@@ -2628,15 +2641,15 @@ fn the_lazy_tree_skips_rows_without_moving_any() {
     for browser in [&mut skipping, &mut full] {
         browser.scrolled(0.0);
         for folder in (0..25).rev() {
-            browser.click_row(&format!("folder_{folder:02}"));
+            browser.click_row(&format!("folder_{folder:02}"), folder != 0);
         }
         browser.time += 1.0;
         // A folder loads once the frame that drew it open is over, so the
         // last one clicked fills on the frame after that.
-        browser.scrolled(0.0);
-        browser.scrolled(0.0);
+        browser.advance(Some(0.0), None);
+        browser.advance(Some(0.0), None);
     }
-    full.scrolled(END);
+    full.advance(Some(END), None);
     let opened = full.scrolled(END);
     assert!(
         opened
@@ -2671,7 +2684,7 @@ fn a_rebuilt_tree_does_not_reuse_heights_from_the_old_one() {
     let mut skipping = Browser::new(true);
     let mut full = Browser::new(false);
     for offset in OFFSETS {
-        skipping.scrolled(offset);
+        skipping.advance(Some(offset), None);
     }
     for browser in [&mut skipping, &mut full] {
         browser
@@ -2690,8 +2703,8 @@ fn a_rebuilt_tree_does_not_reuse_heights_from_the_old_one() {
 #[test]
 fn deleting_a_visible_tag_keeps_the_tree_scroll_position() {
     let mut browser = Browser::new(true);
-    browser.scrolled(0.0);
-    browser.scrolled(90_000.0);
+    browser.advance(Some(0.0), None);
+    browser.advance(Some(90_000.0), None);
     let before = browser.scrolled(90_000.0);
     let key = before.visible.iter().find(|(name, _)| name.starts_with("file:")).unwrap().0.clone();
     let offset = browser.offset;
@@ -2699,7 +2712,7 @@ fn deleting_a_visible_tag_keeps_the_tree_scroll_position() {
     browser.tree = crate::core::source::build_tree(&browser.entries);
     browser.free_scroll = true;
     for _ in 0..4 {
-        browser.frame(None, Vec::new(), None);
+        browser.advance(None, None);
         assert!((browser.offset - offset).abs() <= 24.0, "deletion moved the scroll offset from {offset} to {}", browser.offset);
     }
 }
@@ -2715,10 +2728,10 @@ fn deleting_a_visible_loose_tag_keeps_the_lazy_tree_scroll_position() {
     }
     let mut browser = Browser::lazy(&root, true);
     browser.scrolled(0.0);
-    browser.click_row("objects");
+    browser.click_row("objects", false);
     browser.time += 1.0;
-    browser.scrolled(0.0);
-    browser.scrolled(0.0);
+    browser.advance(Some(0.0), None);
+    browser.advance(Some(0.0), None);
     let before = browser.scrolled(900.0);
     let key = before.visible.iter().find(|(name, _)| browser.entries.iter().any(|entry| entry.key == *name)).unwrap().0.clone();
     let entry = browser.entries.iter().find(|entry| entry.key == key).unwrap();
@@ -2741,7 +2754,7 @@ fn deleting_a_visible_loose_tag_keeps_the_lazy_tree_scroll_position() {
     let offset = browser.offset;
     let mut offsets = Vec::new();
     for _ in 0..4 {
-        browser.frame(None, Vec::new(), None);
+        browser.advance(None, None);
         offsets.push(browser.offset);
     }
     let _ = std::fs::remove_dir_all(&root);

@@ -1175,10 +1175,7 @@ fn show_folder_tree_header<R>(
             )
         });
     #[cfg(test)]
-    TREE_ROW_TOPS.with(|tops| {
-        tops.borrow_mut()
-            .push((id_source.to_owned(), response.rect.top()))
-    });
+    record_tree_row_top(id_source, response.rect.top());
     let toggle = if opening.search.is_some() {
         FolderToggle::Search(id)
     } else {
@@ -1286,8 +1283,27 @@ thread_local! {
     /// Off lays out every row, as the tree did before it skipped any, for
     /// tests that compare the two.
     pub(super) static TREE_SKIPS_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    /// Where each laid-out row landed: its folder label or tag key, and its top.
-    pub(super) static TREE_ROW_TOPS: std::cell::RefCell<Vec<(String, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// When enabled, where each laid-out row landed: its folder label or tag key, and its top.
+    static TREE_ROW_TOPS: std::cell::RefCell<Option<Vec<(String, f32)>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn start_tree_row_top_capture() {
+    TREE_ROW_TOPS.with(|tops| *tops.borrow_mut() = Some(Vec::new()));
+}
+
+#[cfg(test)]
+pub(super) fn take_tree_row_tops() -> Vec<(String, f32)> {
+    TREE_ROW_TOPS.with(|tops| tops.borrow_mut().take().expect("row top capture was not started"))
+}
+
+#[cfg(test)]
+pub(super) fn record_tree_row_top(key: &str, top: f32) {
+    TREE_ROW_TOPS.with(|tops| {
+        if let Some(tops) = tops.borrow_mut().as_mut() {
+            tops.push((key.to_owned(), top));
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1480,7 +1496,7 @@ pub(in crate::app) fn draw_entry_in(
     let browser_selected = select_browser_tag(ui, &response, &entry.key);
     register_browser_name(ui,&entry.key,tag_path::name(&entry.display_path));
     #[cfg(test)]
-    TREE_ROW_TOPS.with(|tops| tops.borrow_mut().push((entry.key.clone(), row_rect.top())));
+    record_tree_row_top(&entry.key, row_rect.top());
     if response.hovered() {
         // Not `on_hover_text`: an egui tooltip would block the very drag this
         // row exists to start. See `hover_tooltip_beside_pointer`.

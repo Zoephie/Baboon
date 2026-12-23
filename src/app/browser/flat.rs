@@ -449,7 +449,7 @@ pub(super) fn draw(
                         egui::Sense::click_and_drag(),
                     );
                     #[cfg(test)]
-                    TREE_ROW_TOPS.with(|tops| tops.borrow_mut().push((key.clone(), rect.top())));
+                    record_tree_row_top(key, rect.top());
                     register_browser_folder(ui, response.id, None, &node.rel_path, label, false);
                     register_browser_name(ui, key, label);
                     let selected = select_browser_tag(ui, &response, key);
@@ -664,7 +664,17 @@ mod tests {
                 action: None,
             }
         }
-        fn frame(&mut self, events: Vec<egui::Event>) -> HashMap<String, egui::Pos2> {
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.draw_frame(events, false);
+        }
+        fn rows(&mut self) -> HashMap<String, egui::Pos2> {
+            self.draw_frame(Vec::new(), true);
+            take_tree_row_tops()
+                .into_iter()
+                .map(|(key, top)| (key, egui::pos2(100.0, top + 8.0)))
+                .collect()
+        }
+        fn draw_frame(&mut self, events: Vec<egui::Event>, capture_rows: bool) {
             self.time += 0.1;
             let kit = self.app.model.active_kit_id();
             crate::app::run_ui_test(
@@ -710,7 +720,9 @@ mod tests {
                             ui,
                             egui::Id::unique(("folder_navigation", kit, &self.pane)),
                         );
-                        TREE_ROW_TOPS.with(|tops| tops.borrow_mut().clear());
+                        if capture_rows {
+                            start_tree_row_top_capture();
+                        }
                         draw(
                             ui,
                             &mut pane,
@@ -743,12 +755,6 @@ mod tests {
                     });
                 },
             );
-            TREE_ROW_TOPS.with(|tops| {
-                tops.borrow()
-                    .iter()
-                    .map(|(key, top)| (key.clone(), egui::pos2(100.0, top + 8.0)))
-                    .collect()
-            })
         }
         /// Draw the pane once over `source` and say whether it asked for
         /// the kit's full scan.
@@ -896,7 +902,7 @@ mod tests {
     fn dragging_a_folder_onto_another_moves_it_there() {
         let kit = drag_kit("flat-drag-folder");
         let mut h = Harness::new(&kit);
-        let rows = h.frame(Vec::new());
+        let rows = h.rows();
         let (src, dest) = (
             folder_pane_key(Path::new("src")),
             folder_pane_key(Path::new("dest")),
@@ -915,7 +921,7 @@ mod tests {
     fn dragging_the_selection_with_ctrl_copies_every_selected_item() {
         let kit = drag_kit("flat-drag-copy");
         let mut h = Harness::new(&kit);
-        let rows = h.frame(Vec::new());
+        let rows = h.rows();
         let (alpha, beta) = (kit.key("alpha.model"), kit.key("beta.model"));
         h.click(rows[&alpha], egui::Modifiers::NONE);
         h.click(rows[&beta], egui::Modifiers::CTRL);
@@ -930,7 +936,7 @@ mod tests {
     fn a_folder_dropped_on_itself_or_its_own_folder_does_nothing() {
         let kit = drag_kit("flat-drag-refused");
         let mut h = Harness::new(&kit);
-        let rows = h.frame(Vec::new());
+        let rows = h.rows();
         let src = folder_pane_key(Path::new("src"));
         // Back onto its own row: a folder can't go inside itself.
         assert!(
@@ -959,7 +965,7 @@ mod tests {
         std::fs::create_dir_all(kit.path("empty")).unwrap();
         let mut h = Harness::new(&kit);
         h.frame(vec![]);
-        let rows = h.frame(vec![]);
+        let rows = h.rows();
         let a = kit.key("alpha.model");
         let b = kit.key("beta.model");
         let folder = folder_pane_key(Path::new("sub"));
@@ -1003,7 +1009,7 @@ mod tests {
         kit.write_mcc("bravo", "model", |_| {});
         let mut h = Harness::new(&kit);
         h.frame(vec![]);
-        let rows = h.frame(vec![]);
+        let rows = h.rows();
         h.click(rows[&kit.key("a00.model")], egui::Modifiers::NONE);
         h.frame(vec![egui::Event::Text("b".into())]);
         for _ in 0..3 {
@@ -1024,7 +1030,7 @@ mod tests {
         }
         let mut h = Harness::new(&kit);
         h.frame(vec![]);
-        let rows = h.frame(vec![]);
+        let rows = h.rows();
         h.click(rows[&kit.key("alpha.model")], egui::Modifiers::NONE);
         h.click(rows[&kit.key("gamma.model")], egui::Modifiers::SHIFT);
         assert_eq!(h.selected().keys.len(), 3);
@@ -1062,7 +1068,7 @@ mod tests {
             "unopened".into(),
         );
         h.frame(vec![]);
-        let rows = h.frame(vec![]);
+        let rows = h.rows();
         assert!(rows.contains_key(&folder_pane_key(Path::new("unopened/empty"))));
     }
     #[test]
@@ -1073,12 +1079,12 @@ mod tests {
         }
         let mut h = Harness::new(&kit);
         h.frame(vec![]);
-        let before = h.frame(vec![]);
+        let before = h.rows();
         let first = kit.key("alpha00.model");
         h.click(before[&first], egui::Modifiers::NONE);
         h.frame(vec![egui::Event::Text("a".into())]);
         for _ in 0..4 {
-            let rows = h.frame(vec![]);
+            let rows = h.rows();
             assert!(
                 rows.get(&first)
                     .is_some_and(|position| (position.y - before[&first].y).abs() < 0.5),
@@ -1250,7 +1256,7 @@ mod tests {
             "z_child".into(),
         );
         h.frame(vec![]);
-        let rows = h.frame(vec![]);
+        let rows = h.rows();
         h.click(
             rows[&folder_pane_key(Path::new("z_child/empty"))],
             egui::Modifiers::NONE,
@@ -1262,10 +1268,10 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::ALT,
         }]);
-        let mut visible = HashMap::new();
-        for _ in 0..4 {
-            visible = h.frame(vec![]);
+        for _ in 0..3 {
+            h.frame(vec![]);
         }
+        let visible = h.rows();
         let selected = folder_pane_key(Path::new("z_child"));
         assert_eq!(h.selected().ordered_keys(), vec![selected.clone()]);
         assert!(
