@@ -158,6 +158,46 @@ Zanzibar's first 60 steps previously had six holds and 23 refills. The candidate
 
 On the original `admission-level-haytcbbf` baseline the first full suite had a two-pixel H2A toggle mismatch (2/255 maximum, 1/255 tolerance). Both isolated repeats per build and a full candidate repeat passed without changing the baseline or tolerance. Root cause remains open. Guardian move/undo also passed separately.
 
+## Geometry ranges and frame-buffer retention
+
+Engine `68dd6105` adds the [range and buffer census](measurements.md#crossing-memory); `44ef85c2` changes uniform, staging, ring and imposter lifetimes; `10f2c127` limits individual lightmap UV pages to 256 KiB except for a single larger mesh. Camera visibility, authored index data, GPU frame count, resolution and texture quality are unchanged.
+
+Sanctuary, 2460 × 1568, 1,024 MiB stress target. `osgiz_3u` before, two `j_0_7ome` trials after. All values below are MiB. Step 176 is on the first crossing and is the peak of simultaneous estimated demand in each trace.
+
+| Quantity | Before | After |
+|---|---:|---:|
+| Mesh descriptor range union at step 176 | 48.99 | 48.93 |
+| Protected geometry at step 176 | 82.94 | 75.55 |
+| Frame buffers at step 176 | 50.38 | 29.94 |
+| Index ring, three slots | 24.00 | 15.00 |
+| Uniform backing beyond current ring/heaps at step 176 | 11.44 | 0 |
+| Peak recycled CPU staging capacity | 35.42 | 16.86 / 17.00 |
+| Peak simultaneous estimated demand | 1,143.24 | 1,115.66 / 1,118.10 |
+| Peak tracked live GPU storage | 1,169.98 | 1,142.90 / 1,144.60 |
+| Cumulative texture reuploads after eviction | 507.33 | 469.28 / 467.88 |
+
+- The busiest index turn used 4.96 MiB. Large upload parts now grow in smaller aligned increments, each of the three parts still accommodates a whole turn. Frame-index writes reuse a dedicated CPU list. Group keys holding superseded uniforms are retired when backing sizes change. Prepared and submitted draws keep their own handles. Expired index and dynamic-stream memo entries no longer retain buffers indefinitely.
+- The Halo 4 family assembles its instance-imposter indices per view. Warm and frame-indexed draws can request just the static vertex stream. The old scene index backing remains available on the CPU; real resident-index draws use the original full path. Reach retains its contiguous runs. `yoigwfie` isolated the buffer changes before the vertex-only path; `1cuxxfnm` then removed the 7.38 MiB Sanctuary GPU index backing.
+- Reducing all page caps to 4 MiB, 1 MiB and 256 KiB (`nte_jc47`, `o7neesjd`, `gffodn87`) introduced 2, 4 and 3 Zanzibar holds and 46.1, 44.2 and 25.5 MiB of additional geometry uploads respectively. Rejected those settings. One Zanzibar mesh UV allocation was 20,374,576 bytes with just 3,824 requested. Smaller pages for fallback UVs alone reduced step 11 protected geometry from 218.79 to 199.59 MiB, with zero post-settle geometry uploads and zero holds across both 720-frame trials. Dense pages remain at 64 MiB. Packing preserves whole mesh runs, element alignment and original ordering.
+- **Pressure still fails on Sanctuary.** Without frame-level tracing, `mx_y_b0q` had 92 and 91 stalls, similar to the previous 92/90. Demand exceeded 1 GiB on 202/482 detailed steps. At 1,152 MiB Sanctuary had 42 stalls (`h_seudvu`); at 1,280 MiB it passed (`03mni2gu`). Zanzibar passed all four runs. Lower backing use alone has not solved the full-quality crossing at 1 GiB.
+
+### Defaults against Baboon `bcf96779`
+
+`v2s4ci9t` and `n8h9bmwi`: same launch path, four trials per route, reversed roles verified by executable hashes, tracing off. Both builds completed 12,960 turn frames and 1,928 crossing steps with zero holds. Total process CPU was 367.24 → 358.87 seconds. Worst turn was 19.71 → 22.85 ms, worst crossing 20.79 → 20.42 ms. These differences are small relative to trial variability. Peak process footprint did not fall consistently, even where the GPU counters did.
+
+| Route | Mean peak process MiB, old → new | Median turn p95 ms, old → new |
+|---|---:|---:|
+| CE b30 | 853 → 854 | 5.05 → 4.97 |
+| Halo 2 | 1,409 → 1,414 | 4.96 → 4.94 |
+| Guardian | 1,653 → 1,656 | 10.63 → 10.66 |
+| ODST | 2,041 → 2,036 | 13.00 → 13.20 |
+| Reach Kiva | 3,238 → 3,245 | 15.17 → 15.43 |
+| Halo 4 | 1,663 → 1,664 | 9.45 → 9.86 |
+| Zanzibar | 3,876 → 3,876 | 9.43 → 9.68 |
+| Sanctuary | 3,289 → 3,289 | crossing max 20.79 → 20.42 |
+
+`scratch-compare-txngxd82` passed the seven old dedicated vs new shared opening-view comparisons. `admission-level-haytcbbf/page-buffers.log` passed all 34 enabled level and first-shown checks against the unchanged temporary baseline. The ignored Guardian move/undo case passed separately. This is renderer regression evidence, not matched Sapien capture evidence.
+
 ## Landed changes and remaining gates
 
 | Scope | Changes | Remaining evidence or work |

@@ -181,6 +181,25 @@ class Trace:
         }
 
 
+def buffer_summary(rows):
+    """For each category compare actual capacity with its own high water.
+    Different categories can reach these peaks on different frames.
+    """
+    if not rows or not all("lanes" in r and "heaps" in r for r in rows):
+        return None
+    summary = {}
+    for group, names in (("lanes", ("vertex", "index", "instance", "uniform", "storage")),
+                         ("heaps", ("static_material", "moving_material", "object", "rows"))):
+        for i, name in enumerate(names):
+            samples = [r[group][i] for r in rows]
+            summary[name] = dict(zip(("capacity", "span", "live"), map(max, zip(*samples))))
+    summary["peak_cpu_spare"] = max(r["lanes"][5][1] for r in rows)
+    summary["peak_cpu_pending"] = max(r["lanes"][5][0] for r in rows)
+    summary["peak_other"] = max(r["buffers"] - sum(x[0] for x in r["lanes"][:5] + r["heaps"]) for r in rows)
+    summary["peak_buffers"] = max(rows, key=lambda r: r["buffers"])
+    return summary
+
+
 def simultaneous(rows, trace):
     """Device estimates on the same frame. Reservations, retired work and
     graph labels overlap other fields; keep them separate from the totals.
@@ -206,6 +225,7 @@ def simultaneous(rows, trace):
         "peak_live": max(rows, key=lambda r: r["live_estimate"]),
         "peak_bound_only": max(r["bound_only"] for r in rows),
         "worker_peaks": [max(column) for column in zip(*(r["workers"] for r in rows))],
+        "buffer_breakdown": buffer_summary(rows),
     }
 
 

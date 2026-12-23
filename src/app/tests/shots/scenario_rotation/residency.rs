@@ -70,6 +70,10 @@ impl Trace {
             "geometry_created": created, "geometry_retired": retired,
             "targets": g.held.targets, "graph": graph, "idle_scratch": sample.idle_scratch,
             "buffers": g.held.buffers, "uploads": uploads, "workers": sample.workers,
+            "lanes": sample.lanes, "heaps": sample.heaps, "draw_other": sample.other,
+            "mesh_requested": sample.ranges.requested_bytes, "mesh_backing": sample.ranges.backing_bytes,
+            "largest_slack": sample.ranges.largest_slack_bytes,
+            "large_pages": sample.ranges.large_slack_pages.iter().map(|(_, used, size)| [used, size]).collect::<Vec<_>>(),
         }));
     }
 
