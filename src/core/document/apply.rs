@@ -232,30 +232,30 @@ pub(crate) fn apply_deferred_ops(
     // it came from settles. Judged against the tag before the batch, so only
     // for a path no other edit in the batch names: in `[P = 5, P = 3]` with P
     // at 3, the second edit undoes the first.
-    let mut edits_per_path: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for edit in &ops.pending {
-        *edits_per_path.entry(edit.path.clone()).or_default() += 1;
+    let mut edits_per_path = std::collections::HashMap::new();
+    if ops.pending.len() > 1 {
+        for edit in &ops.pending {
+            *edits_per_path.entry(edit.path.clone()).or_insert(0) += 1;
+        }
     }
     // The value each edit left in `ops.pending` was parsed to here, if it
     // was, so applying it does not parse it again.
     let mut parsed = Vec::with_capacity(ops.pending.len());
     let mut unchanged = Vec::new();
     for edit in std::mem::take(&mut ops.pending) {
-        let current_and_parsed = (edits_per_path.get(&edit.path) == Some(&1))
+        let current_and_parsed = (edits_per_path.is_empty() || edits_per_path.get(&edit.path) == Some(&1))
             .then(|| parse_against_current(doc.tag(), &edit, game))
             .flatten();
         let value = match current_and_parsed {
-            Some((current, value)) => {
-                if same_stored_value(current, &value) {
-                    unchanged.push(FieldEditOutcome {
-                        path: edit.path,
-                        input: edit.input,
-                        result: Ok(()),
-                    });
-                    continue;
-                }
-                Some(value)
+            Some((true, _)) => {
+                unchanged.push(FieldEditOutcome {
+                    path: edit.path,
+                    input: edit.input,
+                    result: Ok(()),
+                });
+                continue;
             }
+            Some((false, value)) => Some(value),
             None => None,
         };
         ops.pending.push(edit);
@@ -424,7 +424,7 @@ fn apply_ops_to(
     // would otherwise shift element N first and the op would land on another
     // element, or fail to resolve. String cells also go before a drag
     // reorders the complete entries (including all language offsets).
-    keep(apply_string_list_ops(tag, &string_list_ops, dirty));
+    keep(apply_string_list_ops(tag, string_list_ops, dirty));
     keep(apply_shader_ops(tag, shader_ops, dirty));
     keep(apply_shader_param_ops(tag, shader_param_ops, dirty));
     keep(apply_h2_shader_param_ops(tag, h2_shader_param_ops, dirty, game));
@@ -442,20 +442,22 @@ fn apply_ops_to(
     }
 }
 
-/// The value `edit`'s field holds and the value the edit parses to, for
-/// telling whether it changes anything ([`same_stored_value`]). `None` when
+/// Whether `edit` leaves the field unchanged, and the value it parses to. `None` when
 /// the path does not resolve, the field holds no value, or the input does not
 /// parse; the edit then applies (and fails) as usual.
 fn parse_against_current(
     tag: &TagFile,
     edit: &PendingFieldEdit,
     game: Option<crate::core::game::GameId>,
-) -> Option<(TagFieldData, TagFieldData)> {
+) -> Option<(bool, TagFieldData)> {
     let root = tag.root();
     let field = root.field_path(&edit.path)?;
-    let current = field.value()?;
     let parsed = parse_gui_field_value_in_game(&field, &edit.input, game).ok()?;
-    Some((current, parsed))
+    let unchanged = match &parsed {
+        TagFieldData::Data(bytes) => field.as_data()? == bytes.as_slice(),
+        _ => same_stored_value(field.value()?, &parsed),
+    };
+    Some((unchanged, parsed))
 }
 
 /// Whether two values of a field store the same thing. The option names an
@@ -514,15 +516,14 @@ fn without_option_names(value: blam_tags::TagFieldData) -> blam_tags::TagFieldDa
 ///
 /// The rebuild can fail after it has started writing (a reference that will
 /// not take its value, the substitution pairs after the strings), so a
-/// failure marks the tag dirty when the strings no longer read back as they
-/// did.
-fn apply_string_list_ops(tag: &mut TagFile, ops: &[StringListOp], dirty: &mut Dirty) -> OpsStatus {
+/// failure marks the trial as possibly changed. The document already compares
+/// the trial with its pre-edit tag, including offsets and substitution pairs.
+fn apply_string_list_ops(tag: &mut TagFile, ops: Vec<StringListOp>, dirty: &mut Dirty) -> OpsStatus {
     let mut report = OpsStatus::default();
     let Some(game) = ops.first().map(|op| op.game) else {
         return report;
     };
-    let edits: Vec<_> = ops.iter().map(|op| op.edit.clone()).collect();
-    let before = blam_tags::string_list::try_read_string_list(tag);
+    let edits: Vec<_> = ops.into_iter().map(|op| op.edit).collect();
     let result = caught_edit_panic(|| apply_string_list_edits(tag, game, &edits))
         .unwrap_or_else(|panic| Err(panic.to_string()));
     match result {
@@ -531,9 +532,7 @@ fn apply_string_list_ops(tag: &mut TagFile, ops: &[StringListOp], dirty: &mut Di
             report.succeeded(summary);
         }
         Err(error) => {
-            if blam_tags::string_list::try_read_string_list(tag) != before {
-                dirty.touch();
-            }
+            dirty.touch();
             report.failed(format!("String list edit failed: {error}"));
         }
     }
@@ -1332,6 +1331,28 @@ mod tests {
         apply_deferred_ops(&mut doc, ops, "Edit", None);
         let after = format!("{:?}", doc.tag().root().field_path(&path).unwrap().value().unwrap());
         assert_eq!(after, before, "the second edit puts the value back");
+    }
+
+    #[test]
+    fn an_equal_blob_edit_keeps_the_shared_tag_and_redo() {
+        let schema = test_definition_path("halo3_mcc/bitmap.json");
+        let mut tag = TagFile::new(schema).unwrap();
+        let path = "processed pixel data";
+        let payload = vec![0x5a; 64 * 1024];
+        tag.root_mut().field_path_mut(path).unwrap().set(TagFieldData::Data(payload.clone())).unwrap();
+        let mut doc = TagDocument::clean(tag);
+        let before = doc.share().0;
+
+        let changed = apply_deferred_ops(&mut doc, field_edit(path, "1234"), "Change data", None);
+        assert!(changed.committed.is_some());
+        undo(&mut doc);
+        let input = crate::core::document::value::encode_hex(&payload);
+        let unchanged = apply_deferred_ops(&mut doc, field_edit(path, &input), "Same data", None);
+
+        assert!(unchanged.outcomes[0].result.is_ok());
+        assert!(unchanged.committed.is_none());
+        assert!(Arc::ptr_eq(&before, &doc.share().0));
+        assert!(doc.journal.can_redo());
     }
 
     /// A batch takes an undo step when it changes the tag, whatever kinds of

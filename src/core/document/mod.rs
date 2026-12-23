@@ -318,8 +318,14 @@ impl TagDocument {
             ChangedParts::Whole => true,
             ChangedParts::Fields(paths) => names_a_block(paths, &self.tag),
         });
-        self.journal.begin_edit(&before, label);
+        self.journal.begin_tag_edit(&before, label, &self.tag);
         Some(self.commit(before, next_state(), parts, ChangeCause::Edit, layout_changed))
+    }
+
+    fn record_tag_step(&mut self, before: &Before, label: &str) {
+        self.journal.end_edit_window();
+        self.journal.begin_tag_edit(before, label, &self.tag);
+        self.journal.end_edit_window();
     }
 
     /// Count the change that put the content of state number `state` in
@@ -375,7 +381,7 @@ impl TagDocument {
         let layout_changed = moves_elements(&parts, &tag);
         self.tag = tag;
         self.layout_revision += u64::from(layout_changed);
-        self.journal.record_step(&before, label);
+        self.record_tag_step(&before, label);
         Ok(self.commit(before, next_state(), parts, ChangeCause::Import, layout_changed))
     }
 
@@ -385,13 +391,21 @@ impl TagDocument {
     pub(crate) fn step(
         &mut self, redo: bool, parse: impl FnOnce(&[u8]) -> Result<TagFile, String>,
     ) -> Option<Result<(Committed, String), String>> {
+        self.step_with(redo, |target| target.to_tag(parse))
+    }
+
+    /// Resolve the target before moving either stack. Linked undo supplies the
+    /// tag it already resolved while checking all participants.
+    pub(crate) fn step_with(
+        &mut self, redo: bool, restore: impl FnOnce(&StepState) -> Result<Arc<TagFile>, String>,
+    ) -> Option<Result<(Committed, String), String>> {
         let target = if redo { self.journal.peek_redo() } else { self.journal.peek_undo() }?;
-        let tag = match target.to_tag(parse) {
+        let tag = match restore(target) {
             Ok(tag) => tag,
             Err(error) => return Some(Err(error)),
         };
         let before = self.now();
-        let step = self.journal.step(redo, &before)?;
+        let step = self.journal.step(redo, &before, Some(&tag))?;
         let parts = changed_parts(&before.tag, &tag);
         let layout_changed = moves_elements(&parts, &tag);
         self.tag = tag;
@@ -525,7 +539,7 @@ impl TagDocument {
         };
         let layout_changed = moves_elements(&parts, &self.tag);
         self.layout_revision += u64::from(layout_changed);
-        self.journal.record_step(&before, "Edit");
+        self.record_tag_step(&before, "Edit");
         self.changed_by_test = true;
         self.commit(before, next_state(), parts, ChangeCause::Edit, layout_changed)
     }

@@ -327,7 +327,7 @@ impl Baboon {
         let doc = self.model.kits[index].parsed_tags.get_mut(key).expect("a linked step stages only open documents");
         let previous_layout = doc.layout_stamp();
         let (committed, _) = doc
-            .step(redo, |_| Ok(Arc::unwrap_or_clone(tag)))
+            .step_with(redo, |_| Ok(tag))
             .expect("a linked step's guard refuses unless its step is on top")
             .expect("the step was parsed when it was staged");
         crate::app::editor::string_list::bump_history_epoch(&self.egui_ctx, doc.id);
@@ -662,6 +662,14 @@ mod tests {
         let moved = step(&app, ["7", "8"]);
         app.apply_labelled_step(active, moved).expect("both take it");
         assert_eq!(values(&app), [7, 8]);
+        // A linked step can contain a byte-backed snapshot (the journal may
+        // compact older steps) alongside an in-memory one.
+        let doc = app.model.kits[active].parsed_tags.get_mut(&keys[0]).unwrap();
+        let undo = doc.journal.stacks().0.last().unwrap();
+        let encoded = Snapshot::restored(undo.id, undo.bytes().unwrap(), undo.label.clone());
+        doc.journal.restore(vec![encoded], Vec::new());
+        doc.note_history_replaced();
+
         app.undo_current_tag();
         assert_eq!(values(&app), before, "{}", app.model.status);
         assert_eq!(app.model.status.text(), "Undo: Move objects");
