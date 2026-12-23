@@ -330,6 +330,26 @@ Engine `12574cc2`, `1a95496f`, `be678d6d`. Compared against Baboon `35130c6d` / 
 - **E4.** Warm-only geometry goes before live history. A real draw promotes existing backing; pressure-evicted buffers wait for a draw. Speculative texture failures no longer spend the visible retry. A lower device budget can nudge stationary panes without waiting for another 64 MiB growth. At 1 GiB (`r79ytgdv`) both Zanzibar turns passed, but Sanctuary **failed** with 89 control and 90 candidate stalled steps. The pressure gate remains open.
 - **Validation.** `scratch-compare-bevihonv` passed all seven saved-renderer versus candidate opening comparisons. The uninstrumented `gex59d4l` pair had zero held pictures over all eight routes, zero turn frames over 33 ms and similar p95s. Process peaks varied: Kiva 3,192.5 → 3,236.2 MiB and Sanctuary 3,168.2 → 3,187.0 MiB increased, while the other six fell. Single pairs do not establish an overall process-memory or timing improvement. These compare editor revisions, not Sapien captures.
 
+## Sanctuary refills under pressure
+
+Engine `9d01ab86`, control Baboon `466d0761` / engine `be678d6d`. M5 Metal, 2460 × 1568, full-resolution 1,024 MiB **soft cache target**. [Reproduction and metric definitions](measurements.md#crossing-memory).
+
+The control drained texture workers before preparing the frame. A draw missing an image then had to wait until a later frame, even when the worker completed quickly. After eviction, actual material bindings now request missing images as soon as overrides are resolved. Workers run while the renderer prepares ready draws and writes their buffers. One nonblocking check takes completed visible work within the remaining publication allowance. Delayed draws bind once, and the original submission order is restored. Pressure-only pipeline warming also follows the actual frame target sampler types. The whole-picture gate, resolution, mip levels and memory target are unchanged.
+
+| Sanctuary, 482 steps per trial | Control holds | Candidate holds |
+|---|---:|---:|
+| Alternating pairs, ordinary (`vruo1y11`) | 93, 90, 91, 90, 92 | 0, 0, 0, 0, 0 |
+| Residency counters (`b7_o3rny`) | 92, 91, 91 | 0, 0, 0 |
+| Detailed frame and image tracing (`5msex3ft`, `eaf92011`) | 91 | 3 |
+
+The detailed control measured 23 holds within the target and 68 above. Of those 91, 87 had at least as many completed worker candidates as missing images at sampling time. The candidate took 345 results during preparation over 87 steps. Two remaining holds were within the target and one was above. Both traces had complete demand data, with **202 steps above the target**. At candidate peak (step 176) the required estimate was 1,115.41 MiB: textures 860.87, geometry 75.55, targets 149.05 and frame buffers 29.94. Only 0.67 MiB of texture and geometry entries were reclaimable then, versus a peak of 779.17 MiB elsewhere. Additional binding-only backing at step 176 was 25.83 MiB. Peak tracked live allocation was 1,144.60 → 1,142.65 MiB. Reuploads increased from 332 / 459.84 MiB to 348 / 495.47 MiB. This pass reduced missed pictures; transfer volume and peak demand remain open.
+
+The first scheduling pass (`i4lybw73`) still held 4, 13 and 6 steps. Earlier buffer writes and depth layout warming (`agy02ran`) left one first-step transparent pipeline hold in each of four trials. Resolving the warm layout from the actual target formats removed that miss in the final runs. The ordinary candidate's ten crossing-pass p95s ranged from 17.21 to 18.73 ms and the maximum was 21.76 ms. Control medians include held pictures that skipped rendering, so they understate the cost of drawing a complete frame.
+
+Zanzibar passed all five ordinary pairs. At 896 MiB (`n5iz3gc6`) Sanctuary held 2/1 steps and Zanzibar 1/0; at 768 MiB (`nrs03thf`) Sanctuary held 0/1 and Zanzibar 1/1. Neither lower setting passed consistently. No claim of hard 1 GiB fit or platform-independent stall freedom.
+
+`2ocm2tsy` (1 GiB) and `tdpw3r9f` (default, paired) each completed all seven kits and Sanctuary with no held pictures or turn frames over 33 ms. `scratch-compare-fk07zxno` passed all seven opening comparisons with a saved control renderer. The candidate additionally evicted and redrew each opening and Sanctuary's ruins, checking draw counts and pixels at the existing tolerance. Physical device memory and matched Sapien comparisons remain separate.
+
 ## Landed changes and remaining gates
 
 | Scope | Changes | Remaining evidence or work |

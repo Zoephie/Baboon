@@ -105,7 +105,8 @@ For E1–E11, track completion separately:
   - [ ] Track nested worker pools and canceled generations through submission. Bound speculative bytes including sources and staging.
 - [ ] E4 residency and pressure
   - [x] Distinguish warmed geometry from live draws, defer warm texture OOM recovery and nudge panes on a budget cut.
-  - [ ] Resolve Sanctuary pressure stalls; verify rapid reversals, multi-pane pressure and device loss.
+  - [x] [Overlap visible refills with preparation](progress.md#sanctuary-refills-under-pressure) and verify the 1 GiB Sanctuary crossing in five ordinary pairs, three residency pairs and an eight-route sweep.
+  - [ ] Reduce simultaneous backing demand and repeated transfers. Investigate remaining instrumented stalls, rapid reversals, multi-pane pressure and device loss.
 - [ ] E5 textures
 - [ ] E6 geometry
 - [ ] E7 shaders and pipelines

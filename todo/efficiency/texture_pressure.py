@@ -6,6 +6,7 @@ labelled as such. Rolling windows use consecutive app-frame IDs, including
 gaps; harness phase/crossing sample numbers are not app-frame IDs.
 Known byte totals are per-key, excluding missing or conflicting sizes. The
 trace has no backing identity for deduplicating allocations shared by keys.
+Late texture publication totals follow the same settled scope as visible uses.
 """
 
 import argparse
@@ -17,6 +18,7 @@ import re
 
 EVENT_START = re.compile(r"\bimage_event\s+")
 EVENT = re.compile(r"frame=([0-9]+) action=(publish|restore|evict|use|skip) key=([0-9]+) bytes=([0-9]+)")
+REFILL = re.compile(r"\bimage_refill frame=([0-9]+) published=([0-9]+) bytes=([0-9]+)\s*$")
 UPLOAD = re.compile(r"image_upload key=(\d+) bytes=(\d+) format=(\w+) source=(\w+) shape=(\w+) size=(\d+x\d+x\d+) mips=(\d+) parts=(\d+) content=(\d+)")
 WRITES = re.compile(r"image_writes bytes=(\d+) parts=(\d+) calls=(\d+)")
 DIRECT = re.compile(r"image_direct bytes=(\d+)")
@@ -206,6 +208,8 @@ def buffer_summary(rows):
 def simultaneous(rows, trace):
     """Device estimates on the same frame. Reservations, retired work and
     graph labels overlap other fields; keep them separate from the totals.
+    Reclaimable bytes count unused cache textures and geometry. Byte totals
+    sum samples, so the same allocation can contribute on multiple steps.
     """
     if not rows:
         return None
@@ -218,13 +222,45 @@ def simultaneous(rows, trace):
             row["texture_demand"] = sum(trace.sizes[k] for k in keys)
             row["required"] = (row["texture_demand"] + row["geometry_used"] + row["targets"]
                                - row["idle_scratch"] + row["buffers"])
+        if "texture_protected" in row and "geometry_unused" in row:
+            row["reclaimable"] = row["textures"] - row["texture_protected"] + row["geometry_unused"]
         row["live_estimate"] = (row["textures"] + row["geometry"] + row["targets"] + row["buffers"]
                                 + row["bound_only"] + row["workers"][8])
     measured = [r for r in rows if "required" in r]
+    reclaimable = [r for r in rows if "reclaimable" in r]
+    held = [r for r in rows if r.get("held")]
+    held_measured = [r for r in held if "required" in r]
+    held_above = sum(r["required"] > r["budget"] for r in held_measured)
+    awaiting = [r for r in held if r.get("waiting", 0) > 0]
+    finished_candidates = []
+    for row in awaiting:
+        visible, warm, _, queued, _, running, _, finished, backing = row["workers"][:9]
+        if visible and not (warm or queued or running) and finished and backing:
+            finished_candidates.append(row)
     return {
         "frames": len(rows), "missing_demand": missing,
         "over_budget": sum(r["required"] > r["budget"] for r in measured),
+        "held_steps": {
+            "within_budget": len(held_measured) - held_above,
+            "above_budget": held_above,
+            "unknown_demand": len(held) - len(held_measured),
+        },
+        "held_texture_waits": {
+            "awaiting_textures": len(awaiting),
+            "with_finished_candidates_no_warm_queued_or_running": len(finished_candidates),
+            "with_at_least_as_many_candidates_as_waits": sum(
+                r["workers"][7] >= r["waiting"] for r in finished_candidates),
+            "note": ("Worker counts are sampled after each step. They do not match results to waiting "
+                     "keys or prove those results were ready when the frame was held."),
+        },
         "peak_required": max(measured, key=lambda r: r["required"], default=None),
+        "peak_reclaimable": max(reclaimable, key=lambda r: r["reclaimable"], default=None),
+        "sample_byte_totals": {
+            "required": sum(r["required"] for r in measured),
+            "required_samples": len(measured),
+            "reclaimable": sum(r["reclaimable"] for r in reclaimable),
+            "reclaimable_samples": len(reclaimable),
+        },
         "peak_live": max(rows, key=lambda r: r["live_estimate"]),
         "peak_bound_only": max(r["bound_only"] for r in rows),
         "worker_peaks": [max(column) for column in zip(*(r["workers"] for r in rows))],
@@ -245,6 +281,7 @@ def analyze(path, top):
     signatures = defaultdict(set)
     first = {}
     writes = Counter()
+    late_publications = Counter()
     phase_samples = crossing_waits = crossing_holds = 0
     assertion_count = None
     after_assertion = False
@@ -268,6 +305,14 @@ def analyze(path, top):
                 continue
             if match := DIRECT.search(line):
                 writes["direct_decode_bytes"] += int(match[1])
+                continue
+            if match := REFILL.search(line):
+                frame, published, size = map(int, match.groups())
+                if frame >= 1 << 64:
+                    raise ValueError(f"{path}:{number}: invalid image_refill frame")
+                late_publications["events"] += 1
+                late_publications["published"] += published
+                late_publications["bytes"] += size
                 continue
             if line.startswith("frame_storage "):
                 storage.append(json.loads(line.split(" ", 1)[1]))
@@ -298,6 +343,7 @@ def analyze(path, top):
             if marker and settled is None:
                 settled = number
                 trace.begin_measurement()
+                late_publications.clear()
                 phase_samples = crossing_waits = crossing_holds = 0
                 assertion_count = None
             elif line.startswith("phase "):
@@ -323,6 +369,7 @@ def analyze(path, top):
         "file_totals": {"events": totals(file_counts, file_bytes), "warm_skipped_keys": len(file_skipped)},
         "scope": "after_first_settled" if settled is not None else "whole_file_no_settled_marker",
         "settled_line": settled,
+        "late_texture_publications": {name: late_publications[name] for name in ("events", "published", "bytes")},
         "phase_samples": phase_samples,
         "crossing": {"diagnostic_waits": crossing_waits, "held_pictures": crossing_holds,
                      "assertion_stalls": assertion_count},
