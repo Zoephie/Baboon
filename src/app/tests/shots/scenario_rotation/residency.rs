@@ -1,9 +1,11 @@
 //! Opt-in measurements outside the timed frame loop. Each run gets a fresh
 //! process. Compare timings with a control run: allocator accounting adds
 //! contention between workers.
-use super::{Harness, Instant, PageOf, host};
+use super::{Harness, Instant, PageOf, Window, drawn, host, is_whole, report};
 use crate::app::tests::counting_alloc;
 use std::sync::{Arc, Weak};
+
+mod process;
 
 struct Owners {
     assets: Weak<blam_render::render::render_world::LevelAssets>,
@@ -15,6 +17,7 @@ pub(super) struct Trace {
     enabled: bool,
     budget: Option<u64>,
     owners: Vec<Owners>,
+    _samples: Option<process::Samples>,
 }
 
 impl Trace {
@@ -26,7 +29,8 @@ impl Trace {
         let budget = std::env::var("BABOON_GPU_MIB").ok().map(|s| {
             s.parse::<u64>().ok().and_then(|n| n.checked_mul(1 << 20)).expect("GPU budget in MiB")
         });
-        Self { start: Instant::now(), enabled, budget, owners: Vec::new() }
+        let start = Instant::now();
+        Self { start, enabled, budget, owners: Vec::new(), _samples: enabled.then(|| process::Samples::start(start)) }
     }
 
     pub(super) fn configure(&mut self, h: &Harness) {
@@ -45,12 +49,18 @@ impl Trace {
         let (rust, rust_peak) = counting_alloc::requested_bytes();
         let gpu = host(&h.ctx).and_then(|host| host.with_viewport(|v| v.residency())).unwrap_or_default();
         let b = gpu.held;
+        let requested = matches!(phase, "settled" | "drained" | "zone0" | "zone5")
+            .then(|| host(&h.ctx).and_then(|host| host.with_viewport(|v| v.texture_allocations(0).requested_bytes))).flatten();
         let [whole, whole_bytes, skims, skim_bytes, seeks, ranges, range_bytes] =
             blam_tags::tag_file_backends::read_stats::snapshot();
         let raw = crate::core::source::store::instances().stats();
         let forms = crate::core::source::store::forms().stats();
         let shaders = host(&h.ctx).map(|host| host.shaders().stats()).unwrap_or_default();
+        let audio = h.app.audio.benchmark_media();
         let mut row = serde_json::json!({
+            "texture_requested": requested,
+            "pcm_bytes": audio.cached_bytes, "pcm_pinned": audio.pinned, "pcm_pending": audio.pending,
+            "pcm_evictions": audio.evictions, "pcm_decodes": audio.decodes,
             "live_assets": self.owners.iter().filter(|o| o.assets.strong_count() > 0).count(),
             "live_levels": self.owners.iter().filter(|o| o.level.strong_count() > 0).count(),
             "shader_texts": shaders.texts, "shader_bytes": shaders.text_bytes, "shader_translated": shaders.translated,
@@ -75,20 +85,7 @@ impl Trace {
             row["driver_allocated"] = report.total_allocated_bytes.into();
             row["driver_reserved"] = report.total_reserved_bytes.into();
         }
-        #[cfg(target_os = "macos")]
-        {
-            let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
-            // SAFETY: the flavor matches the output structure and the kernel
-            // initializes it on success. Query only this benchmark process.
-            if unsafe { libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) } == 0 {
-                // SAFETY: the call succeeded.
-                let usage = unsafe { usage.assume_init() };
-                row["footprint"] = usage.ri_phys_footprint.into();
-                row["rss"] = usage.ri_resident_size.into();
-                row["disk_read"] = usage.ri_diskio_bytesread.into();
-                row["disk_write"] = usage.ri_diskio_byteswritten.into();
-            }
-        }
+        process::sample(self.start).add_to(&mut row);
         println!("residency {row}");
     }
 
@@ -107,7 +104,7 @@ impl Trace {
             let top: Vec<_> = report.top.iter().map(|a| serde_json::json!({
                 "bytes": a.bytes, "format": format!("{:?}", a.format),
                 "size": [a.size.width, a.size.height, a.size.depth_or_array_layers],
-                "mips": a.mips, "reclaimable": a.reclaimable, "sources": format!("{:?}", a.sources),
+                "mips": a.mips, "reclaimable": a.reclaimable, "requested": a.requested, "sources": format!("{:?}", a.sources),
             })).collect();
             println!("textures {}", serde_json::json!({
                 "count": report.allocation_count, "bytes": report.total_bytes,
@@ -137,7 +134,7 @@ impl Trace {
         }));
     }
 
-    pub(super) fn close(&self, h: &mut Harness, page: &PageOf) {
+    pub(super) fn close(&mut self, h: &mut Harness, page: &PageOf, tab: &str) {
         assert!(self.budget.is_none(), "test GPU budget was never applied");
         if !self.enabled {
             return;
@@ -147,6 +144,35 @@ impl Trace {
         h.app.close_tab_without_history(&page.key);
         h.idle(4);
         self.mark(h, "closed");
+        let cycles = std::env::var("BABOON_REOPEN").map_or(0usize, |s| s.parse().expect("reopen count"));
+        for _ in 0..cycles {
+            h.app.select_entry(page.key.clone(), &h.ctx.clone());
+            let start = Instant::now();
+            let mut opened = false;
+            while drawn(h, page).is_none() {
+                h.frame(Vec::new());
+                if !opened && h.painted.iter().any(|s| s == tab) {
+                    h.click(tab, 0);
+                    opened = true;
+                }
+                assert!(start.elapsed().as_secs() < 180, "reopening the level");
+            }
+            let mut window = Window::new(h);
+            loop {
+                window.frame(h, vec![]);
+                if report(h, page, is_whole) {
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 240, "presenting the reopened level");
+            }
+            window.finish();
+            self.world(h, page);
+            self.mark(h, "reopened");
+            drop(window);
+            h.app.close_tab_without_history(&page.key);
+            h.idle(4);
+            self.mark(h, "closed");
+        }
         crate::core::source::store::forms().trim(0);
         crate::core::source::store::instances().trim(0);
         self.mark(h, "trimmed");

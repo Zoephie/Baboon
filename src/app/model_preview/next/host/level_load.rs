@@ -190,6 +190,10 @@ impl LevelTab {
         let Some(shown) = &self.shown else { return };
         self.live.adopt(shown, &mut self.editor, &mut self.hierarchy);
         self.picture.available = shown.world.game.layers();
+        // These can hold a large selection from the old world. A hidden
+        // page may not draw again for a while after its load lands.
+        self.page.facts = None;
+        self.page.asked.clear();
         self.page.picked = None;
         self.page.problems.clear();
         self.page.replaced = true;
@@ -256,8 +260,13 @@ fn seconds(cx: &LevelPageCx<'_>) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+
     use super::*;
     use blam_render::render::{render_scene::Scene, render_world::RenderWorld};
+    use blam_tags::{StoreId, TagFileName, TagKey, TagVersion};
 
     fn blank_preview() -> LoadedPreview {
         LoadedPreview {
@@ -309,6 +318,67 @@ mod tests {
         }
         assert_eq!(tab.failed.as_deref(), Some("missing scenario"));
         assert_eq!(tab.page.retry, Retry::Load);
+    }
+
+    #[test]
+    fn a_late_answer_after_cancel_cannot_replace_or_fail_the_held_level() {
+        let ctx = egui::Context::default();
+        let (finish, finishing) = mpsc::channel();
+        let (began, beginning) = mpsc::channel();
+        let (answered, answering) = mpsc::channel();
+        let old = blank_preview();
+        let original = old.world.id;
+        let late = blank_preview();
+        let late_assets = Arc::downgrade(&late.world.assets);
+        let mut tab = LevelTab {
+            shown: Some(old),
+            switch: Some(ZoneSwitch { selection: BspSelection::ZoneSet(1), previous: None }),
+            job: Some(LoadJob::start(&ctx, JobKind::Small, false, move |job| {
+                began.send(()).unwrap();
+                finishing.recv().unwrap();
+                answered.send(job.cancel.is_set()).unwrap();
+                Ok(late)
+            })),
+            ..LevelTab::default()
+        };
+        beginning.recv_timeout(Duration::from_secs(5)).unwrap();
+        tab.cancel_switch();
+        finish.send(()).unwrap();
+        assert!(answering.recv_timeout(Duration::from_secs(5)).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while late_assets.strong_count() != 0 {
+            assert!(Instant::now() < deadline, "the worker retained a cancelled answer");
+            std::thread::yield_now();
+        }
+        tab.poll_load(&ctx);
+
+        assert_eq!(tab.shown.as_ref().map(|shown| shown.world.id), Some(original));
+        assert!(tab.job.is_none() && tab.failed.is_none());
+        assert!(!tab.page.replaced);
+    }
+
+    #[test]
+    fn a_landed_switch_releases_old_selection_facts_and_cancel_checks_for_edits() {
+        let store = StoreId::of(Path::new("level load tests"), Some(GameId::Halo3), None);
+        let key = TagKey::of(store, &TagFileName::new(u32::from_be_bytes(*b"scnr"), "scenario", r"levels\test\test"));
+        let mut original = blank_preview();
+        original.reads.set(&key, TagVersion::Document { id: 1, revision: 1 });
+        let original_id = original.world.id;
+        let mut replacement = blank_preview();
+        replacement.reads.set(&key, TagVersion::Document { id: 1, revision: 2 });
+        let mut tab = LevelTab {
+            shown: Some(original),
+            switch: Some(ZoneSwitch { selection: BspSelection::ZoneSet(1), previous: None }),
+            ..LevelTab::default()
+        };
+        let facts = Arc::default();
+        let weak = Arc::downgrade(&facts);
+        tab.page.facts = Some((0, Default::default(), facts));
+        tab.land(replacement, 1.0, 0.5);
+        assert!(weak.upgrade().is_none(), "the other world's selection is no longer cached while hidden");
+        tab.cancel_switch();
+        assert_eq!(tab.shown.as_ref().map(|shown| shown.world.id), Some(original_id));
+        assert!(tab.page.outdated, "the held world's copy predates the edit");
     }
 
     #[test]

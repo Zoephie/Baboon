@@ -14,6 +14,7 @@ from measure import KITS, ROOT
 
 def main():
     binary = Path(sys.argv[1]).resolve(strict=True)
+    reference = Path(sys.argv[2]).resolve(strict=True) if len(sys.argv) > 2 else binary
     temp = Path(tempfile.gettempdir()) / "opencode"
     folder = Path(tempfile.mkdtemp(prefix="scratch-compare-", dir=temp if temp.is_dir() else None))
     print(folder, flush=True)
@@ -33,7 +34,8 @@ def main():
             if mode == "distinct":
                 run.update(BLAM_DISTINCT_TARGETS="1", BLAM_RENDER_BLESS="1")
             with log.open("w") as stream:
-                status = subprocess.run([binary, "--exact", test, "--nocapture", "--test-threads=1"],
+                exe = reference if mode == "distinct" else binary
+                status = subprocess.run([exe, "--exact", test, "--nocapture", "--test-threads=1"],
                                         cwd=ROOT.parent / "blam-tags/blam-render", env=run,
                                         stdout=stream, stderr=subprocess.STDOUT, timeout=300)
             text = log.read_text(errors="replace")

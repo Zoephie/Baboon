@@ -43,13 +43,13 @@ def parse(text):
         match = re.search(r"(\d+)\s+" + metric, text)
         if match:
             report[metric] = int(match[1])
-    for label in ["residency", "scene", "textures"]:
+    for label in ["residency", "scene", "textures", "process_sample"]:
         report[label] = [json.loads(line.split(label + " ", 1)[1])
                          for line in lines if label + " {" in line]
-    report["holds"] = sum(int(n) for n in re.findall(r"\bheld=(\d+)", text))
+    report["holds"] = sum(int(n) for n in re.findall(r"\bheld=(\d+)", text)) + text.count("held=true")
     report["adapter"] = next((s.split("Graphics adapter", 1)[1] for s in lines if "Graphics adapter" in s), None)
     report["jobs"] = re.findall(r"load_activity success=\w+ TagLoadStats \{[^{}]+\}", text)
-    fields = "draw_uniforms view_uniforms material_uniforms object_uniforms instance_rows frame_indices screen vertices indices instance_stream uniforms storage kept queue_writes".split()
+    fields = "draw_uniforms view_uniforms material_uniforms object_uniforms instance_rows frame_indices screen vertices indices instance_stream uniforms storage kept queue_writes view_indices effect_indices joined_indices".split()
     report["uploads"] = [dict(zip(fields, json.loads(s[8:]))) for s in lines if s.startswith("uploads [")]
     return report
 
@@ -59,7 +59,8 @@ def trial(args, folder, exe, role, route, index):
     env = os.environ.copy()
     for key in list(env):
         if key.startswith("BABOON_ROTATION") or key in {
-            "BABOON_LOAD_TIMING", "BABOON_RESIDENCY", "BABOON_GPU_MIB", "BABOON_IDLE_SECONDS", "BABOON_ZONE_REPEATS"
+            "BABOON_LOAD_TIMING", "BABOON_RESIDENCY", "BABOON_GPU_MIB", "BABOON_IDLE_SECONDS", "BABOON_ZONE_REPEATS",
+            "BABOON_REOPEN", "BLAM_PROFILE_UPLOADS", "BABOON_MAX_RANGE_MIB"
         }:
             del env[key]
     for key, kit in KITS.items():
@@ -68,9 +69,11 @@ def trial(args, folder, exe, role, route, index):
                BABOON_ROTATION_SIZE=args.size,
                BABOON_TEST_PIPELINE_DIR=str(folder / "pipelines" / role / route))
     if args.trace:
-        env.update(BABOON_RESIDENCY="1", BLAM_PROFILE_UPLOADS="1", BABOON_IDLE_SECONDS=str(args.idle))
+        env.update(BABOON_RESIDENCY="1", BLAM_PROFILE_UPLOADS="1", BABOON_IDLE_SECONDS=str(args.idle),
+                   BABOON_REOPEN=str(args.reopen))
     if args.budget is not None:
         env["BABOON_GPU_MIB"] = str(args.budget)
+        env["BABOON_MAX_RANGE_MIB"] = str(args.max_range_mib)
     if route == "kiva":
         env["BABOON_ZONE_REPEATS"] = str(args.zones)
     command = [str(exe), "--ignored", "--exact", TEST, "--test-threads=1", "--nocapture"]
@@ -80,7 +83,7 @@ def trial(args, folder, exe, role, route, index):
     start = time.monotonic()
     with log.open("w") as output:
         result = subprocess.run(command, cwd=ROOT, env=env, stdout=output,
-                                stderr=subprocess.STDOUT, timeout=600 + args.idle + 480 * args.zones)
+                                stderr=subprocess.STDOUT, timeout=600 + args.idle + 480 * args.zones + 240 * args.reopen)
     text = log.read_text(errors="replace")
     data = parse(text)
     data.update(name=name, seconds=round(time.monotonic() - start, 3), status=result.returncode)
@@ -90,9 +93,10 @@ def trial(args, folder, exe, role, route, index):
                    "size=[" + args.size.replace("x", ", ") + "]" in text) and
                   (not args.trace or any(r["phase"] == "closed" for r in data["residency"])))
     (folder / (name + ".json")).write_text(json.dumps(data, indent=2))
-    print({k: v for k, v in data.items() if k not in {"residency", "scene", "textures", "jobs", "uploads"}}, flush=True)
+    print({k: v for k, v in data.items() if k not in {"residency", "scene", "textures", "jobs", "uploads", "process_sample"}}, flush=True)
     if not data["ok"]:
-        print(text[-1100:], flush=True)
+        failure = text.partition("panicked at ")[2]
+        print(failure[:600] if failure else text[-600:], flush=True)
     return data["ok"]
 
 
@@ -106,15 +110,17 @@ def main():
     parser.add_argument("--trace", action="store_true", help="enable allocator and phase accounting")
     parser.add_argument("--idle", type=int, default=0)
     parser.add_argument("--zones", type=int, default=0, help="extra Kiva to zone 0 and back cycles")
+    parser.add_argument("--reopen", type=int, default=0, help="open, render and close again in the same process")
     parser.add_argument("--size", choices=["2460x1568", "1280x720"], default="2460x1568")
     parser.add_argument("--budget", type=int, help="fixed renderer cache budget in MiB")
+    parser.add_argument("--max-range-mib", type=int, default=4096, help="pressure trial safety cutoff for cumulative logical range reads")
     args = parser.parse_args()
-    if args.repeat < 1 or min(args.zones, args.idle) < 0 or (args.budget is not None and args.budget < 0):
+    if args.repeat < 1 or min(args.zones, args.idle, args.reopen) < 0 or (args.budget is not None and args.budget < 0) or args.max_range_mib <= 0:
         parser.error("repeat must be positive; idle and budget must be nonnegative")
     if any(not re.fullmatch("[a-z0-9_]+", r) for r in args.routes):
         parser.error("invalid route")
-    if args.idle and not args.trace:
-        parser.error("--idle requires --trace")
+    if (args.idle or args.reopen) and not args.trace:
+        parser.error("--idle and --reopen require --trace")
     temp = Path(tempfile.gettempdir()) / "opencode"
     folder = Path(tempfile.mkdtemp(prefix="baboon-efficiency-", dir=temp if temp.is_dir() else None))
     print(folder, flush=True)
@@ -123,8 +129,10 @@ def main():
         builds.append(("control", args.control.resolve()))
     manifest = dict(platform=platform.platform(), machine=platform.machine(),
                     backend=os.getenv("WGPU_BACKEND", "auto"), distinct_targets="BLAM_DISTINCT_TARGETS" in os.environ,
-                    bound_only="BLAM_WARM_BOUND_ONLY" in os.environ, size=args.size, trace=args.trace,
-                    repeat=args.repeat, idle=args.idle, zones=args.zones, routes=args.routes, budget_mib=args.budget,
+                    bound_only="BLAM_WARM_BOUND_ONLY" in os.environ, camera_images="BLAM_CAMERA_IMAGES" in os.environ,
+                    size=args.size, trace=args.trace,
+                    repeat=args.repeat, idle=args.idle, zones=args.zones, reopen=args.reopen, routes=args.routes,
+                    budget_mib=args.budget, max_range_mib=args.max_range_mib,
                     sha256={role: identity(exe) for role, exe in builds})
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2))
     passed = True

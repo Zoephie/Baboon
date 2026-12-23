@@ -195,6 +195,8 @@ struct PaneView {
     frame: Option<Arc<ViewFrame>>,
     /// Goes with `frame`, for as long as that is being drawn.
     warm: Option<Arc<WarmFrame>>,
+    /// The callback owns its packet until prepare, or until this pane retires it.
+    pending: Weak<Mutex<Option<FramePacket>>>,
     /// The app frame `frame` was made in, and the device it was for.
     built: u64,
     built_at: f64,
@@ -239,6 +241,7 @@ impl PaneView {
             input: None,
             frame: None,
             warm: None,
+            pending: Weak::new(),
             built: 0,
             built_at: 0.0,
             edit_serial: 0,
@@ -250,6 +253,35 @@ impl PaneView {
 
     fn id(&self) -> ViewId {
         self.seen.id()
+    }
+
+    fn queue(&mut self, world: &RenderWorld, made: bool) -> Option<WorldPicture> {
+        // A repeated pass can use the exact packet if it has not gone to
+        // prepare or been discarded with the earlier pass's shapes.
+        if made && let Some(packet) = self.pending.upgrade() {
+            let still_pending = lock(&packet).is_some();
+            if still_pending {
+                return Some(WorldPicture { view: self.id(), packet });
+            }
+        }
+        self.retire_packet();
+        let packet = world.packet(Arc::clone(self.frame.as_ref()?), self.warm.clone(), self.state.as_ref()?);
+        let picture = WorldPicture { view: packet.view, packet: Arc::new(Mutex::new(Some(packet))) };
+        self.pending = Arc::downgrade(&picture.packet);
+        Some(picture)
+    }
+
+    fn retire_packet(&mut self) {
+        if let Some(pending) = std::mem::take(&mut self.pending).upgrade() {
+            let packet = lock(&pending).take();
+            drop(packet);
+        }
+    }
+
+    fn retire_finished_warm_frame(&mut self) {
+        if self.state.as_mut().is_some_and(ViewState::retire_finished_warm_frame) {
+            self.warm = None;
+        }
     }
 
     fn was_visible(&self, app_frame: u64, salt: &'static str) -> bool {
@@ -280,6 +312,12 @@ impl PaneView {
         report.world = world;
         report.problem = Some(ViewProblem::Fatal(why.to_owned()));
         self.problem = Some(report);
+    }
+}
+
+impl Drop for PaneView {
+    fn drop(&mut self) {
+        self.retire_packet();
     }
 }
 
@@ -319,6 +357,13 @@ impl ViewHost {
 
     /// The view called `name`, made if there is none.
     fn place(&mut self, name: PaneName, app_frame: u64) -> usize {
+        if self.asked != app_frame {
+            for view in &mut self.panes {
+                // Reports are back for the last app frame, including a pane
+                // that finished warming just before it went off screen.
+                view.retire_finished_warm_frame();
+            }
+        }
         // A second pane of the tab that was closed long ago.
         if self.panes.len() > 1 {
             let newest = self.asked;
@@ -489,9 +534,8 @@ impl ViewHost {
         let same = !changed && self.panes[index].shows(world.id, self.observed_revision, &input.view);
         // Made in this app frame, by a pass egui threw away: it is still to
         // be drawn.
-        let made = same && self.panes[index].built == app_frame;
+        let made = same && self.panes[index].built == app_frame && tried(&self.panes[index]);
         if same && settled && !made {
-            self.panes[index].warm = None;
             self.go_on(ctx, pace, &moments);
             return self.paint_kept(ui, host, index, pane);
         }
@@ -512,13 +556,12 @@ impl ViewHost {
             view.edit_serial = self.edit_serial;
             view.device = host.generation();
         }
-        if let Some(frame) = &view.frame {
-            let packet = world.packet(Arc::clone(frame), view.warm.clone(), state);
+        if let Some(picture) = view.queue(world, made) {
             if view.loan.is_some() {
                 // Under this view's own picture, which covers it once whole.
                 self.paint_lent(ui, host, index, pane);
             }
-            ui.painter().add(egui_wgpu::Callback::new_paint_callback(pane.rect, WorldPicture(packet)));
+            ui.painter().add(egui_wgpu::Callback::new_paint_callback(pane.rect, picture));
         }
         if of_this_world && told.no_memory {
             pace::pace(ctx, Pace::Waiting);
@@ -696,6 +739,7 @@ impl ViewHost {
         self.live = false;
         self.broken = None;
         for view in &mut self.panes {
+            view.retire_packet();
             if let Some(state) = &mut view.state {
                 state.restart(world);
             }
@@ -842,7 +886,16 @@ fn in_pixels(rect: egui::Rect, pixels_per_point: f32) -> Pixels {
 
 /// A frame of a world: drawn into its view's own targets, then copied into
 /// egui's pass.
-struct WorldPicture(FramePacket);
+struct WorldPicture {
+    view: ViewId,
+    packet: Arc<Mutex<Option<FramePacket>>>,
+}
+
+impl WorldPicture {
+    fn take_packet(&self) -> Option<FramePacket> {
+        lock(&self.packet).take()
+    }
+}
 
 impl CallbackTrait for WorldPicture {
     fn prepare(
@@ -853,15 +906,19 @@ impl CallbackTrait for WorldPicture {
         encoder: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if let Some(viewport) = resources.get_mut::<ViewportResources>() {
-            viewport.prepare(&self.0, encoder);
+        // Paint only needs the view ID. Other references to this callback
+        // must not keep the world's copy-on-write tables alive after prepare.
+        if let Some(packet) = self.take_packet()
+            && let Some(viewport) = resources.get_mut::<ViewportResources>()
+        {
+            viewport.prepare(&packet, encoder);
         }
         Vec::new()
     }
 
     fn paint(&self, _info: PaintCallbackInfo, render_pass: &mut wgpu::RenderPass<'static>, resources: &CallbackResources) {
         if let Some(viewport) = resources.get::<ViewportResources>() {
-            viewport.paint(self.0.view, render_pass);
+            viewport.paint(self.view, render_pass);
         }
     }
 }
@@ -1046,6 +1103,8 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use blam_render::render::render_layer_filter::LevelLayers;
+    use blam_render::render::render_scene::Scene;
     use blam_sim::camera::orbiting_camera::OrbitProjection;
 
     use super::*;
@@ -1128,6 +1187,78 @@ mod tests {
         assert_ne!(both[1], first);
         assert_eq!(ask(&mut views, 3, &["right", "left"]), [both[1], first]);
         assert_eq!(ask(&mut views, 4, &["left"]), [first]);
+    }
+
+    fn queue_world(pane: &mut PaneView, owner: OwnerId, world: &RenderWorld) -> WorldPicture {
+        let input = ViewInput {
+            view: an_orbit(0.0),
+            layers: LevelLayers::ALL_ON,
+            color: None,
+            all_clusters: false,
+            app_frame: 1,
+            overlay: Arc::default(),
+            labels: None,
+            hidden: Arc::default(),
+            only: None,
+            studio: None,
+        };
+        let caps = GraphCaps {
+            backend: wgpu::Backend::Metal,
+            hdr: wgpu::TextureFormat::Rgba16Float,
+            depth: wgpu::TextureFormat::Depth32Float,
+            size: input.view.size,
+            unorm16: false,
+            packed_hdr: false,
+            transient: false,
+            uniform_limit: 65536,
+        };
+        let mut state = ViewState::new(pane.id(), owner, world);
+        pane.frame = Some(world.view_frame(&mut state, &input, &caps));
+        pane.state = Some(state);
+        pane.input = Some(input);
+        pane.queue(world, false).expect("a queued callback")
+    }
+
+    #[test]
+    fn repeated_passes_share_a_pending_packet_and_prepare_releases_it() {
+        let mut world = RenderWorld::of_scene(None, Scene::default());
+        let mut pane = PaneView::new(name("left"), None);
+        let callback = queue_world(&mut pane, OwnerId(1), &world);
+        let repeated = pane.queue(&world, true).expect("a repeated callback");
+        assert_eq!(Arc::strong_count(&world.objects), 2, "one snapshot across both passes");
+
+        // The discarded pass never prepares, but the final pass still can.
+        drop(callback);
+        drop(repeated.take_packet().expect("prepare receives the packet"));
+        assert!(repeated.take_packet().is_none());
+        assert_eq!(Arc::strong_count(&world.objects), 1, "the callback can still paint");
+        let table = Arc::as_ptr(&world.objects);
+        assert!(std::ptr::eq(Arc::make_mut(&mut world.objects), table), "the next step can reuse the object table");
+
+        let unpainted = pane.queue(&world, true).expect("a fresh packet");
+        drop(unpainted);
+        assert_eq!(Arc::strong_count(&world.objects), 1, "the pane does not own discarded shapes");
+    }
+
+    #[test]
+    fn restarting_or_closing_a_tab_retires_pending_packets_in_both_panes() {
+        let mut views = ViewHost::default();
+        ask(&mut views, 1, &["visible", "hidden"]);
+        views.panes[0].seen.note_drawn(1);
+        let old = RenderWorld::of_scene(None, Scene::default());
+        let new = RenderWorld::of_scene(None, Scene::default());
+        let owner = views.owner();
+        let left = queue_world(&mut views.panes[0], owner, &old);
+        let right = queue_world(&mut views.panes[1], owner, &old);
+        views.restart(&new);
+        assert!(left.take_packet().is_none() && right.take_packet().is_none());
+        assert_eq!(Arc::strong_count(&old.objects), 1);
+        assert!(views.panes.iter().all(|pane| pane.frame.is_none() && pane.input.is_none()));
+
+        let callback = queue_world(&mut views.panes[0], owner, &new);
+        drop(views);
+        assert!(callback.take_packet().is_none());
+        assert_eq!(Arc::strong_count(&new.objects), 1);
     }
 
     #[test]

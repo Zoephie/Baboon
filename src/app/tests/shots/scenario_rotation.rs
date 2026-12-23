@@ -75,6 +75,8 @@ struct Window {
     /// Keep unpaced turns synchronized with the real-time offline mixer.
     /// Leave unset for deterministic one-sixtieth steps and stress tests.
     realtime: Option<Instant>,
+    /// Pressure trials fail early if speculative I/O keeps repeating.
+    range_limit: Option<u64>,
 }
 
 impl Window {
@@ -93,6 +95,9 @@ impl Window {
         }
         drop(renderer);
         Self { state, size: [width, height], view: texture.create_view(&Default::default()), texture, previous: None,
+            range_limit: std::env::var("BABOON_MAX_RANGE_MIB").ok().map(|s| {
+                s.parse::<u64>().ok().and_then(|m| m.checked_mul(1 << 20)).expect("range-read safety limit in MiB")
+            }),
             realtime: std::env::var_os("BABOON_ROTATION_REALTIME").map(|_| Instant::now()),
             completed: std::env::var_os("BABOON_ROTATION_COMPLETED").is_some() }
     }
@@ -106,6 +111,10 @@ impl Window {
     }
 
     fn frame(&mut self, h: &mut Harness, events: Vec<egui::Event>) -> [f64; 7] {
+        if let Some(limit) = self.range_limit {
+            let bytes = blam_tags::tag_file_backends::read_stats::snapshot()[6];
+            assert!(bytes <= limit, "range reads exceeded the pressure trial limit: {bytes} > {limit} bytes");
+        }
         h.time += self.realtime.as_mut().map_or(1.0 / 60.0, |last| {
             let now = Instant::now();
             let dt = now.duration_since(*last);
@@ -431,20 +440,22 @@ fn scenario_rotation_frame_cost() {
             }
             assert_eq!(held, 0, "{name} crossing stalled");
             window.finish();
-            trace.close(&mut h, &page);
+            drop(window);
+            trace.close(&mut h, &page, tab);
             return;
         }
         if rotation == "m10_walk" {
             m10_walk(&mut h, &mut window, &page, area);
             window.finish();
-            trace.close(&mut h, &page);
+            drop(window);
+            trace.close(&mut h, &page, tab);
             return;
         }
         window.frame(&mut h, vec![press(true)]);
         let offset = |k: usize| 44.0 * (std::f32::consts::TAU * k as f32 / 60.0).sin();
         let cycles = if sustained { 24 } else if profile { 6 } else { 2 };
         for cycle in 0..cycles {
-            let mut upload_totals = [0u64; 14];
+            let mut upload_totals = [0u64; 17];
             let mut costs = Vec::new();
             let before = h.app.audio.benchmark_audio();
             let mut samples = Vec::new();
@@ -468,7 +479,8 @@ fn scenario_rotation_frame_cost() {
                     assert_eq!(u.total(), stats.bytes_uploaded);
                     let categories = [u.draw_uniforms, u.view_uniforms, u.material_uniforms, u.object_uniforms,
                         u.instance_rows, u.frame_indices, u.screen, u.vertices, u.indices, u.instance_stream,
-                        u.uniforms, u.storage, u.kept, u.queue_writes];
+                        u.uniforms, u.storage, u.kept, u.queue_writes,
+                        stats.index_sources[0], stats.index_sources[1], stats.index_sources[2]];
                     for (sum, bytes) in upload_totals.iter_mut().zip(categories) {
                         *sum += bytes;
                     }
@@ -517,7 +529,8 @@ fn scenario_rotation_frame_cost() {
         window.frame(&mut h, vec![press(false)]);
     }
     window.finish();
-    trace.close(&mut h, &page);
+    drop(window);
+    trace.close(&mut h, &page, tab);
 }
 
 /// Read the window itself before any retry at the same pose. A still that
