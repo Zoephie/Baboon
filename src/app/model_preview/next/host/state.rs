@@ -428,8 +428,7 @@ pub(in crate::app) fn sync_render_state(ctx: &egui::Context, render_state: Optio
 fn install_generation(ctx: &egui::Context, render_state: &egui_wgpu::RenderState, generation: u64) {
     let gpu = Gpu::from_host(render_state.device.clone(), render_state.queue.clone(), &render_state.adapter);
     eprintln!("Graphics adapter (generation {generation}): {}", adapter_context(&gpu));
-    let mut viewport = ViewportResources::new(&gpu, render_state.target_format);
-    viewport.decode_textures_on_workers(texture_decoders());
+    let mut viewport = ViewportResources::with_texture_workers(&gpu, render_state.target_format, texture_decoders());
     // Pipelines, textures and read-backs land on workers: each lets the view
     // that waits for it draw.
     let wake = ctx.clone();

@@ -19,7 +19,7 @@ use anyhow::{Result, anyhow};
 use blam_render::main::load_pool::panic_detail;
 use blam_sim::tag_files::TagKit;
 use blam_tags::tag_files::tag_field_visitor::visit_fields;
-use blam_tags::{TagFieldData, TagFile, TagStruct, option_display_name};
+use blam_tags::{TagField, TagFieldData, TagFieldType, TagFile, TagStruct, option_display_name};
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
@@ -343,18 +343,33 @@ fn row_of_root(root: TagStruct<'_>, group: u32, game: Option<GameId>, parts: Row
 fn searchable_text(root: TagStruct<'_>) -> String {
     let mut text = String::new();
     let _ = visit_fields(root, None, &mut |field, _| {
-        if let Some(mut value) = field.value().and_then(field_text)
+        if let Some(value) = searchable_value(field)
             && !value.is_empty()
         {
             if !text.is_empty() {
                 text.push_str(" · ");
             }
-            value.make_ascii_lowercase();
+            let start = text.len();
             text.push_str(&value);
+            text[start..].make_ascii_lowercase();
         }
         ControlFlow::Continue(())
     });
     text
+}
+
+/// Select by schema first. `value()` copies an entire binary field and
+/// resolves flag names even when the search will immediately discard them.
+pub(crate) fn searchable_value<'a>(field: &TagField<'a>) -> Option<std::borrow::Cow<'a, str>> {
+    use TagFieldType as T;
+    match field.field_type() {
+        T::CharEnum | T::ShortEnum | T::LongEnum => field.enum_option().map(option_display_name),
+        // Keep the owned decoder's lossy UTF-8 behavior for legacy tags.
+        T::String | T::LongString | T::StringId | T::OldStringId | T::TagReference => {
+            field.value().and_then(field_text).map(std::borrow::Cow::Owned)
+        }
+        _ => None,
+    }
 }
 
 /// A field's value as a search compares it, or `None` for a kind of field
@@ -410,6 +425,19 @@ pub fn read_row(tags: &TagKit, source: &TagSource, entry: &TagEntry, parts: RowP
 
 fn read_row_at(tags: &TagKit, source: &TagSource, entry: &TagEntry, parts: RowParts, stamp: ReadStamp) -> Result<KitTagRow> {
     let game = source.game();
+    // Listings of non-text groups only inspect inline root metadata. In
+    // particular, a sound's class and compression require no audio pages.
+    // Dependency walks still need the full resource tree.
+    if parts.values && !parts.references && !text_is_searched(entry.group_tag, game)
+        && let TagSource::MonolithicCache { cache, .. } = source
+        && let TagEntryLocation::Monolithic { name, group_tag } = &entry.location
+        && let Some(found) = cache.find_tag(*group_tag, name)
+    {
+        let metadata = cache.read_tag_metadata(found)?;
+        let mut row = row_of(metadata.tag(), entry.group_tag, game, parts);
+        row.values.text = row.values.text.read_at(stamp);
+        return Ok(row);
+    }
     if !parts.values
         && let Some(references) = references_without_the_tag(entry, game)?
     {

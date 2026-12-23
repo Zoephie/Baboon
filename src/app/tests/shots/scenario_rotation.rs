@@ -361,6 +361,7 @@ fn scenario_rotation_frame_cost() {
                 assert!(switching.elapsed().as_secs() < 240, "zone {zone} switch timed out");
             }
             trace.mark(&h, if zone == 0 { "zone0" } else { "zone5" });
+            trace.world(&h, &page);
         }
     }
     if stages {
@@ -443,6 +444,7 @@ fn scenario_rotation_frame_cost() {
         let offset = |k: usize| 44.0 * (std::f32::consts::TAU * k as f32 / 60.0).sin();
         let cycles = if sustained { 24 } else if profile { 6 } else { 2 };
         for cycle in 0..cycles {
+            let mut upload_totals = [0u64; 14];
             let mut costs = Vec::new();
             let before = h.app.audio.benchmark_audio();
             let mut samples = Vec::new();
@@ -462,6 +464,15 @@ fn scenario_rotation_frame_cost() {
                 assert_eq!(at.position, from.position);
                 assert!(!Arc::ptr_eq(&last, drawn(&h, &page).expect("the level has drawn")), "{name} step {k} was not drawn");
                 let stats = report(&h, &page, |report| report.stats.clone());
+                if let Some(u) = stats.upload_bytes {
+                    assert_eq!(u.total(), stats.bytes_uploaded);
+                    let categories = [u.draw_uniforms, u.view_uniforms, u.material_uniforms, u.object_uniforms,
+                        u.instance_rows, u.frame_indices, u.screen, u.vertices, u.indices, u.instance_stream,
+                        u.uniforms, u.storage, u.kept, u.queue_writes];
+                    for (sum, bytes) in upload_totals.iter_mut().zip(categories) {
+                        *sum += bytes;
+                    }
+                }
                 if stages {
                     costs.push(stats.stages.clone());
                 }
@@ -487,6 +498,9 @@ fn scenario_rotation_frame_cost() {
             }
             let audio = h.app.audio.benchmark_audio();
             trace.mark(&h, "turn");
+            if upload_totals[13] > 0 {
+                println!("uploads {}", serde_json::json!(upload_totals));
+            }
             assert!(audio.0 > 0 && audio.1 > 0 && audio.2 > before.2, "{before:?} -> {audio:?}");
             let summary = |i: usize| {
                 let mut values: Vec<_> = samples.iter().map(|s| s[i]).collect();

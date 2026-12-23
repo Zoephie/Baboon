@@ -8,7 +8,9 @@ use blam_sim::tag_files::TagKit;
 
 use crate::app::shell::{spawn_background, spawn_pass};
 use crate::app::ui_kit::pace;
-use crate::core::source::rows::{KitTagRow, RowParts, TagValues, field_text, scan_rows, text_is_searched};
+use crate::core::source::rows::{KitTagRow, RowParts, TagValues, scan_rows, searchable_value, text_is_searched};
+#[cfg(test)]
+use crate::core::source::rows::field_text;
 use crate::core::source::values::{KitValues, KitValuesSnapshot};
 
 impl Baboon {
@@ -120,11 +122,11 @@ pub(in crate::app) fn first_field_value_match(
         *element,
         Some((&mut walked, crate::app::references::FieldSegment::Clean)),
         &mut |field, field_path| {
-            if let Some(text) = field.value().and_then(field_text)
+            if let Some(text) = searchable_value(field)
                 && !text.is_empty()
                 && text.to_ascii_lowercase().contains(query_lower)
             {
-                hit = Some((field_path.unwrap_or_default().to_owned(), text));
+                hit = Some((field_path.unwrap_or_default().to_owned(), text.into_owned()));
                 return std::ops::ControlFlow::Break(());
             }
             std::ops::ControlFlow::Continue(())
@@ -946,6 +948,18 @@ mod tests {
             first_field_value_match(&tag.root(), "needle", ""),
             Some(("complex array[2]/string in array".to_owned(), "needle".to_owned()))
         );
+    }
+
+    #[test]
+    fn search_skips_binary_fields_without_copying_their_contents() {
+        let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/bitmap.json")).unwrap();
+        tag.root_mut().field_mut("processed pixel data").unwrap()
+            .set(TagFieldData::Data(vec![42; 1 << 20])).unwrap();
+        let field = tag.root().field("processed pixel data").unwrap();
+        let count = || crate::app::tests::counting_alloc::ALLOCATIONS.with(std::cell::Cell::get);
+        let before = count();
+        assert_eq!(searchable_value(&field), None);
+        assert_eq!(count(), before);
     }
 
     #[test]

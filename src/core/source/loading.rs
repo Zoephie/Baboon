@@ -602,12 +602,11 @@ fn read_loose_file(source: &TagSource, path: &Path, entry: &TagEntry) -> Result<
     Ok((tag, stamp))
 }
 
-/// [`read_non_classic_tag`], and the file as it was read.
+/// A standalone file and the stamp of those exact bytes.
 fn read_single_file(path: &Path) -> Result<(TagFile, TagFileStamp)> {
-    // Stamped before it is parsed: if it changes in between, the stamp is the
-    // older one and the next look at the file finds the change.
-    let (_, stamp) = read_stamped(path)?;
-    Ok((read_non_classic_tag(path)?, stamp))
+    let (bytes, stamp) = read_stamped(path)?;
+    let tag = single_tag_file_backend::parse_non_classic_tag(path, bytes, crate::core::bundled::definitions_root())?;
+    Ok((tag, stamp))
 }
 
 /// The bytes of the file at `path` and their stamp, its size and time taken
@@ -657,12 +656,6 @@ pub fn read_tag_from_bytes(
     group_tag: u32,
 ) -> Result<TagFile> {
     single_tag_file_backend::read_tag_from_bytes(bytes, game, definitions_root, group_tag, crate::core::bundled::definitions_root())
-}
-
-/// [`single_tag_file_backend::read_non_classic_tag`], a Halo 5 tag read with
-/// the bundled definitions.
-fn read_non_classic_tag(path: &Path) -> Result<TagFile> {
-    single_tag_file_backend::read_non_classic_tag(path, crate::core::bundled::definitions_root())
 }
 
 /// [`single_tag_file_backend::probe_tag_group`], a Halo 5 tag's group named

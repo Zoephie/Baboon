@@ -3,11 +3,18 @@
 //! contention between workers.
 use super::{Harness, Instant, PageOf, host};
 use crate::app::tests::counting_alloc;
+use std::sync::{Arc, Weak};
+
+struct Owners {
+    assets: Weak<blam_render::render::render_world::LevelAssets>,
+    level: Weak<blam_sim::scenario::scenario_zone_state::LoadedLevel>,
+}
 
 pub(super) struct Trace {
     start: Instant,
     enabled: bool,
     budget: Option<u64>,
+    owners: Vec<Owners>,
 }
 
 impl Trace {
@@ -19,7 +26,7 @@ impl Trace {
         let budget = std::env::var("BABOON_GPU_MIB").ok().map(|s| {
             s.parse::<u64>().ok().and_then(|n| n.checked_mul(1 << 20)).expect("GPU budget in MiB")
         });
-        Self { start: Instant::now(), enabled, budget }
+        Self { start: Instant::now(), enabled, budget, owners: Vec::new() }
     }
 
     pub(super) fn configure(&mut self, h: &Harness) {
@@ -42,7 +49,12 @@ impl Trace {
             blam_tags::tag_file_backends::read_stats::snapshot();
         let raw = crate::core::source::store::instances().stats();
         let forms = crate::core::source::store::forms().stats();
+        let shaders = host(&h.ctx).map(|host| host.shaders().stats()).unwrap_or_default();
         let mut row = serde_json::json!({
+            "live_assets": self.owners.iter().filter(|o| o.assets.strong_count() > 0).count(),
+            "live_levels": self.owners.iter().filter(|o| o.level.strong_count() > 0).count(),
+            "shader_texts": shaders.texts, "shader_bytes": shaders.text_bytes, "shader_translated": shaders.translated,
+            "shader_from_memory": shaders.from_memory, "shader_from_disk": shaders.from_disk,
             "parsed": raw.parsed, "shared": raw.shared, "raw_kept": raw.kept, "raw_bytes": raw.kept_bytes,
             "built": forms.built, "served": forms.served, "forms_kept": forms.kept, "form_bytes": forms.kept_bytes,
             "whole": whole, "whole_bytes": whole_bytes, "skims": skims, "skim_bytes": skim_bytes,
@@ -80,12 +92,28 @@ impl Trace {
         println!("residency {row}");
     }
 
-    pub(super) fn world(&self, h: &Harness, page: &PageOf) {
+    pub(super) fn world(&mut self, h: &Harness, page: &PageOf) {
         if !self.enabled {
             return;
         }
         let loaded = page.of(h).level.as_ref().unwrap().shown.as_ref().unwrap();
         let world = &loaded.world;
+        let assets = Arc::downgrade(&world.assets);
+        if self.owners.iter().any(|seen| seen.assets.ptr_eq(&assets)) {
+            return;
+        }
+        self.owners.push(Owners { assets, level: loaded.level.as_ref().map(Arc::downgrade).unwrap_or_default() });
+        if let Some(report) = host(&h.ctx).and_then(|host| host.with_viewport(|v| v.texture_allocations(10))) {
+            let top: Vec<_> = report.top.iter().map(|a| serde_json::json!({
+                "bytes": a.bytes, "format": format!("{:?}", a.format),
+                "size": [a.size.width, a.size.height, a.size.depth_or_array_layers],
+                "mips": a.mips, "reclaimable": a.reclaimable, "sources": format!("{:?}", a.sources),
+            })).collect();
+            println!("textures {}", serde_json::json!({
+                "count": report.allocation_count, "bytes": report.total_bytes,
+                "reclaimable": report.reclaimable_bytes, "top": top,
+            }));
+        }
         // Count each shared backing once across meshes, including when two
         // distinct buffer IDs wrap the same Arc. Length excludes spare capacity.
         let mut seen = std::collections::HashSet::new();
@@ -101,7 +129,7 @@ impl Trace {
             }
         }
         println!("scene {}", serde_json::json!({
-            "tags": loaded.reads.iter().count(),
+            "tags": loaded.reads.len(),
             "steps_ms": loaded.steps.iter().map(|(s, d)| (*s, d.as_secs_f64() * 1000.0)).collect::<Vec<_>>(),
             "meshes": world.assets.meshes.len(), "instances": world.instances.len(),
             "materials": world.assets.materials.len(), "backings": seen.len(),

@@ -43,12 +43,14 @@ def parse(text):
         match = re.search(r"(\d+)\s+" + metric, text)
         if match:
             report[metric] = int(match[1])
-    for label in ["residency", "scene"]:
+    for label in ["residency", "scene", "textures"]:
         report[label] = [json.loads(line.split(label + " ", 1)[1])
                          for line in lines if label + " {" in line]
     report["holds"] = sum(int(n) for n in re.findall(r"\bheld=(\d+)", text))
     report["adapter"] = next((s.split("Graphics adapter", 1)[1] for s in lines if "Graphics adapter" in s), None)
-    report["jobs"] = [s for s in lines if "load_activity " in s]
+    report["jobs"] = re.findall(r"load_activity success=\w+ TagLoadStats \{[^{}]+\}", text)
+    fields = "draw_uniforms view_uniforms material_uniforms object_uniforms instance_rows frame_indices screen vertices indices instance_stream uniforms storage kept queue_writes".split()
+    report["uploads"] = [dict(zip(fields, json.loads(s[8:]))) for s in lines if s.startswith("uploads [")]
     return report
 
 
@@ -66,7 +68,7 @@ def trial(args, folder, exe, role, route, index):
                BABOON_ROTATION_SIZE=args.size,
                BABOON_TEST_PIPELINE_DIR=str(folder / "pipelines" / role / route))
     if args.trace:
-        env.update(BABOON_RESIDENCY="1", BABOON_IDLE_SECONDS=str(args.idle))
+        env.update(BABOON_RESIDENCY="1", BLAM_PROFILE_UPLOADS="1", BABOON_IDLE_SECONDS=str(args.idle))
     if args.budget is not None:
         env["BABOON_GPU_MIB"] = str(args.budget)
     if route == "kiva":
@@ -88,7 +90,7 @@ def trial(args, folder, exe, role, route, index):
                    "size=[" + args.size.replace("x", ", ") + "]" in text) and
                   (not args.trace or any(r["phase"] == "closed" for r in data["residency"])))
     (folder / (name + ".json")).write_text(json.dumps(data, indent=2))
-    print({k: v for k, v in data.items() if k not in {"residency", "scene", "jobs"}}, flush=True)
+    print({k: v for k, v in data.items() if k not in {"residency", "scene", "textures", "jobs", "uploads"}}, flush=True)
     if not data["ok"]:
         print(text[-1100:], flush=True)
     return data["ok"]
@@ -121,7 +123,7 @@ def main():
         builds.append(("control", args.control.resolve()))
     manifest = dict(platform=platform.platform(), machine=platform.machine(),
                     backend=os.getenv("WGPU_BACKEND", "auto"), distinct_targets="BLAM_DISTINCT_TARGETS" in os.environ,
-                    size=args.size, trace=args.trace,
+                    bound_only="BLAM_WARM_BOUND_ONLY" in os.environ, size=args.size, trace=args.trace,
                     repeat=args.repeat, idle=args.idle, zones=args.zones, routes=args.routes, budget_mib=args.budget,
                     sha256={role: identity(exe) for role, exe in builds})
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2))
