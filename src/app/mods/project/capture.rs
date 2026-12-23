@@ -480,6 +480,125 @@ pub(in crate::app) struct JournalCapture {
     revision: u64,
 }
 
+#[derive(Clone, Copy)]
+enum HistoryCandidate<'a> {
+    Live(&'a crate::app::Snapshot),
+    Awaiting(&'a HistoryStep),
+}
+
+impl HistoryCandidate<'_> {
+    fn id(self) -> u64 {
+        match self {
+            Self::Live(step) => step.id,
+            Self::Awaiting(step) => step.id,
+        }
+    }
+
+    fn encode(self) -> Option<HistoryStep> {
+        match self {
+            Self::Live(step) => Some(HistoryStep {
+                bytes: step.bytes()?,
+                id: step.id,
+                label: step.label.clone(),
+            }),
+            Self::Awaiting(step) => Some(step.clone()),
+        }
+    }
+}
+
+fn capture_history(
+    journals: &[JournalCapture],
+    awaiting: &BTreeMap<String, TagHistory>,
+    step_limit: usize,
+    byte_budget: usize,
+) -> BTreeMap<String, TagHistory> {
+    let mut trails: BTreeMap<&str, (u64, [Vec<HistoryCandidate<'_>>; 2])> = BTreeMap::new();
+    for journal in journals {
+        let stacks = [&journal.undo, &journal.redo]
+            .map(|stack| stack.iter().map(HistoryCandidate::Live).collect());
+        trails.insert(&journal.identity, (journal.revision, stacks));
+    }
+    for (identity, entry) in awaiting {
+        // An open journal wins even if none of its steps can be serialized.
+        trails.entry(identity).or_insert_with(|| {
+            let stacks = [&entry.undo, &entry.redo]
+                .map(|stack| stack.iter().map(HistoryCandidate::Awaiting).collect());
+            (entry.revision, stacks)
+        });
+    }
+
+    if trails.values().any(|(_, stacks)| {
+        stacks.iter().any(|stack| stack.windows(2).any(|pair| pair[0].id() > pair[1].id()))
+    }) {
+        // An adopted stack can arrive in a different ID order. The legacy
+        // trim ranks by ID but removes by position, so preserve that rule.
+        // The depth limit still lets us skip encoding older steps.
+        let mut history = trails
+            .into_iter()
+            .map(|(identity, (revision, stacks))| {
+                let [undo, redo] = stacks.map(|stack| {
+                    let mut steps: Vec<_> = stack
+                        .into_iter()
+                        .rev()
+                        .filter_map(HistoryCandidate::encode)
+                        .take(step_limit)
+                        .collect();
+                    steps.reverse();
+                    steps
+                });
+                (identity.to_owned(), TagHistory { undo, redo, revision })
+            })
+            .collect();
+        trim_history_for_disk(&mut history, step_limit, byte_budget);
+        return history;
+    }
+
+    // Reverse the disk trim's (ID, identity, stack, position) order without
+    // making any bytes yet. With IDs ordered in each stack, the disk trim
+    // keeps exactly the newest prefix that fits. Once an eligible step
+    // doesn't fit, no older step can survive, even if it would fit alone.
+    // This capture holds at most the budget's worth of selected bytes
+    // (by length) plus the one encoding currently being considered.
+    let mut ranked = Vec::new();
+    for (&identity, (_, stacks)) in &trails {
+        for (stack, steps) in stacks.iter().enumerate() {
+            ranked.extend(steps.iter().enumerate().map(|(position, step)| {
+                (step.id(), identity, stack, position)
+            }));
+        }
+    }
+    ranked.sort_unstable_by(|a, b| b.cmp(a));
+
+    let mut history: BTreeMap<String, TagHistory> = BTreeMap::new();
+    let mut remaining = byte_budget;
+    for (_, identity, stack, position) in ranked {
+        let depth = history
+            .get(identity)
+            .map_or(0, |entry| [&entry.undo, &entry.redo][stack].len());
+        if depth >= step_limit {
+            continue;
+        }
+        let (revision, stacks) = &trails[identity];
+        let Some(step) = stacks[stack][position].encode() else {
+            continue;
+        };
+        if step.bytes.len() > remaining {
+            break;
+        }
+        remaining -= step.bytes.len();
+        let entry = history.entry(identity.to_owned()).or_insert_with(|| TagHistory {
+            revision: *revision,
+            ..TagHistory::default()
+        });
+        [&mut entry.undo, &mut entry.redo][stack].push(step);
+    }
+    for entry in history.values_mut() {
+        entry.undo.reverse();
+        entry.redo.reverse();
+    }
+    history
+}
+
 /// A project capture gathered on the UI thread
 /// ([`Baboon::gather_campaign_project`]), with the serializing and hashing
 /// still to do ([`Self::finish`]), which runs on whichever thread holds it.
@@ -529,10 +648,8 @@ impl ProjectCapture {
     }
 
     /// Serialize and hash what the capture gathered, and put the snapshot
-    /// together: each pending document's overlay bytes and digest, each
-    /// history step's bytes (made once per step and kept with it), the
-    /// history trimmed to what may be written. The same result on any
-    /// thread.
+    /// together: each pending document's overlay bytes and digest, and the
+    /// history trimmed to what may be written. The same result on any thread.
     pub(in crate::app) fn finish(self) -> FinishedCapture {
         let mut overlays = self.overlays;
         let mut encoded = Vec::new();
@@ -565,32 +682,7 @@ impl ProjectCapture {
                 record: pending.record,
             });
         }
-        let mut history: BTreeMap<String, TagHistory> = BTreeMap::new();
-        for journal in self.journals {
-            // A tag step's bytes are made the first time a capture asks and
-            // kept with the step, so each step is serialized once, not every
-            // tick; shared with the journal rather than copied. A step whose
-            // tag cannot be serialized stays in memory only.
-            let step = |snapshot: &crate::app::Snapshot| {
-                snapshot.bytes().map(|bytes| HistoryStep {
-                    id: snapshot.id,
-                    label: snapshot.label.clone(),
-                    bytes,
-                })
-            };
-            history.insert(
-                journal.identity,
-                TagHistory {
-                    undo: journal.undo.iter().filter_map(step).collect(),
-                    redo: journal.redo.iter().filter_map(step).collect(),
-                    revision: journal.revision,
-                },
-            );
-        }
-        for (identity, entry) in self.awaiting {
-            history.entry(identity).or_insert(entry);
-        }
-        trim_history_for_disk(&mut history, HISTORY_STEP_LIMIT, HISTORY_BYTE_BUDGET);
+        let history = capture_history(&self.journals, &self.awaiting, HISTORY_STEP_LIMIT, HISTORY_BYTE_BUDGET);
         FinishedCapture {
             snapshot: CampaignProjectSnapshot {
                 game: self.game,
@@ -603,6 +695,140 @@ impl ProjectCapture {
             },
             encoded,
             failures,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::document::journal::{Snapshot, StepState};
+
+    fn unencoded_step(id: u64) -> Snapshot {
+        let tag = blam_tags::TagFile::new(crate::core::test_kits::test_definition_path(
+            "halo2_mcc/model.json",
+        ))
+        .unwrap();
+        let mut step = Snapshot::new(StepState::Tag(Arc::new(tag)), "Unencoded".to_owned());
+        step.id = id;
+        step
+    }
+
+    fn stored_step(id: u64, len: usize) -> HistoryStep {
+        HistoryStep {
+            id,
+            label: format!("Step {id} ({len} bytes)"),
+            bytes: Arc::new(vec![id as u8; len]),
+        }
+    }
+
+    fn restored_step(id: u64, len: usize) -> Snapshot {
+        let step = stored_step(id, len);
+        Snapshot::restored(step.id, step.bytes, step.label)
+    }
+
+    #[test]
+    fn steps_beyond_the_disk_depth_are_not_encoded() {
+        let journals = [JournalCapture {
+            identity: "live".to_owned(),
+            undo: vec![unencoded_step(1), restored_step(2, 1)],
+            redo: Vec::new(),
+            revision: 5,
+        }];
+        let history = capture_history(&journals, &BTreeMap::new(), 1, 100);
+        assert_eq!(history["live"].undo[0].id, 2);
+        let skipped = &journals[0].undo[0];
+        assert!(!skipped.has_bytes());
+        assert!(skipped.bytes().is_some());
+        assert!(skipped.has_bytes(), "encoding this fixture would have filled its cache");
+    }
+
+    #[test]
+    fn an_overflowing_step_ends_selection_across_all_stacks() {
+        let journals = [JournalCapture {
+            identity: "live".to_owned(),
+            undo: vec![unencoded_step(2), restored_step(3, 3)],
+            redo: vec![restored_step(1, 1)],
+            revision: 5,
+        }];
+        let awaiting = BTreeMap::from([(
+            "awaiting".to_owned(),
+            TagHistory { redo: vec![stored_step(4, 2)], revision: 7, ..TagHistory::default() },
+        )]);
+        let history = capture_history(&journals, &awaiting, 2, 4);
+        assert_eq!(history.len(), 1, "the older redo would fit, but is below the cutoff");
+        assert!(Arc::ptr_eq(&history["awaiting"].redo[0].bytes, &awaiting["awaiting"].redo[0].bytes));
+        assert!(!journals[0].undo[0].has_bytes());
+    }
+
+    #[test]
+    fn an_unserializable_step_does_not_count_toward_depth() {
+        let mut tag = blam_tags::TagFile::new(crate::core::test_kits::test_definition_path(
+            "halo3_mcc/render_model.json",
+        ))
+        .unwrap();
+        tag.endian = blam_tags::Endian::Be;
+        let bad_step = Snapshot::new(StepState::Tag(Arc::new(tag)), "Big endian".to_owned());
+        let journals = [JournalCapture {
+            identity: "live".to_owned(),
+            undo: vec![restored_step(0, 1), bad_step],
+            redo: Vec::new(),
+            revision: 5,
+        }];
+        let history = capture_history(&journals, &BTreeMap::new(), 1, 1);
+        assert_eq!(history["live"].undo.len(), 1);
+        assert_eq!(history["live"].undo[0].id, 0);
+    }
+
+    #[test]
+    fn streamed_history_matches_disk_trim_for_ordered_and_unordered_stacks() {
+        let awaiting = BTreeMap::from([
+            (
+                "awaiting".to_owned(),
+                TagHistory {
+                    undo: vec![stored_step(3, 2), stored_step(5, 3)],
+                    redo: vec![stored_step(5, 1)],
+                    revision: 7,
+                },
+            ),
+            (
+                "live".to_owned(),
+                TagHistory { undo: vec![stored_step(99, 1)], ..TagHistory::default() },
+            ),
+        ]);
+        for ids in [[1, 3, 5, 5], [1, 5, 3, 5]] {
+            let journals = [JournalCapture {
+                identity: "live".to_owned(),
+                undo: ids.into_iter().enumerate().map(|(len, id)| restored_step(id, len)).collect(),
+                redo: vec![restored_step(2, 0), restored_step(5, 4)],
+                revision: 5,
+            }];
+            let journal = &journals[0];
+            let [undo, redo] = [&journal.undo, &journal.redo].map(|stack| {
+                stack.iter().filter_map(|step| HistoryCandidate::Live(step).encode()).collect()
+            });
+            let mut untrimmed = awaiting.clone();
+            untrimmed.insert(journal.identity.clone(), TagHistory { undo, redo, revision: journal.revision });
+            for step_limit in 0..=4 {
+                for byte_budget in 0..=16 {
+                    let mut expected = untrimmed.clone();
+                    trim_history_for_disk(&mut expected, step_limit, byte_budget);
+                    let actual = capture_history(&journals, &awaiting, step_limit, byte_budget);
+                    assert_eq!(actual.keys().collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>());
+                    for (identity, entry) in actual {
+                        let expected = &expected[&identity];
+                        assert_eq!(entry.revision, expected.revision);
+                        for (stack, expected) in [(&entry.undo, &expected.undo), (&entry.redo, &expected.redo)] {
+                            assert_eq!(stack.len(), expected.len());
+                            for (step, expected) in stack.iter().zip(expected) {
+                                assert_eq!(step.id, expected.id);
+                                assert_eq!(step.label, expected.label);
+                                assert!(Arc::ptr_eq(&step.bytes, &expected.bytes));
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
