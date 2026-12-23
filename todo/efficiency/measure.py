@@ -99,6 +99,9 @@ def trial(args, folder, exe, role, route, index):
         for kind, key in [("shaders", "BABOON_TEST_SHADER_DIR"), ("recipes", "BABOON_TEST_PIPELINE_DIR")]:
             cold = role == "control" and kind == args.cache_control
             env[key] = str(folder / kind / role / route / (str(index) if cold else "reuse"))
+    if args.upgrade:
+        env["BABOON_TEST_PIPELINE_DIR"] = str(folder / "recipes" / route)
+        env["BABOON_TEST_SHADER_DIR"] = str(folder / "shaders" / route)
     if args.trace:
         env.update(BABOON_RESIDENCY="1", BLAM_PROFILE_UPLOADS="1", BABOON_IDLE_SECONDS=str(args.idle),
                    BABOON_REOPEN=str(args.reopen))
@@ -134,6 +137,9 @@ def trial(args, folder, exe, role, route, index):
             shutil.copyfileobj(diagnostics, output)
     text = log.read_text(errors="replace")
     data = parse(text)
+    if args.upgrade:
+        for kind, key in [("shaders", "BABOON_TEST_SHADER_DIR"), ("recipes", "BABOON_TEST_PIPELINE_DIR")]:
+            data[kind + "_files"] = {p.name: p.stat().st_size for p in Path(env[key]).glob("*") if p.is_file()}
     if args.thread_cpu and data["frames"] and len(re.findall(r"(?m)^(?:test .*? \.\.\. )?caller ", text)) != data["frames"]:
         raise ValueError(f"incomplete thread CPU samples: {log}")
     if args.reopen_delay and result.returncode == 0:
@@ -175,6 +181,7 @@ def main():
     parser.add_argument("--buffered-control", action="store_true", help="use this binary with buffered frame indices as the control")
     parser.add_argument("--serial-prepare", action="store_true", help="same binary; run live preparation inline on candidate")
     parser.add_argument("--cache-control", choices=["shaders", "recipes"], help="fresh control directory each trial; candidate reuses its own after trial 0")
+    parser.add_argument("--upgrade", action="store_true", help="seed isolated per-route caches with --control, then alternate builds sharing them")
     parser.add_argument("--idle", type=int, default=0)
     parser.add_argument("--natural-idle", action="store_true", help="leave source tables to production idle retirement")
     parser.add_argument("--load-threads", type=int, help="test-support preview load pool width including caller")
@@ -185,6 +192,8 @@ def main():
     parser.add_argument("--budget", type=int, help="fixed renderer cache budget in MiB")
     parser.add_argument("--max-range-mib", type=int, default=4096, help="pressure trial safety cutoff for cumulative logical range reads")
     args = parser.parse_args()
+    if args.upgrade and not (args.trace and args.same_path and args.control and args.repeat >= 2):
+        parser.error("--upgrade requires --trace --same-path --control <prior binary> --repeat 2 or more")
     if args.serial_prepare:
         if args.control or args.buffered_control or args.cache_control:
             parser.error("--serial-prepare requires no other control")
@@ -233,6 +242,7 @@ def main():
                     buffered_control=args.buffered_control,
                     serial_prepare=args.serial_prepare,
                     cache_control=args.cache_control,
+                    upgrade=args.upgrade, verify_imposter_indices="BLAM_VERIFY_IMPOSTER_INDICES" in os.environ,
                     repeat=args.repeat, idle=args.idle, natural_idle=args.natural_idle, load_threads=args.load_threads,
                     zones=args.zones, reopen=args.reopen, reopen_delay=args.reopen_delay, routes=args.routes,
                     budget_mib=args.budget, max_range_mib=args.max_range_mib,

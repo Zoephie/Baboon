@@ -47,6 +47,12 @@ def summarize(path):
                 idle_phase=idle["phase"], peak_targets_MiB=mib(max(r["targets"] for r in marks)),
                 spare_MiB=mib(drained.get("spare_picture_bytes", 0)),
                 underruns=max(r["audio_underruns"] for r in marks))
+    if samples and len(samples[0]) > 6:
+        misses = [sample[6] for sample in samples if sample[6][2]]
+        data["imposter_misses"] = dict(
+            frames=len(misses), calls=sum(m[2] for m in misses),
+            median_us=round(median(m[0] for m in misses) / 1000, 2) if misses else 0,
+            allocations=sum(m[1] for m in misses))
     if "compiler_work" in drained:
         data["compiler_work"] = drained["compiler_work"]
         data["after_settle"] = [end - start for end, start in zip(drained["compiler_work"], first["compiler_work"])]
