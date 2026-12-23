@@ -39,6 +39,9 @@ cargo test --manifest-path ../blam-tags/Cargo.toml --release -p blam-render --li
 
 ```sh
 python3 todo/efficiency/measure.py "$APP_TEST" --trace
+BABOON_READ_INTERVALS=1 python3 -B todo/efficiency/measure.py "$APP_TEST" --trace --reopen 1 --zones 1 --natural-idle --idle 13
+python3 -B todo/efficiency/loads.py "$RESULTS"
+python3 -B todo/efficiency/measure.py "$APP_TEST" --trace --load-threads 4
 python3 todo/efficiency/measure.py "$APP_TEST" --routes kiva --trace --zones 10 --idle 60
 python3 todo/efficiency/measure.py "$APP_TEST" --routes h3 --trace --reopen 10 --idle 60
 python3 todo/efficiency/measure.py "$APP_TEST" --routes kiva h2amp --trace --size 1280x720
@@ -52,6 +55,10 @@ python3 todo/efficiency/measure.py "$APP_TEST" --control "$BASE_TEST" --repeat 5
 python3 todo/efficiency/summarize.py "$PAIRED_RESULTS"
 python3 todo/efficiency/check_targets.py "$RENDER_TEST"
 ```
+
+`loads.py` prints one JSON record per trial. `through_close_MiB` covers all whole, skim and range reads through the first close. `after_close_MiB` includes reopening and draining. `read_phase` totals are cumulative by file group and generation; a reread after reopening still counts against the first read. Use `--natural-idle` to skip the harness's forced CPU trim and observe real retirement. A binary that still forces a trim cannot be used for this flag. The ordinary control can still be compared through first close.
+
+`--load-threads` controls the preview pool including its caller in test-support builds. `peak` counts outstanding extra grants, including borrowed slots while a parent waits; it cannot measure runnable cores or nested simulation workers. `load_hints` counts requests admitted, coalesced, or declined because a shard was busy, full or disconnected. It excludes required frame requests and mesh hints. Load instrumentation and read interval bookkeeping affect CPU time; keep timing controls separate.
 
 ### Crossing memory
 

@@ -319,6 +319,15 @@ pub(in crate::app) fn begin_app_frame(ctx: &egui::Context) {
         true
     });
     let (dropped, modules) = host.take_dropped_owners();
+    if modules == Some(Duration::ZERO) && lock(&LIVING).is_empty() {
+        // The tag tables are process-wide. A different host may still be
+        // drawing, and a new preview can arrive before this worker runs.
+        crate::app::shell::worker::spawn_background("retiring idle preview tags", || {
+            if lock(&LIVING).is_empty() {
+                crate::core::source::store::trim_idle_preview_data();
+            }
+        });
+    }
     host.with_viewport_mut(|viewport| {
         for view in gone {
             viewport.forget_hud_view(view);

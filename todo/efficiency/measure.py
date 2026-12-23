@@ -51,7 +51,7 @@ def parse(text):
     if usage:
         report["cpu_user_s"] = float(usage[2])
         report["cpu_system_s"] = float(usage[3])
-    for label in ["residency", "scene", "textures", "process_sample", "gate", "frame_storage"]:
+    for label in ["residency", "scene", "textures", "process_sample", "gate", "frame_storage", "load_workers", "load_hints", "read_phase"]:
         report[label] = [json.loads(line.split(label + " ", 1)[1])
                          for line in lines if label + " {" in line]
     for line in lines:
@@ -79,7 +79,7 @@ def trial(args, folder, exe, role, route, index):
     for key in list(env):
         if key.startswith("BABOON_ROTATION") or key in {
             "BABOON_LOAD_TIMING", "BABOON_RESIDENCY", "BABOON_GPU_MIB", "BABOON_IDLE_SECONDS", "BABOON_ZONE_REPEATS",
-            "BABOON_REOPEN", "BLAM_PROFILE_UPLOADS", "BABOON_MAX_RANGE_MIB"
+            "BABOON_REOPEN", "BLAM_PROFILE_UPLOADS", "BABOON_MAX_RANGE_MIB", "BABOON_NATURAL_IDLE", "BABOON_LOAD_THREADS"
         }:
             del env[key]
     for key, kit in KITS.items():
@@ -90,6 +90,10 @@ def trial(args, folder, exe, role, route, index):
     if args.trace:
         env.update(BABOON_RESIDENCY="1", BLAM_PROFILE_UPLOADS="1", BABOON_IDLE_SECONDS=str(args.idle),
                    BABOON_REOPEN=str(args.reopen))
+    if args.natural_idle:
+        env["BABOON_NATURAL_IDLE"] = "1"
+    if args.load_threads:
+        env["BABOON_LOAD_THREADS"] = str(args.load_threads)
     if args.budget is not None:
         env["BABOON_GPU_MIB"] = str(args.budget)
         env["BABOON_MAX_RANGE_MIB"] = str(args.max_range_mib)
@@ -113,6 +117,10 @@ def trial(args, folder, exe, role, route, index):
             shutil.copyfileobj(diagnostics, output)
     text = log.read_text(errors="replace")
     data = parse(text)
+    if args.natural_idle and any(r["phase"] == "trimmed" for r in data["residency"]):
+        raise ValueError("binary forced source-table trim; natural idle requires an instrumented build")
+    if args.load_threads and (not data["load_workers"] or any(job["threads"] != args.load_threads for job in data["load_workers"])):
+        raise ValueError(f"requested loader width not observed: {log}")
     data.update(name=name, seconds=round(time.monotonic() - start, 3), status=result.returncode)
     data["ok"] = (result.returncode == 0 and "1 passed" in text and
                   (data["frames"] > 0 or route in {"bridge", "sanctuary", "m10_walk"}) and
@@ -138,6 +146,8 @@ def main():
                         help="run paired executables under one temporary pathname, alternating control first")
     parser.add_argument("--trace", action="store_true", help="enable allocator and phase accounting")
     parser.add_argument("--idle", type=int, default=0)
+    parser.add_argument("--natural-idle", action="store_true", help="leave source tables to production idle retirement")
+    parser.add_argument("--load-threads", type=int, help="test-support preview load pool width including caller")
     parser.add_argument("--zones", type=int, default=0, help="extra Kiva to zone 0 and back cycles")
     parser.add_argument("--reopen", type=int, default=0, help="open, render and close again in the same process")
     parser.add_argument("--size", choices=["2460x1568", "1280x720"], default="2460x1568")
@@ -152,6 +162,10 @@ def main():
         parser.error("invalid route")
     if (args.idle or args.reopen) and not args.trace:
         parser.error("--idle and --reopen require --trace")
+    if args.natural_idle and (not args.trace or args.idle < 1):
+        parser.error("--natural-idle requires --trace and positive --idle")
+    if args.load_threads is not None and (not args.trace or args.load_threads < 1):
+        parser.error("--load-threads requires --trace and a positive count")
     temp = Path(tempfile.gettempdir()) / "opencode"
     folder = Path(tempfile.mkdtemp(prefix="baboon-efficiency-", dir=temp if temp.is_dir() else None))
     print(folder, flush=True)
@@ -167,7 +181,8 @@ def main():
                     waiting_images=os.getenv("BLAM_TRACE_WAITING_IMAGES") == "1",
                     frame_residency=os.getenv("BLAM_FRAME_RESIDENCY") == "1",
                     size=args.size, trace=args.trace, same_path=args.same_path,
-                    repeat=args.repeat, idle=args.idle, zones=args.zones, reopen=args.reopen, routes=args.routes,
+                    repeat=args.repeat, idle=args.idle, natural_idle=args.natural_idle, load_threads=args.load_threads,
+                    zones=args.zones, reopen=args.reopen, routes=args.routes,
                     budget_mib=args.budget, max_range_mib=args.max_range_mib,
                     sha256={role: identity(exe) for role, exe in builds})
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2))

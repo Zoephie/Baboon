@@ -310,6 +310,26 @@ Engine `375bad54`. Clips through 4 MiB use their resident buffer. Larger decodes
 
 **Limits:** Playback still begins after validation. Disk space and file cache use increase. Device reads never wait on the file, but an unavailable page defers the next sample and can cause audible silence. Cold scene worker misses and exact waveform zoom reads can block. CE can retain one stream's float planes, plain Ogg fallback can collect a whole stream and foreign inputs can arrive as a full vector. Wwise packet reconstruction and bank opens can finish before cancellation. Physical-device timing, pressure testing and per-codec scratch remain open.
 
+## Tag reads, zone ownership and loader pressure
+
+Engine `12574cc2`, `1a95496f`, `be678d6d`. Compared against Baboon `35130c6d` / engine `375bad54` on M5 Metal at 2460 × 1568. `baboon-efficiency-hhc68dn_` and `baboon-efficiency-6k9moatw` each loaded seven loose kits, turned the camera, closed, reopened and closed again. Reach also did one extra 5 → 0 → 5 round trip. Scene mesh, instance and material counts matched at each observation. Whole + skim + range reads below stop at **first close**. The source-cache column is **candidate only**, comparing the last close with 13 seconds of natural idle. The older harness forced an immediate trim after the final close.
+
+| Route | Logical reads MiB, old → new | Raw + runtime cache MiB, closed → idle | Document → built ms, pool width 1 / 4 / 8 |
+|---|---:|---:|---:|
+| CE b30 | 69.73 → 69.76 | 27.45 → 27.45 | 200 / 105 / 104 |
+| H2 Old Mombasa | 403.37 → 403.65 | 135.07 → 45.34 | 623 / 507 / 493 |
+| H3 Guardian | 507.36 → 496.50 | 74.00 → 13.26 | 490 / 223 / 194 |
+| ODST sc100 | 821.26 → 801.58 | 274.05 → 21.05 | 931 / 366 / 352 |
+| Reach m10 | 2,219.87 → 2,219.87 | 428.26 → 44.71 | 2,203 / 832 / 785 |
+| H4 Valhalla | 447.47 → 446.01 | 171.74 → 41.18 | 476 / 317 / 333 |
+| H2A Zanzibar | 2,203.86 → 2,051.42 | 222.43 → 47.40 | 1,167 / 973 / 976 |
+
+- **E1.** The lightmap change reuses a version-checked first candidate within one BSP assembly. Alternative H3/ODST selections retain their existing order and validation. Across both opens, exact duplicate `Lbsp` MiB fell from 48.03 to 26.31 on Guardian, 108.12 to 68.77 on sc100 and 731.33 to 428.07 on Zanzibar. Classic range bytes varied slightly. The candidate recorded 10,087 shared layout hits including eight after waiting for another parser. One-state form queries avoided 282,067 temporary answer lists. Single-piece inline audio can take ownership of an independently read byte range. No cross-load byte cache was added.
+- **E2.** Kiva avoided 107.59 MiB of cumulative packed lighting/table construction. This counts reuse across jobs and consumers, not simultaneous savings. The Reach Forge kit test verified shared pointers during a handoff. CPU texels share exact resolved images/mips while held. Prefab reports retain authored imposter inputs and dependency versions, while source structures survive only through parallel assembly. Suspension borrows active structure collision; effects build colliders from the final pose. When all preview claims have gone for ten seconds, a worker trims the global raw and form tables to 1/8 and 1/16 of the active budget, capped at 32 and 16 MiB. Closing one kit detaches just its raw entries. Active borrowers retain their handles. All seven idle samples had zero tracked levels, assets and renderer bytes. These cache charges exclude other owners and native allocations.
+- **E3.** Across the lifecycle captures the 16,384-entry stage/texture queue accepted 206,388 hints, coalesced 684,344 and declined 2,745 on contention. None hit capacity. Draws still request required resources independently. The last column uses separate single trials `7glrz_zm`, `_dg1y_2t`, `874c200_` without interval tracking, in that order. This is the first build milestone, before the first complete picture and before Kiva switches zones. No default thread change based on these samples. Zanzibar had 0/3/1 virtual audio underruns at widths 1/4/8. In three alternating pairs (`picgwu2l`) the candidate recorded zero and the control recorded three in one run. The source of the intermittent misses remains open.
+- **E4.** Warm-only geometry goes before live history. A real draw promotes existing backing; pressure-evicted buffers wait for a draw. Speculative texture failures no longer spend the visible retry. A lower device budget can nudge stationary panes without waiting for another 64 MiB growth. At 1 GiB (`r79ytgdv`) both Zanzibar turns passed, but Sanctuary **failed** with 89 control and 90 candidate stalled steps. The pressure gate remains open.
+- **Validation.** `scratch-compare-bevihonv` passed all seven saved-renderer versus candidate opening comparisons. The uninstrumented `gex59d4l` pair had zero held pictures over all eight routes, zero turn frames over 33 ms and similar p95s. Process peaks varied: Kiva 3,192.5 → 3,236.2 MiB and Sanctuary 3,168.2 → 3,187.0 MiB increased, while the other six fell. Single pairs do not establish an overall process-memory or timing improvement. These compare editor revisions, not Sapien captures.
+
 ## Landed changes and remaining gates
 
 | Scope | Changes | Remaining evidence or work |

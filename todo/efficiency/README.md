@@ -94,10 +94,18 @@ Size each area from the measured working set. For each one report the minimum ne
 
 For E1–E11, track completion separately:
 
-- [ ] E1 tag I/O and layouts
+- [ ] E1 tag I/O and layouts — [seven-kit load measurements](progress.md#tag-reads-zone-ownership-and-loader-pressure)
+  - [x] Share the selected lightmap skim in H3, ODST and H2A, reuse layout buckets, serialize duplicate layout misses and remove the second PCA graph skim.
+  - [ ] Attribute remaining bitmap read overlap to consumers, split upload gaps where justified and test changed generations under concurrent reads.
 - [ ] E2 world and zone lifetimes
+  - [x] Share Reach probe buffers and CPU sampling inputs, retire prefab merge inputs, avoid redundant suspension colliders and trim idle preview tables.
+  - [ ] Measure canceled and hidden handoffs, active borrower overlap and slow reopen after the grace period.
 - [ ] E3 loader concurrency
+  - [x] Bound and coalesce pending stage and texture hints by owner. Measure 1/4/8 preview pool widths across seven kits.
+  - [ ] Track nested worker pools and canceled generations through submission. Bound speculative bytes including sources and staging.
 - [ ] E4 residency and pressure
+  - [x] Distinguish warmed geometry from live draws, defer warm texture OOM recovery and nudge panes on a budget cut.
+  - [ ] Resolve Sanctuary pressure stalls; verify rapid reversals, multi-pane pressure and device loss.
 - [ ] E5 textures
 - [ ] E6 geometry
 - [ ] E7 shaders and pipelines

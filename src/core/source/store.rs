@@ -98,6 +98,15 @@ pub(crate) fn forms() -> &'static RuntimeTags {
     FORMS.get_or_init(|| RuntimeTags::new(kept_budget(installed_memory())))
 }
 
+/// Called on a worker once the last preview has remained closed. Keep a
+/// small hot set for ordinary tag editing. This only releases budget-owned
+/// references; open documents, active jobs and borrowed forms stay valid.
+pub(crate) fn trim_idle_preview_data() {
+    let active = kept_budget(installed_memory());
+    forms().trim((active / 16).min(16 << 20));
+    instances().trim((active / 8).min(32 << 20));
+}
+
 /// `source`'s reader on the process's tables and the open documents. Made
 /// once per loaded source and kept in
 /// [`LoadedSourceData::tags`](super::LoadedSourceData::tags).

@@ -642,13 +642,15 @@ impl Baboon {
             .iter()
             .filter_map(|kit| kit.source.as_ref())
             .any(|open| open.tags.store().id() == store);
-        if !still_shown {
+        let raw = if still_shown {
+            Vec::new()
+        } else {
             crate::core::source::store::forms().forget(store);
-            crate::core::source::store::instances().trim(0);
             self.thumbnails.forget_kit(store);
-        }
+            crate::core::source::store::instances().take_store(store)
+        };
         let entries = source.entries.len() + source.all_entries.len();
-        retire_catalog(entries, (source, parsed_tags, values));
+        retire_catalog(entries, (source, parsed_tags, values, raw));
     }
 
     /// Hears of every batch of changed tags. The rows of `batch`'s kit are of

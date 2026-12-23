@@ -115,6 +115,8 @@ impl Trace {
             blam_tags::tag_file_backends::read_stats::snapshot();
         let raw = crate::core::source::store::instances().stats();
         let forms = crate::core::source::store::forms().stats();
+        let [layout_hits, layout_parses, layout_wait_hits, layout_bytes] =
+            blam_tags::tag_files::single_tag_file_layout::shared_layout_stats();
         let shaders = host(&h.ctx).map(|host| host.shaders().stats()).unwrap_or_default();
         let audio = h.app.audio.benchmark_media();
         let (pcm, (underruns, missing_frames, ready_frames)) = h.app.audio.benchmark_pressure();
@@ -134,6 +136,8 @@ impl Trace {
             "shader_from_memory": shaders.from_memory, "shader_from_disk": shaders.from_disk,
             "parsed": raw.parsed, "shared": raw.shared, "raw_kept": raw.kept, "raw_bytes": raw.kept_bytes,
             "built": forms.built, "served": forms.served, "forms_kept": forms.kept, "form_bytes": forms.kept_bytes,
+            "layout_hits": layout_hits, "layout_parses": layout_parses, "layout_wait_hits": layout_wait_hits,
+            "layout_bytes": layout_bytes,
             "whole": whole, "whole_bytes": whole_bytes, "skims": skims, "skim_bytes": skim_bytes,
             "skim_seeks": seeks, "ranges": ranges, "range_bytes": range_bytes,
             "phase": phase, "ms": ms, "rust_net": rust, "rust_peak": rust_peak,
@@ -154,6 +158,11 @@ impl Trace {
         }
         process::sample(self.start).add_to(&mut row);
         println!("residency {row}");
+        if self.intervals && matches!(phase, "drained" | "zone0" | "zone5" | "closed" | "reopened" | "idle") {
+            println!("read_phase {}", serde_json::json!({
+                "ms": ms, "phase": phase, "by_kind": read_stats::interval_kinds(),
+            }));
+        }
     }
 
     pub(super) fn world(&mut self, h: &Harness, page: &PageOf) {
@@ -241,9 +250,11 @@ impl Trace {
             h.idle(4);
             self.mark(h, "closed");
         }
-        crate::core::source::store::forms().trim(0);
-        crate::core::source::store::instances().trim(0);
-        self.mark(h, "trimmed");
+        if std::env::var_os("BABOON_NATURAL_IDLE").is_none() {
+            crate::core::source::store::forms().trim(0);
+            crate::core::source::store::instances().trim(0);
+            self.mark(h, "trimmed");
+        }
         if std::env::var_os("BABOON_TRIM_MODULES").is_some() && let Some(host) = host(&h.ctx) {
             host.with_viewport(|v| v.trim_modules());
             self.mark(h, "modules_trimmed");
