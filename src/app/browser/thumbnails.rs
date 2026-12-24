@@ -957,7 +957,7 @@ mod tests {
         let mut reads = TagReadList::default();
         reads.set(&tag, TagVersion::Missing);
         let manager = thumbnails.0.ctx.tex_manager();
-        drop(manager.write().take_delta());
+        manager.write().take_delta().clear();
         let picture = || Decoded::Picture(egui::ColorImage::filled([16, 16], egui::Color32::WHITE));
         thumbnails.0.land(job.id, job.number, job.edge, picture(), reads);
         assert!(manager.write().take_delta().is_empty(), "stale pixels never enter the texture manager");
@@ -1020,7 +1020,7 @@ mod tests {
 
         thumbnails.forget_kit(kit.store().id());
         let manager = thumbnails.0.ctx.tex_manager();
-        drop(manager.write().take_delta());
+        manager.write().take_delta().clear();
         let picture = Decoded::Picture(egui::ColorImage::filled([8, 8], egui::Color32::WHITE));
         thumbnails.0.land(job.id, job.number, job.edge, picture, TagReadList::default());
         assert!(manager.write().take_delta().is_empty(), "closed-kit pixels never enter the texture manager");

@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 
 use blam_sim::models::models::{LoadedObject, ModelVariant};
 use blam_sim::models::render_model_markers::ModelRegionSelection;
-use blam_sim::objects::object_placement::{ObjectIndex, ObjectOrigin};
+use blam_sim::objects::object_placement::ObjectIndex;
 use eframe::egui;
 use eframe::egui::Ui;
 
@@ -15,6 +15,8 @@ use super::cards::{EVERY_GAME, ObjectCard, ObjectCardCx};
 use super::rows::{CardRows, name_cell, name_column_width};
 use crate::app::editor::{BlockConfirm, FieldEditContext};
 use crate::app::model_preview::data::Offered;
+use crate::app::model_preview::frame::object_feed::{PickedKind, picked_objects, picked_sheets};
+use blam_sim::objects::object_attachments::CarriedSource;
 use crate::app::model_preview::next::host::sidebar::{CardDef, CardId, CardReset};
 use crate::app::model_preview::state::ModelPreviewState;
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, icon_text_button, icon_text_dropdown_button};
@@ -23,7 +25,6 @@ use crate::app::ui_kit::picker::{PickerButton, PickerSearch, searchable_picker};
 use crate::app::ui_kit::style::{ICON_BUTTON_SIZE, text_dark};
 use crate::app::ui_kit::wheel::{combo_scroll_next_index, dropdown_wheel_step};
 use crate::core::document::ops::{BlockEdit, ModelVariantOp, ModelVariantRegionChoice};
-use crate::core::tag_path;
 
 /// What the object is made of. A decorator set's types have a card of their
 /// own.
@@ -43,7 +44,10 @@ pub(super) const PERMUTATIONS: ObjectCard = CardDef {
 
 fn has_permutations(cx: &ObjectCardCx<'_, '_>) -> bool {
     !super::decorators::is_decorator_set(cx)
-        && cx.loaded().is_some_and(|object| !selection_shown(&cx.tab.object, object).regions.own.is_empty())
+        && cx.loaded().is_some_and(|object| {
+            let regions = &selection_shown(&cx.tab.object, object).regions;
+            !regions.own.is_empty() || !regions.attached.is_empty() || !regions.sheets.is_empty()
+        })
 }
 
 /// Whether any region is away from what the variant shown gives it.
@@ -61,7 +65,10 @@ fn draw_permutations(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
     let shown = selection_shown(&cx.tab.object, &object);
     let mut rows = CardRows::default();
     draw_variant_selector(ui, cx, &object, &shown, &mut rows);
-    if let Some((region, pick)) = draw_region_rows(ui, cx.key, &shown, &shown.regions.own, &mut rows) {
+    let own = draw_region_rows(ui, cx.key, &shown, &shown.regions.own, &mut rows);
+    let attached = draw_region_rows(ui, cx.key, &shown, &shown.regions.attached, &mut rows);
+    let sheets = draw_region_rows(ui, cx.key, &shown, &shown.regions.sheets, &mut rows);
+    if let Some((region, pick)) = own.or(attached).or(sheets) {
         cx.tab.object.pick_region(&region, pick);
     }
 }
@@ -70,8 +77,8 @@ fn draw_permutations(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
 
 /// A region that a card has a row for.
 pub(super) struct RegionRow {
-    /// What its pick is kept by: the region's name, for a held weapon's under
-    /// the weapon's.
+    /// What its pick is kept by: the region's name, for a held weapon's or an
+    /// attached child's under that object's name.
     key: String,
     /// What the row calls it.
     name: String,
@@ -80,11 +87,17 @@ pub(super) struct RegionRow {
     given: ModelRegionSelection,
 }
 
-/// The regions of an opened object and of what is in its hands.
+/// The regions of an opened object, of what is in its hands and of what its
+/// variant attaches.
 #[derive(Default)]
 pub(super) struct RegionRows {
     own: Vec<RegionRow>,
     held: [Vec<RegionRow>; 2],
+    /// Of the children that the variant attaches.
+    attached: Vec<RegionRow>,
+    /// The cloth sheets these wear, each a row of its own with one
+    /// permutation: whether it is drawn.
+    sheets: Vec<RegionRow>,
 }
 
 impl RegionRows {
@@ -107,14 +120,37 @@ impl RegionRows {
                 })
                 .collect();
         }
-        let held = std::array::from_fn(|hand| {
-            let held = object.objects.iter().find(|(_, held)| {
-                held.parent == Some(root) && matches!(held.origin, ObjectOrigin::Held { hand: other } if usize::from(other) == hand)
-            });
-            let named = held.and_then(|(index, _)| Some((index, object.objects.definition_of(index)?)));
-            named.map(|(index, definition)| rows_of_model(object, index, Some(tag_path::name(&definition.tag.path)))).unwrap_or_default()
-        });
-        Self { own, held }
+        let mut held: [Vec<RegionRow>; 2] = Default::default();
+        let mut attached = Vec::new();
+        for picked in picked_objects(&object.objects) {
+            let rows = rows_of_model(object, picked.index, Some(picked.name.as_str()));
+            match picked.kind {
+                PickedKind::Held(hand) => {
+                    if let Some(slot) = held.get_mut(hand) {
+                        *slot = rows;
+                    }
+                }
+                // Under the child's name, as the object's own regions are
+                // in the same list.
+                PickedKind::Attached => attached.extend(rows.into_iter().map(|row| RegionRow { name: row.key.clone(), ..row })),
+            }
+        }
+        // A sheet the object was made without (its markers not drawn) has
+        // no row.
+        let worn = |wearer: ObjectIndex, sheet: u16| {
+            object.carried.cloths.iter().any(|cloth| cloth.at.object == wearer && cloth.source == CarriedSource::Widget { index: sheet })
+        };
+        let sheets = picked_sheets(&object.objects)
+            .into_iter()
+            .filter(|sheet| worn(sheet.object, sheet.sheet))
+            .map(|sheet| RegionRow {
+                key: sheet.key,
+                name: sheet.name,
+                permutations: vec![SHEET.to_owned()],
+                given: ModelRegionSelection { enabled: true, permutation: SHEET.to_owned() },
+            })
+            .collect();
+        Self { own, held, attached, sheets }
     }
 
     /// The rows of what the hand (`0` right, `1` left) holds.
@@ -123,8 +159,11 @@ impl RegionRows {
     }
 }
 
+/// The one permutation of a sheet's row.
+const SHEET: &str = "cloth";
+
 /// A row for each region of the model of object `of`, kept under `weapon`'s
-/// name.
+/// name (a held weapon's or an attached child's).
 fn rows_of_model(object: &LoadedObject, of: ObjectIndex, weapon: Option<&str>) -> Vec<RegionRow> {
     let (Some(model), Some(drawn)) = (object.objects.model_of(of), object.objects.get(of)) else { return Vec::new() };
     let drawn = drawn.permutations.iter().copied().chain(std::iter::repeat(None));
@@ -253,7 +292,8 @@ pub(super) fn selection_shown(state: &ModelPreviewState, object: &Arc<LoadedObje
     };
     picks.extend(waiting.1.iter().flatten().map(|(region, pick)| (region.clone(), pick.clone())));
     let regions = regions.unwrap_or_else(|| Arc::new(RegionRows::of(object)));
-    let held_changed = regions.held.iter().flatten().any(|row| picks.get(&row.key).is_some_and(|pick| *pick != row.given));
+    let mut made_with = regions.held.iter().flatten().chain(&regions.attached).chain(&regions.sheets);
+    let held_changed = made_with.any(|row| picks.get(&row.key).is_some_and(|pick| *pick != row.given));
     let shown = Arc::new(SelectionShown {
         selected,
         active: active_variant(selected, variants_of(object).len(), |choice| gives(&offered.selection(choice), &picks)),
@@ -482,9 +522,12 @@ fn draw_variant_selector(
     }
     let selected = shown.active.choice().unwrap_or(shown.selected);
     let can_write = cx.tab.rows_ready() && cx.edit.editable;
+    let has_actions = holds_variants(cx.entry.group_tag);
     rows.row(ui, |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            draw_variant_actions(ui, &mut cx.tab.object, cx.edit, variants, selected, shown, can_write);
+            if has_actions {
+                draw_variant_actions(ui, &mut cx.tab.object, cx.edit, variants, selected, shown, can_write);
+            }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if let Some(choice) = draw_variant_stepper(ui, cx.key, variants, selected, shown.active) {
                     cx.tab.object.pick_variant(choice);
@@ -492,6 +535,13 @@ fn draw_variant_selector(
             });
         });
     });
+}
+
+/// Whether a page of group `group_tag` holds the variants it shows, so that
+/// Save, Update and Delete have a block to write: only a `.model` does. An
+/// object shows its `.model`'s variants but holds none.
+fn holds_variants(group_tag: u32) -> bool {
+    group_tag == u32::from_be_bytes(*b"hlmt")
 }
 
 /// The variant picker between its arrows, filling the width it is given. What
@@ -605,6 +655,29 @@ mod tests {
     use crate::app::ui_kit::style::{foundation_fonts, foundation_style};
     use eframe::egui::Vec2;
 
+    /// The flag's sheet has a row of its own beside the model's regions, named
+    /// as each game names the tag (Reach's with `.cloth`), with Game Shaders
+    /// on and off alike; it is no region a variant writes.
+    #[test]
+    fn a_worn_sheet_has_a_row_of_its_own() {
+        use blam_sim::tag_files::object_load::{ObjectLoadSettings, load_object};
+        use blam_tags::game::GameId;
+        use blam_tags_definitions::runtime::TagReference;
+        for (game, name) in [(GameId::HaloReach, "flag.cloth"), (GameId::Halo3, "flag")] {
+            let Some(kit) = blam_sim::tag_files::test_kits::kit(game) else { continue };
+            let tag = TagReference { group: Some(u32::from_be_bytes(*b"weap")), path: "objects\\weapons\\multiplayer\\flag\\flag".to_owned() };
+            for game_shaders in [true, false] {
+                let settings = ObjectLoadSettings { game_shaders, ..ObjectLoadSettings::default() };
+                let object = load_object(&tag, &settings, &kit.tags()).expect("the flag");
+                let rows = RegionRows::of(&object);
+                let names: Vec<&str> = rows.sheets.iter().map(|row| row.name.as_str()).collect();
+                assert_eq!(names, [name], "{game:?}, game shaders {game_shaders}");
+                assert_eq!(rows.sheets[0].permutations, [SHEET]);
+                assert!(rows.own.iter().all(|row| row.key != rows.sheets[0].key), "{game:?}: a sheet's key is no region's");
+            }
+        }
+    }
+
     /// The selected variant stays while the picks are its own, though another
     /// gives the same; picks that are no variant's are custom.
     #[test]
@@ -614,6 +687,45 @@ mod tests {
         assert_eq!(active_variant(Some(1), 3, matching(&[None, Some(0)])), ActiveVariant::Base);
         assert_eq!(active_variant(None, 3, matching(&[Some(2)])), ActiveVariant::Variant(2));
         assert_eq!(active_variant(Some(1), 3, matching(&[])), ActiveVariant::Custom);
+    }
+
+    /// An object page shows its `.model`'s variants but has no variants block
+    /// to write them to, so only a `.model` page has the variant actions.
+    #[test]
+    fn only_a_model_page_writes_variants() {
+        assert!(holds_variants(u32::from_be_bytes(*b"hlmt")));
+        for group in [*b"bipd", *b"vehi", *b"weap", *b"scen", *b"mode", *b"mod2"] {
+            assert!(!holds_variants(u32::from_be_bytes(group)));
+        }
+    }
+
+    /// Picks are a variant's when they agree with what selecting it gives on every region of the model: a different permutation or a
+    /// region shown or hidden otherwise is not, a region nobody picked yet is as given, and a pick of a held object's region (keyed
+    /// by the object) is not the model's to compare.
+    #[test]
+    fn a_selection_matches_a_variant_as_its_built_selection_does() {
+        let of = |rows: &[(&str, bool, &str)]| {
+            rows.iter()
+                .map(|(region, enabled, permutation)| {
+                    ((*region).to_owned(), ModelRegionSelection { enabled: *enabled, permutation: (*permutation).to_owned() })
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let burnt = of(&[("body", true, "burnt"), ("head", true, "helmet")]);
+        let damaged = of(&[("body", true, "damaged"), ("head", false, "helmet")]);
+        assert!(gives(&burnt, &burnt));
+        assert!(!gives(&burnt, &damaged) && !gives(&damaged, &burnt));
+
+        let mut hidden = burnt.clone();
+        hidden.get_mut("body").expect("picked").enabled = false;
+        assert!(!gives(&burnt, &hidden), "a region hidden by hand");
+
+        assert!(gives(&burnt, &of(&[("body", true, "burnt")])), "the head is as given");
+        assert!(!gives(&damaged, &of(&[("body", true, "burnt")])));
+
+        let mut held = burnt.clone();
+        held.insert("weapon barrel".to_owned(), ModelRegionSelection { enabled: true, permutation: "base".to_owned() });
+        assert!(gives(&burnt, &held), "what the hands hold is not the model's");
     }
 
     #[test]

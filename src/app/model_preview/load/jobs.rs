@@ -530,7 +530,7 @@ fn land_object(tab: &mut PreviewTab, mut loaded: LoadedPreview) {
     state.follow_bounds(before_bounds, loaded.world.assets.bounds);
     state.loaded_with = state.asked_with.take();
     state.completion_failed = false;
-    state.permutation_memo = Default::default();
+    state.permutation_memo.landed();
     state.inspect = Default::default();
     // `object_again` can retain the very same lazy meshes.
     let kept_helpers = state.loaded_object().zip(loaded.object.as_ref())

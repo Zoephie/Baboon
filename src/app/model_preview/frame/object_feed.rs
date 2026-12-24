@@ -23,7 +23,7 @@ use blam_sim::models::render_model_markers::{ModelRegionSelection, RenderModelPr
 use blam_sim::models::render_models::SKINNING_NODE_LIMIT;
 use blam_sim::objects::object_definitions::ObjectRole;
 use blam_sim::objects::object_functions::{FunctionInputs, ShieldPlay};
-use blam_sim::objects::object_placement::{LevelObjects, ObjectIndex};
+use blam_sim::objects::object_placement::{LevelObjects, ObjectIndex, ObjectOrigin};
 use blam_sim::objects::object_states::{ObjectAnimation, ObjectStateEdit, ObjectStates};
 use blam_sim::units::vehicle_type_human_jeep::JeepExports;
 
@@ -194,6 +194,21 @@ impl Fed {
             .collect();
         regions.sort_by(|a, b| a.0.cmp(&b.0));
         states.set_variant(ROOT, name, &regions);
+        // What is in the hands and what the variant attaches, by the picks
+        // kept under their names. One nothing was picked of stays as it was
+        // made.
+        let before = self.selection.as_ref().map(|(_, before)| before);
+        for picked_object in picked_objects(states.objects()) {
+            let now = picks_of(&picked_object.name, picked);
+            if now != before.map(|before| picks_of(&picked_object.name, before)).unwrap_or_default() {
+                states.set_variant(picked_object.index, None, &now);
+            }
+        }
+        // Each sheet the page lists, shown unless its row is off.
+        for sheet in picked_sheets(states.objects()) {
+            let shown = picked.get(&sheet.key).is_none_or(|pick| pick.enabled);
+            states.set_sheet_shown(sheet.object, sheet.sheet, shown);
+        }
         // Without a render model the states do not know its regions.
         if let Some(mesh) = &self.mesh {
             let permutations = mesh.regions.iter().map(|region| picked_permutation(region, picked)).collect();
@@ -432,6 +447,100 @@ fn posed_nodes<'a>(states: &'a ObjectStates, mesh: Option<&'a OwnMesh>) -> Optio
     (1..=SKINNING_NODE_LIMIT).contains(&nodes.len()).then_some(nodes)
 }
 
+/// What a pick on the page is for, past the opened object's own regions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::app::model_preview) enum PickedKind {
+    /// The weapon in a hand (`0` right, `1` left).
+    Held(usize),
+    /// A child that a model variant attaches (the Phantom's plasma cannons,
+    /// the Warthog's turret).
+    Attached,
+}
+
+/// An object made with the opened one whose regions the page picks.
+pub(in crate::app::model_preview) struct PickedObject {
+    pub(in crate::app::model_preview) index: ObjectIndex,
+    pub(in crate::app::model_preview) kind: PickedKind,
+    /// What its picks are kept under: `"{name}: {region}"`.
+    pub(in crate::app::model_preview) name: String,
+}
+
+/// The weapons in the opened object's hands and every child a variant
+/// attaches, in the order of their rows. Two children of one tag name (a tag
+/// on two markers, or two tags in different folders) keep their picks apart:
+/// the second is `"{name} 2"`.
+pub(in crate::app::model_preview) fn picked_objects(objects: &LevelObjects) -> Vec<PickedObject> {
+    let name_of = |index: ObjectIndex| objects.definition_of(index).map(|definition| crate::core::tag_path::name(&definition.tag.path).to_owned());
+    let mut picked = Vec::new();
+    for hand in 0..2 {
+        let held = objects.iter().find(|(_, held)| {
+            held.parent == Some(ROOT) && matches!(held.origin, ObjectOrigin::Held { hand: other } if usize::from(other) == hand)
+        });
+        if let Some((index, name)) = held.and_then(|(index, _)| Some((index, name_of(index)?))) {
+            picked.push(PickedObject { index, kind: PickedKind::Held(hand), name });
+        }
+    }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (index, _) in objects.iter().filter(|(_, object)| matches!(object.origin, ObjectOrigin::VariantChild { .. })) {
+        let Some(base) = name_of(index) else { continue };
+        let count = seen.entry(base.to_ascii_lowercase()).or_insert(0);
+        *count += 1;
+        let name = if *count == 1 { base } else { format!("{base} {count}") };
+        picked.push(PickedObject { index, kind: PickedKind::Attached, name });
+    }
+    picked
+}
+
+/// A cloth sheet that the page shows or hides: one the opened object or a
+/// child its variant attaches wears. No game hides one (the object states'
+/// `set_sheet_shown`).
+pub(in crate::app::model_preview) struct PickedSheet {
+    pub(in crate::app::model_preview) object: ObjectIndex,
+    /// Its place in the object's definition's `cloths`.
+    pub(in crate::app::model_preview) sheet: u16,
+    /// What its pick is kept under: the cloth tag's path, which no region is
+    /// named, under the child's name for a child's (`"{name}: {path}"`).
+    pub(in crate::app::model_preview) key: String,
+    /// What its row calls it: the game's name for the sheet, under the
+    /// child's name for a child's.
+    pub(in crate::app::model_preview) name: String,
+}
+
+/// The sheets of the opened object, then of each child a variant attaches, in
+/// the order of their definitions' `cloths`.
+pub(in crate::app::model_preview) fn picked_sheets(objects: &LevelObjects) -> Vec<PickedSheet> {
+    let children = picked_objects(objects).into_iter().filter(|picked| picked.kind == PickedKind::Attached);
+    let owners = std::iter::once((ROOT, String::new())).chain(children.map(|picked| (picked.index, format!("{}: ", picked.name))));
+    let mut sheets = Vec::new();
+    for (object, prefix) in owners {
+        let Some(definition) = objects.definition_of(object) else { continue };
+        for (sheet, cloth) in (0u16..).zip(&definition.cloths) {
+            let path = &cloth.tag.path;
+            sheets.push(PickedSheet {
+                object,
+                sheet,
+                key: format!("{prefix}{path}"),
+                name: format!("{prefix}{}", cloth.rules.sheet_name(path)),
+            });
+        }
+    }
+    sheets
+}
+
+/// The picks kept under `name`, by the object's own region names, sorted.
+fn picks_of(name: &str, picked: &HashMap<String, ModelRegionSelection>) -> Vec<(Arc<str>, Option<Arc<str>>)> {
+    let prefix = format!("{name}: ");
+    let mut regions: Vec<(Arc<str>, Option<Arc<str>>)> = picked
+        .iter()
+        .filter_map(|(key, pick)| {
+            let region = key.strip_prefix(&prefix)?;
+            Some((Arc::from(region), pick.enabled.then(|| Arc::from(pick.permutation.as_str()))))
+        })
+        .collect();
+    regions.sort_by(|a, b| a.0.cmp(&b.0));
+    regions
+}
+
 /// The number of the permutation picked for `region`; `None`: it is hidden.
 fn picked_permutation(region: &RenderModelPreviewRegion, picked: &HashMap<String, ModelRegionSelection>) -> Option<u16> {
     let pick = picked.get(&region.name).filter(|pick| pick.enabled)?;
@@ -644,6 +753,64 @@ mod tests {
         assert!(!TEN.scrubbed("idle", true, 2.0, 7.0).reverse);
     }
 
+    /// The Phantom's variant attaches two plasma cannons of one tag: each is
+    /// picked under a name of its own, and a pick reaches that cannon alone.
+    #[test]
+    fn a_pick_reaches_the_attached_child_it_names() {
+        use blam_sim::tag_files::object_load::{ObjectLoadSettings, load_object};
+        use blam_tags_definitions::runtime::TagReference;
+        let Some(kit) = blam_sim::tag_files::test_kits::kit(GameId::Halo3) else { return };
+        let tag = TagReference { group: Some(u32::from_be_bytes(*b"vehi")), path: "objects\\vehicles\\phantom\\phantom".to_owned() };
+        let object = load_object(&tag, &ObjectLoadSettings::default(), &kit.tags()).expect("the phantom");
+        let picked = picked_objects(&object.objects);
+        let cannons: Vec<&PickedObject> =
+            picked.iter().filter(|picked| picked.kind == PickedKind::Attached && picked.name.starts_with("plasma_cannon")).collect();
+        let [first, second] = cannons.as_slice() else { panic!("two plasma cannons, not {}", cannons.len()) };
+        assert_eq!((first.name.as_str(), second.name.as_str()), ("plasma_cannon", "plasma_cannon 2"));
+        let model = object.objects.model_of(second.index).expect("the cannon's model");
+        let barrel = model.regions.iter().position(|region| region.name == "barrel").expect("the cannon's barrel");
+        let mut states = ObjectStates::new(Arc::clone(&object.objects), &object.clips);
+        assert!(states.row(second.index).permutations[barrel].is_some(), "the barrel is drawn as it is made");
+        let mut state = ModelPreviewState::default();
+        let hidden = ModelRegionSelection { enabled: false, permutation: String::new() };
+        state.region_selections.insert("plasma_cannon 2: barrel".to_owned(), hidden);
+        let mut fed = Fed::default();
+        fed.give_selection(&mut states, &state);
+        assert_eq!(states.row(second.index).permutations[barrel], None, "the second cannon's barrel is hidden");
+        assert!(states.row(first.index).permutations[barrel].is_some(), "the first cannon is left alone");
+        // Taken back: the barrel is drawn again.
+        state.region_selections.clear();
+        fed.give_selection(&mut states, &state);
+        assert!(states.row(second.index).permutations[barrel].is_some(), "the barrel is back");
+    }
+
+    /// The Permutations card's row of a sheet hides that sheet in the object
+    /// states and shows it again; the row is named as the game names the tag
+    /// (Reach's keeps `.cloth`), and its pick reaches no region of the model.
+    #[test]
+    fn a_sheet_row_hides_its_sheet_alone() {
+        use blam_sim::tag_files::object_load::{ObjectLoadSettings, load_object};
+        use blam_tags_definitions::runtime::TagReference;
+        let Some(kit) = blam_sim::tag_files::test_kits::kit(GameId::HaloReach) else { return };
+        let tag = TagReference { group: Some(u32::from_be_bytes(*b"weap")), path: "objects\\weapons\\multiplayer\\flag\\flag".to_owned() };
+        let object = load_object(&tag, &ObjectLoadSettings::default(), &kit.tags()).expect("the flag");
+        let sheets = picked_sheets(&object.objects);
+        let [sheet] = sheets.as_slice() else { panic!("one sheet, not {}", sheets.len()) };
+        assert_eq!((sheet.object, sheet.sheet), (ROOT, 0));
+        assert!(sheet.name.ends_with(".cloth"), "{}", sheet.name);
+        let mut states = ObjectStates::new(Arc::clone(&object.objects), &object.clips);
+        let permutations = states.row(ROOT).permutations.clone();
+        let mut state = ModelPreviewState::default();
+        state.region_selections.insert(sheet.key.clone(), ModelRegionSelection { enabled: false, permutation: "cloth".to_owned() });
+        let mut fed = Fed::default();
+        fed.give_selection(&mut states, &state);
+        assert!(!states.sheet_shown(ROOT, 0), "the sheet is hidden");
+        assert_eq!(states.row(ROOT).permutations, permutations, "no region of the model moved");
+        state.region_selections.clear();
+        fed.give_selection(&mut states, &state);
+        assert!(states.sheet_shown(ROOT, 0), "and shown again");
+    }
+
     /// A choice reaches the object once, and is taken back once; a page on
     /// which nothing changes leaves the object's row alone.
     #[test]
@@ -664,5 +831,131 @@ mod tests {
         state.inputs.functions.clear();
         feed(states, &mut state, &clock.tick(10.2, 3, None));
         assert_eq!(states.input(ROOT, name), None);
+    }
+
+    /// `path` of the kit, its states, and a page that knows its skeleton.
+    fn opened(kit: &blam_sim::tag_files::TagKit, group: [u8; 4], path: &str) -> (LoadedObject, ObjectStates, ModelPreviewState) {
+        use blam_sim::tag_files::object_load::{ObjectLoadSettings, load_object};
+        use blam_tags_definitions::runtime::TagReference;
+        let tag = TagReference { group: Some(u32::from_be_bytes(group)), path: path.to_owned() };
+        let object = load_object(&tag, &ObjectLoadSettings::default(), &kit.tags()).unwrap_or_else(|why| panic!("{path}: {why}"));
+        let states = ObjectStates::new(Arc::clone(&object.objects), &object.clips);
+        let mut state = ModelPreviewState::default();
+        state.pose.follow(&object.objects.model_of(ROOT).expect("a model").nodes);
+        (object, states, state)
+    }
+
+    /// The clip `name` of `object` as the page decodes it, with empty hands.
+    fn decoded(object: &LoadedObject, name: &str) -> ClipPlay {
+        let chain = object.chain.as_ref().expect("an animation graph");
+        let clip = chain.find(name).unwrap_or_else(|| panic!("no clip {name}"));
+        let play = match &object.holds {
+            Some(holds) => holds.play(&object.clips, chain, clip, None, None),
+            None => object.clips.play(chain, clip, &object.objects.model_of(ROOT).expect("a model").nodes),
+        };
+        play.unwrap_or_else(|why| panic!("{name}: {why}"))
+    }
+
+    /// The page plays `play` at `frame`.
+    fn play_at(state: &mut ModelPreviewState, play: &ClipPlay, frame: f64) {
+        state.animation.clip = Some(play.clone());
+        state.animation.playing = true;
+        state.animation.stopped = false;
+        state.animation.time = frame / RATE;
+    }
+
+    fn joints(states: &ObjectStates, nodes: usize) -> Vec<[f32; 3]> {
+        (0..nodes as u16).map(|node| states.node_world(ROOT, node)).map(|world| [world[9], world[10], world[11]]).collect()
+    }
+
+    fn farthest(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+        a.iter().zip(b).flat_map(|(a, b)| (0..3).map(move |axis| (a[axis] - b[axis]).abs())).fold(0.0, f32::max)
+    }
+
+    /// The joints of the armature stand where the clip played poses the object, frame by frame, from the states the skin is drawn
+    /// from too. `BLAM_TEST_H3EK` names the kit.
+    #[test]
+    fn armature_positions_follow_the_current_animation_pose() {
+        let Some(kit) = blam_sim::tag_files::test_kits::kit(GameId::Halo3) else { return };
+        let (object, mut states, mut state) = opened(&kit, *b"bipd", r"objects\characters\masterchief\masterchief");
+        let nodes = object.objects.model_of(ROOT).expect("a model").nodes.len();
+        let mut fed = Fed::default();
+        fed.give_animation(&mut states, &state);
+        let rest = joints(&states, nodes);
+
+        let entry = object.entries.iter().find(|entry| entry.name.starts_with("combat:ball:melee_strike_1")).expect("the chief's melee");
+        let play = decoded(&object, &entry.name);
+        let middle = f64::from(entry.frame_count / 2);
+        play_at(&mut state, &play, middle);
+        fed.give_animation(&mut states, &state);
+        let struck = joints(&states, nodes);
+        assert!(farthest(&rest, &struck) > 0.01, "the melee moves the joints");
+        play_at(&mut state, &play, 0.0);
+        fed.give_animation(&mut states, &state);
+        assert!(farthest(&struck, &joints(&states, nodes)) > 0.01, "another frame stands elsewhere");
+    }
+
+    /// Stopped, the object stands at rest again, and the clip stays picked and decoded: play goes on without reading it again.
+    /// `BLAM_TEST_H3EK` names the kit.
+    #[test]
+    fn stop_restores_bind_pose_without_unloading_the_animation() {
+        let Some(kit) = blam_sim::tag_files::test_kits::kit(GameId::Halo3) else { return };
+        let (object, mut states, mut state) = opened(&kit, *b"bipd", r"objects\characters\masterchief\masterchief");
+        let nodes = object.objects.model_of(ROOT).expect("a model").nodes.len();
+        let mut fed = Fed::default();
+        fed.give_animation(&mut states, &state);
+        let rest = joints(&states, nodes);
+
+        let (index, entry) =
+            object.entries.iter().enumerate().find(|(_, entry)| entry.name.starts_with("combat:ball:melee_strike_1")).expect("the chief's melee");
+        let play = decoded(&object, &entry.name);
+        state.animation.selected = Some(index);
+        play_at(&mut state, &play, f64::from(entry.frame_count / 2));
+        fed.give_animation(&mut states, &state);
+        assert!(farthest(&rest, &joints(&states, nodes)) > 0.01);
+
+        state.animation.stopped = true;
+        fed.give_animation(&mut states, &state);
+        assert_eq!(joints(&states, nodes), rest, "at rest");
+        assert_eq!(state.animation.selected, Some(index));
+        assert!(state.animation.clip.as_ref().is_some_and(|kept| Arc::ptr_eq(&kept.clip, &play.clip)), "still decoded");
+    }
+
+    /// A node the variant mutes holds its own pose under its parent while the clip plays, as the skin does, since both are posed
+    /// from the states' rows; without the variant it plays its own move. The Pelican's `m70_gunship_opaque_cockpit` holds its bay
+    /// door. `BLAM_TEST_H4EK` names the kit.
+    #[test]
+    fn armature_holds_a_muted_node_where_the_skin_does() {
+        use blam_tags::math::matrix_math::{affine_inverse, compose};
+        let Some(kit) = blam_sim::tag_files::test_kits::kit(GameId::Halo4) else { return };
+        let (object, mut states, mut state) = opened(&kit, *b"vehi", r"objects\vehicles\human\storm_pelican\storm_pelican");
+        let model = Arc::clone(object.objects.model_of(ROOT).expect("a model"));
+        let door = model.nodes.iter().position(|node| node.name == "b_bay_door").expect("a bay door") as u16;
+        let parent = u16::try_from(model.nodes[usize::from(door)].parent).expect("the door hangs on a node");
+        let variants = &object.objects.definition_of(ROOT).expect("a definition").variants;
+        let cockpit = variants.iter().position(|variant| variant.name == "m70_gunship_opaque_cockpit").expect("the gunship variant");
+        assert!(variants[cockpit].muted_nodes.iter().any(|name| name == "b_bay_door"));
+        // The door's transform in its parent's space.
+        let under_parent = |states: &ObjectStates| compose(&affine_inverse(&states.node_world(ROOT, parent)), &states.node_world(ROOT, door));
+        let mut fed = Fed::default();
+        let mut at = |state: &mut ModelPreviewState, play: &ClipPlay, frame: f64| {
+            play_at(state, play, frame);
+            fed.give_animation(&mut states, state);
+            under_parent(&states)
+        };
+        let moved = |a: [f32; 12], b: [f32; 12]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max) > 1e-3;
+        // A clip that moves the door under its parent: `vehicle:door_open_close`.
+        let mut doors = object.entries.iter().filter(|entry| entry.playable && entry.frame_count > 1 && entry.name.contains("door"));
+        let opening = doors.find_map(|entry| {
+            let play = decoded(&object, &entry.name);
+            let last = f64::from(entry.frame_count - 1);
+            moved(at(&mut state, &play, 0.0), at(&mut state, &play, last)).then_some((play, last))
+        });
+        let (play, last) = opening.expect("a Pelican clip moves its bay door");
+
+        state.selected_variant = Some(cockpit);
+        let first = at(&mut state, &play, 0.0);
+        let later = at(&mut state, &play, last);
+        assert!(!moved(first, later), "muted, the door holds its pose under its parent");
     }
 }

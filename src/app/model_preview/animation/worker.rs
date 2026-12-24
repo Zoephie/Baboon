@@ -92,3 +92,34 @@ fn posed_nodes(object: &LoadedObject) -> &[RenderModelPreviewNode] {
         None => object.mesh.as_deref().map_or(&[], |mesh| &mesh.nodes),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use blam_sim::tag_files::object_load::{ObjectLoadSettings, load_object};
+    use blam_tags::game::GameId;
+    use blam_tags_definitions::runtime::TagReference;
+
+    use super::*;
+
+    /// Big Reach skeletons play: the mule (99 nodes) and halsey (163) were past the old budget of 96 and listed and played no
+    /// animation at all. The game's own limit is `MAXIMUM_NODES_PER_MODEL`, 255. `BLAM_TEST_HREK` names the kit.
+    #[test]
+    fn a_reach_skeleton_past_the_old_bone_budget_lists_and_decodes() {
+        const OLD_BUDGET: usize = 96;
+        let Some(kit) = blam_sim::tag_files::test_kits::kit(GameId::HaloReach) else { return };
+        let tags = kit.tags();
+        for path in [r"objects\characters\mule\mule", r"objects\characters\halsey\halsey"] {
+            let tag = TagReference { group: Some(u32::from_be_bytes(*b"bipd")), path: path.to_owned() };
+            let object = load_object(&tag, &ObjectLoadSettings::default(), &tags).unwrap_or_else(|why| panic!("{path}: {why}"));
+            let nodes = posed_nodes(&object).len();
+            assert!(nodes > OLD_BUDGET && nodes <= SKINNING_NODE_LIMIT, "{path}: {nodes} nodes");
+            let entry = object
+                .entries
+                .iter()
+                .find(|entry| entry.playable && entry.frame_count > 1)
+                .unwrap_or_else(|| panic!("{path}: no playable clip listed"));
+            let play = decode(&object, &entry.name, None, None).unwrap_or_else(|why| panic!("{path}: {}: {why}", entry.name));
+            assert!(play.clip.frames > 0, "{path}: {} decoded no frames", entry.name);
+        }
+    }
+}

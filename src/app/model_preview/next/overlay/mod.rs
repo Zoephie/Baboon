@@ -40,7 +40,7 @@ use crate::app::model_preview::next::host::sidebar::hierarchy::HierarchyState;
 use crate::app::model_preview::next::host::sidebar::{CardCx, CardId, ToolbarMenu, subject_rows};
 use crate::app::ui_kit::CheckboxUi as _;
 
-pub use blam_render::render::render_debug_commands::{FrameOverlay, LabelRole, MARKER_HALF, OverlayOut, WorldLabel};
+pub use blam_render::render::render_debug_commands::{FrameOverlay, LabelRole, OverlayOut, WorldLabel};
 use blam_render::render::render_debug_commands::{KeptOverlay, compose};
 pub use lights::lighting;
 pub use sound::sound;
@@ -318,7 +318,6 @@ struct Reads {
     sound: Read<sound::SoundData>,
     remastered: bool,
     scenario: Read<ai::ScenarioOverlayData>,
-    markers: Read<markers::MarkerModels>,
     palettes: Read<structure::ClusterPaletteTable>,
     pathfinding: Read<structure::PathfindingData>,
     collision: Read<OverlayOut>,
@@ -403,8 +402,6 @@ impl PartialEq for ScenePublication {
 struct CachedPiece {
     generation: u64,
     supplement: bool,
-    marker_models: bool,
-    encounter: Option<ai::EncounterFocus>,
     state: KindKey,
     subjects: Option<SubjectKey>,
     piece: Arc<KeptOverlay>,
@@ -502,9 +499,6 @@ fn service_reads(tab: &mut OverlayTab, cx: &OverlayCx<'_>, picking: bool, outlin
     if kinds_for(cx.game).any(|kind| tab.state.is_on(kind) && ai::uses_supplement(kind.key)) {
         tab.reads.scenario.service(&data, ai::ScenarioOverlayData::read);
     }
-    if cx.game == GameId::HaloCe && kinds_for(cx.game).any(|kind| tab.state.is_on(kind) && markers::uses_model(kind.key)) {
-        tab.reads.markers.service(&data, |_, tags| Ok(markers::MarkerModels::load(tags)));
-    }
     if !picking {
         structure::service(tab, &data);
         if lights::KINDS.iter().any(|kind| tab.state.is_on(kind)) {
@@ -542,18 +536,14 @@ fn pieces(tab: &mut OverlayTab, cx: &OverlayCx<'_>, picking: bool) -> Vec<Arc<Ke
             || lights::KINDS.iter().chain(sound::KINDS).any(|kind| kind.key == key);
         let slot = (key, by_view(kind, cx));
         let see_through = tab.state.see_through && key != outside_bsp::OUTLINE;
-        let ce_model = cx.game == GameId::HaloCe && markers::uses_model(key);
-        let ce_firing = cx.game == GameId::HaloCe && key == ai::FIRING_POSITIONS.key;
-        let reads_hover = ce_model || ce_firing;
+        let reads_hover = cx.game == GameId::HaloCe && key == ai::FIRING_POSITIONS.key;
         let reads_selection = reads_hover || key == ai::ENCOUNTER_LABELS.key
             || matches!(settings, KindKey::Objects(true, _, _));
-        let marker_models = ce_model && tab.reads.markers.data.is_some();
-        let encounter = ce_model.then_some(tab.encounter);
-        let supplement = (ai::uses_supplement(key) || ce_model) && tab.reads.scenario.data.is_some();
+        let supplement = ai::uses_supplement(key) && tab.reads.scenario.data.is_some();
         let held = tab.kept.get_mut(&slot).filter(|piece| {
             piece.generation == cx.shown.generation && piece.state == settings
                 && (!reads_subjects || piece.subjects.as_ref().is_some_and(|before| selected.matches(before, reads_selection, reads_hover)))
-                && piece.supplement == supplement && piece.marker_models == marker_models && piece.encounter == encounter
+                && piece.supplement == supplement
         });
         if let Some(held) = held {
             if held.piece.piece.see_through != see_through {
@@ -564,11 +554,11 @@ fn pieces(tab: &mut OverlayTab, cx: &OverlayCx<'_>, picking: bool) -> Vec<Arc<Ke
         }
         let mut out = OverlayOut::default();
         (kind.build)(tab, cx, &mut out);
-        let meshes = markers::meshes(tab, cx, key, &mut out);
+        let meshes = markers::meshes(cx, key);
         let piece = Arc::new(out.keep(see_through));
         result.push(Arc::clone(&piece));
         tab.kept.insert(slot, CachedPiece {
-            generation: cx.shown.generation, supplement, marker_models, encounter,
+            generation: cx.shown.generation, supplement,
             state: settings, subjects: reads_subjects.then(|| selected.for_kind(reads_selection, reads_hover)), piece, meshes,
         });
     }
@@ -628,10 +618,6 @@ pub fn overlay_input(tab: &mut OverlayTab, cx: &OverlayCx<'_>, frame: &FrameOver
         if let Some(cached) = tab.kept.get(&slot).filter(|cached| frame.kept.iter().any(|part| Arc::ptr_eq(part, &cached.piece))) {
             input.meshes.extend(cached.meshes.iter().cloned());
         }
-    }
-    if cx.game == GameId::HaloCe {
-        // All normal-marker underlays precede the depth-tested marker pass.
-        input.meshes.sort_by_key(|mesh| mesh.depth_test);
     }
     input.cluster_colors = if colors == pane.input_colors {
         pane.input.cluster_colors.clone()
@@ -699,8 +685,6 @@ pub fn card_toggles(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, card: CardId) {
         CARD_AI | CARD_AI_OBJECTIVES | CARD_NETGAME | CARD_CINEMATICS | CARD_COMMENTS | CARD_VOLUMES => {
             tab.reads.scenario.note.as_deref()
                 .or_else(|| tab.reads.scenario.data.as_ref()?.notes.first().map(String::as_str))
-                .or(tab.reads.markers.note.as_deref())
-                .or_else(|| tab.reads.markers.data.as_ref()?.note.as_deref())
         }
         _ => None,
     };
@@ -795,6 +779,7 @@ mod tests {
 
     #[test]
     fn moving_a_drawing_only_piece_does_not_replace_pick_markers() {
+        use blam_render::render::render_debug_commands::MARKER_HALF;
         use blam_render::render::render_picking::MarkerShape;
         use blam_sim::scenario::scenario::PlacementSource;
         use blam_sim::scenario::scenario_subjects::ElementIndex;

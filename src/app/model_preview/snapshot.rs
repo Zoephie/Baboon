@@ -118,7 +118,7 @@ impl SnapshotPhase {
     pub(in crate::app) fn write_texts<'t>(&mut self, ctx: &egui::Context, texts: impl IntoIterator<Item = ([f32; 3], &'t str, egui::Color32)>) {
         let Self::Drawing { still, .. } = self else { return };
         if still.texts.is_none() {
-            still.texts = Texts::lay_out(ctx, still, texts);
+            still.texts = Texts::lay_out(ctx, &still.view, still.size, still.scale, texts);
         }
     }
 }
@@ -149,9 +149,9 @@ pub(in crate::app) fn advance_with_mesh(
                     pace::answer(ctx);
                     SnapshotPhase::Drawing { still, done, total }
                 }
-                SnapshotProgress::Done { size: [width, height], rgba } => {
+                SnapshotProgress::Done { size: [width, height], rgba, notes } => {
                     let image = SnapshotImage { width: width as usize, height: height as usize, rgba };
-                    SnapshotPhase::Saving(copy_to_clipboard(image, still.texts, ctx))
+                    SnapshotPhase::Saving(copy_to_clipboard(image, still.texts, notes, ctx))
                 }
                 SnapshotProgress::Failed(why) => SnapshotPhase::Message(Status::error(format!("Could not snapshot the preview: {why}"))),
             },
@@ -291,13 +291,20 @@ const BOX_COVER: f32 = 180.0 / 255.0;
 const FINEST: f32 = 12.0;
 
 impl Texts {
+    /// For a snapshot of `view` at `size`, `scale` times the viewport's.
     /// `None` when none of `texts` lies in the picture.
-    fn lay_out<'t>(ctx: &egui::Context, still: &Still, texts: impl IntoIterator<Item = ([f32; 3], &'t str, egui::Color32)>) -> Option<Self> {
-        let [width, height] = still.size.map(|edge| edge as f32);
+    fn lay_out<'t>(
+        ctx: &egui::Context,
+        view: &View,
+        size: [u32; 2],
+        scale: f32,
+        texts: impl IntoIterator<Item = ([f32; 3], &'t str, egui::Color32)>,
+    ) -> Option<Self> {
+        let [width, height] = size.map(|edge| edge as f32);
         let placed: Vec<_> = texts
             .into_iter()
             .filter_map(|(at, text, color)| {
-                let [x, y, _, w] = still.view.clip(at);
+                let [x, y, _, w] = view.clip(at);
                 // Behind the eye.
                 if w <= 1e-4 {
                     return None;
@@ -312,8 +319,8 @@ impl Texts {
         let pixels_per_point = ctx.pixels_per_point();
         // The image's pixels for a point of the viewport, and how much finer
         // the letters are laid out for them.
-        let point = pixels_per_point * still.scale;
-        let finer = still.scale.clamp(1.0 / FINEST, FINEST);
+        let point = pixels_per_point * scale;
+        let finer = scale.clamp(1.0 / FINEST, FINEST);
         let texts = ctx.fonts_mut(|fonts| {
             let labels = placed
                 .into_iter()
@@ -325,7 +332,7 @@ impl Texts {
                     let origin = [(left + PADDING[0] * point).round(), (top + PADDING[1] * point).round()];
                     // Pixels of the image for a pixel of the laid out text: 1
                     // unless the letters are enlarged.
-                    let enlarged = still.scale / finer;
+                    let enlarged = scale / finer;
                     let letters = galley
                         .rows
                         .iter()
@@ -399,7 +406,7 @@ fn rounded(area: [f32; 4], corner: f32, at: [f32; 2]) -> f32 {
 /// Copy `image` to the clipboard on a worker, `texts` painted over it first,
 /// and say when it has, or why it couldn't. The clipboard stays open for the
 /// app's life: on X11 and Wayland a copy lasts only as long as its owner does.
-fn copy_to_clipboard(image: SnapshotImage, texts: Option<Texts>, ctx: &egui::Context) -> Arc<Mutex<Option<Status>>> {
+fn copy_to_clipboard(image: SnapshotImage, texts: Option<Texts>, notes: Vec<String>, ctx: &egui::Context) -> Arc<Mutex<Option<Status>>> {
     let done = Arc::new(Mutex::new(None));
     let (slot, ctx) = (Arc::clone(&done), ctx.clone());
     crate::app::shell::spawn_background("copying the preview to the clipboard", move || {
@@ -413,18 +420,25 @@ fn copy_to_clipboard(image: SnapshotImage, texts: Option<Texts>, ctx: &egui::Con
             write_clipboard(image)
         }))
         .unwrap_or_else(|panic| Err(blam_render::main::load_pool::panic_detail(panic.as_ref()).to_owned()));
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(copied_message(width, height, written));
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(copied_message(width, height, written, &notes));
         pace::answer(&ctx);
     });
     done
 }
 
-/// What the status bar says once a snapshot is copied, or not.
-fn copied_message(width: usize, height: usize, written: Result<(), String>) -> Status {
-    match written {
+/// What the status bar says once a snapshot is copied, or not: with what went
+/// wrong drawing it, so a picture drawn without something says so rather than
+/// passing as the viewport's.
+fn copied_message(width: usize, height: usize, written: Result<(), String>, notes: &[String]) -> Status {
+    let mut message = match written {
         Ok(()) => Status::info(format!("Copied the preview to the clipboard ({width} × {height})")),
         Err(error) => Status::error(format!("Could not copy the preview to the clipboard: {error}")),
+    };
+    for note in notes {
+        message.push_str(". ");
+        message.push_str(note);
     }
+    message
 }
 
 #[cfg(not(test))]
@@ -454,6 +468,17 @@ fn write_clipboard(image: SnapshotImage) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What went wrong drawing a snapshot reaches the message once it is
+    /// copied; with nothing, the message is the plain one.
+    #[test]
+    fn a_snapshot_drawn_without_something_says_so_when_copied() {
+        assert_eq!(copied_message(2, 1, Ok(()), &[]).text(), "Copied the preview to the clipboard (2 × 1)");
+        let notes = ["no pipeline for a shader".to_owned()];
+        let message = copied_message(2, 1, Ok(()), &notes);
+        assert!(message.text().starts_with("Copied the preview to the clipboard (2 × 1)"), "{}", message.text());
+        assert!(message.text().contains(&notes[0]), "{}", message.text());
+    }
 
     #[test]
     fn a_snapshot_too_large_for_memory_is_refused() {
@@ -492,6 +517,44 @@ mod tests {
         assert_eq!(pixel(1), [255; 4], "ink");
         assert_eq!(pixel(2), [75, 0, 0, 255], "the box over red");
         assert_eq!(pixel(4), [0; 4], "outside it");
+    }
+
+    /// The helpers' texts land where their points are on the screen, beside
+    /// them as the viewport's own labels stand, at the snapshot's scale; one
+    /// whose point is out of the picture is left out. (The helpers' lines are
+    /// drawn in the frame's tiles: blam-render's
+    /// `the_snapshot_has_the_helpers_shown_over_the_frame` and
+    /// `a_tiled_snapshot_puts_the_helpers_where_an_untiled_one_does`.)
+    #[test]
+    fn snapshot_helpers_land_where_they_are_on_screen() {
+        use blam_sim::render::render_view::MAT4_IDENTITY;
+        let ctx = egui::Context::default();
+        // egui has fonts from its first pass on.
+        let _ = crate::app::run_ui_test(&ctx, Default::default(), |_| {});
+        let ppp = ctx.pixels_per_point();
+        // Clip space is the world's: x and y run -1 to 1 across the picture.
+        let view = View { size: [200, 100], view: MAT4_IDENTITY, projection: MAT4_IDENTITY, ..View::default() };
+        let texts = [([0.0, 0.0, 0.5], "middle", egui::Color32::WHITE), ([0.5, 0.5, 0.5], "up right", egui::Color32::WHITE), ([3.0, 0.0, 0.5], "outside", egui::Color32::WHITE)];
+        for scale in [1.0, 2.0] {
+            let size = [200.0 * scale, 100.0 * scale];
+            let laid = Texts::lay_out(&ctx, &view, size.map(|edge| edge as u32), scale, texts).expect("two lie in the picture");
+            assert_eq!(laid.labels.len(), 2, "at {scale}x the one outside is left out");
+            let point = ppp * scale;
+            for (label, [x, y]) in laid.labels.iter().zip([[0.5, 0.5], [0.75, 0.25]]) {
+                let place = [x * size[0], y * size[1]];
+                let wanted = [(place[0] + BESIDE[0] * point).round(), (place[1] + BESIDE[1] * point).round()];
+                assert_eq!(label.area[..2], wanted, "at {scale}x the box stands beside its point {place:?}");
+            }
+        }
+        // Painted, the box covers the picture beside the middle point, and
+        // the point itself is left clear.
+        let laid = Texts::lay_out(&ctx, &view, [200, 100], 1.0, texts).expect("laid out");
+        let mut image = SnapshotImage { width: 200, height: 100, rgba: vec![0; 200 * 100 * 4] };
+        laid.paint(&mut image);
+        let alpha = |x: f32, y: f32| image.rgba[(y as usize * 200 + x as usize) * 4 + 3];
+        let [left, top, right, bottom] = laid.labels[0].area;
+        assert!(alpha((left + right) / 2.0, (top + bottom) / 2.0) > 0, "the box, beside its point");
+        assert_eq!(alpha(100.0 - 3.0, 50.0 + 3.0), 0, "the point's other side is clear");
     }
 
     #[test]

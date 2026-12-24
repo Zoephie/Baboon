@@ -594,7 +594,16 @@ fn a_level_in_a_second_window_and_a_model_in_the_first_both_rest() {
     drawn.until("the scenario to open", |h| h.app.model.kits[h.app.model.active].parsed_tags.contains_key(&level.key));
     let tab = drawn.h.app.views[level.kit].caches.model_previews.entry(level.key.clone()).or_default();
     tab.active_tab = ModelTagPanelTab::ModelPreview;
-    drawn.settle(&level, "the level alone in front");
+    // Guardian's lifts and man cannons loop their effects (the scenario's
+    // effect scenery), so with its clock running the level never holds still
+    // and never rests: the page shows it, then the clock is held.
+    drawn.until("the level alone in front to show", |h| {
+        let page = level.of(h);
+        page.level.as_ref().is_some_and(|tab| {
+            assert_eq!(tab.failed, None, "the level did not load");
+            tab.job.is_none()
+        }) && page.shown().is_some()
+    });
     // Hold the clock after the load has selected the game's timing rules.
     level.of_mut(&mut drawn.h).clock.set_paused(true);
     drawn.frame();
@@ -817,6 +826,11 @@ fn a_tag_edited_while_its_preview_loads_is_loaded_again() {
 /// outside Baboon shows its new image without closing the tab. It is
 /// greyed out while the tag has unsaved edits, which a reload would
 /// drop. With `BLAM_TEST_H2EK` naming the kit's tags.
+///
+/// The kit is loose, so its folder watch would read the changed file on
+/// its own (`documents::disk_changes`, "Reloaded …: changed on disk") and
+/// race the button. The watch is stopped first, as when the OS refused
+/// one: then only Refresh Bitmap reads the disk.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn refresh_bitmap_shows_the_bitmap_changed_on_disk() {
@@ -868,6 +882,12 @@ fn refresh_bitmap_shows_the_bitmap_changed_on_disk() {
     if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
         h.shoot(&std::path::PathBuf::from(dir).join("refresh_bitmap.png"));
     }
+    // No folder watch: once it has started (and taken its first look at
+    // the unchanged files), it is dropped.
+    let active = h.app.model.active;
+    frames_until(&mut h, "the folder watch to start", |h| h.app.model.kits[active].disk.folder.is_some());
+    h.app.model.kits[active].disk.folder = None;
+    h.idle(5);
 
     // Reimported outside Baboon: the tab still shows the old image.
     std::fs::copy(&null, &tag).unwrap();

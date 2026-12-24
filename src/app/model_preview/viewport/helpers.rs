@@ -519,4 +519,49 @@ mod tests {
             assert_eq!(picked.name.at, [0.25, 0.25, 0.0]);
         }
     }
+
+    /// An error is shown with the model layer it is of: hiding the collision model hides its errors and leaves the others, the
+    /// level of detail's need the render model shown too, and a non-critical one needs its own switch besides.
+    #[test]
+    fn error_visibility_follows_its_owning_model_layer() {
+        use blam_sim::models::models::{ModelErrorPoint, ModelErrorShape};
+        let state = ModelPreviewState::loaded_empty_for_test("test.model");
+        let loaded = state.shown().expect("test preview");
+        let root = loaded.world.objects.row(ROOT);
+        let error = |layer, non_critical| ModelErrorPrimitive {
+            label: Arc::from("error"),
+            non_critical,
+            color: [255, 55, 45, 255],
+            layer,
+            shape: ModelErrorShape::Point(ModelErrorPoint { position: [0.0; 3], node_indices: [-1; 4], node_weights: [0.0; 4] }),
+        };
+        let reports: Arc<[ModelErrorPrimitive]> = Arc::from([
+            error(RenderModelLayer::Render, false),
+            error(RenderModelLayer::Collision, false),
+            error(RenderModelLayer::Physics, false),
+            error(RenderModelLayer::LodModel, false),
+            error(RenderModelLayer::Physics, true),
+        ]);
+        // `[render, collision, physics, lod]`, and whether non-critical ones are shown.
+        let shown = |[render, collision, physics, lod]: [bool; 4], non_critical: bool| {
+            let key = ErrorKey {
+                reports: Identity::of(&reports),
+                root: RootKey::of(loaded, root),
+                non_critical,
+                collision,
+                physics,
+                render,
+                lod,
+                imposter: false,
+            };
+            report_shapes(&reports, root, &key, WeightRule::Normalized, 1.0).errors.len()
+        };
+        assert_eq!(shown([true, false, true, false], false), 2, "the render and physics models' errors");
+        assert_eq!(shown([false, false, true, false], false), 1, "the physics model's alone");
+        assert_eq!(shown([false, true, false, false], false), 1, "the collision model's alone");
+        assert_eq!(shown([true, false, false, true], false), 2, "the level of detail's with the render model's");
+        assert_eq!(shown([false, false, false, true], false), 0, "not without the render model");
+        assert_eq!(shown([false, false, true, false], true), 2, "the non-critical one too");
+        assert_eq!(shown([true, true, false, true], true), 3, "not the physics model's, critical or not");
+    }
 }

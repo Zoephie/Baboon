@@ -41,12 +41,17 @@ impl Harness {
     }
 
     /// [`Harness::shoot_wgpu`], running frames until the views have settled.
+    /// The picture is of a frame built once they had: a view learns how its
+    /// frame came out only when the shot prepares it, so the frame shot then
+    /// was built on what the view knew before (a HUD whose pipelines were
+    /// still being made draws its loading card in that frame).
     fn shoot_settled(&mut self, render_state: &eframe::egui_wgpu::RenderState) -> image::RgbaImage {
         let started = Instant::now();
         loop {
+            let built_settled = self.unsettled_views().is_empty();
             let image = self.shoot_wgpu(render_state);
             let unsettled = self.unsettled_views();
-            if unsettled.is_empty() {
+            if built_settled && unsettled.is_empty() {
                 return image;
             }
             if started.elapsed() > SHOT_SETTLE {
@@ -76,12 +81,16 @@ impl Harness {
                 for tile in tree.active_tiles() {
                     let Some(egui_tiles::Tile::Pane(key)) = tree.tiles.get(tile) else { continue };
                     let Some(tab) = view.caches.model_previews.get(key) else { continue };
+                    // A HUD's own page shows its HUD Preview by `hud.open`
+                    // (`editor::draw_tag`). `active_tab` is an object page's
+                    // tab row: a HUD page resets it to Tag Fields each frame
+                    // its preview is closed, and does not read it again.
+                    let hud = tab.hud.open || tab.active_tab == ModelTagPanelTab::HudPreview;
                     // The fields are in front, whatever the preview last drew.
-                    if tab.active_tab == ModelTagPanelTab::Fields {
+                    if !hud && tab.active_tab == ModelTagPanelTab::Fields {
                         continue;
                     }
                     let Some(pane) = tab.views.last_pane() else { continue };
-                    let hud = tab.active_tab == ModelTagPanelTab::HudPreview;
                     if hud {
                         let problem = tab.views.report(pane, |report| report.problem.clone()).flatten();
                         assert_eq!(problem, None, "the HUD of {key}");
@@ -1892,12 +1901,16 @@ fn app_shots_paint_the_model_view_through_wgpu() {
     let rects = h.paint_callback_rects();
     assert_eq!(rects.len(), 1, "the object view's one paint callback");
     assert!(h.unsettled_views().is_empty(), "shot once the view settled");
-    // The control: the render model hidden, as its header toggle hides it.
     let id = h.app.model.kits[h.app.model.active].id;
+    // The control: the render model hidden, as its header toggle hides it.
+    // One frame: it sees the change and builds the frame without the model.
+    // The frames after it find that frame made of the present world and the
+    // view settled (from the shot's prepare), so they paint the kept picture.
+    // The app prepares every frame it paints, but a harness frame prepares
+    // nothing, so with more frames between the shot would be of the kept
+    // picture, the model still in it.
     h.app.views[id].caches.model_previews.get_mut(&key).expect("the page's preview").object.show_render = false;
-    for _ in 0..10 {
-        h.frame(Vec::new());
-    }
+    h.frame(Vec::new());
     let hidden_path = dir.join("hidden.png");
     h.shoot(&hidden_path);
     let ppp = h.recording.as_ref().map_or(1.0, |recording| recording.pixels_per_point);

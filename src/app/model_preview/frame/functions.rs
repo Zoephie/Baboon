@@ -100,7 +100,8 @@ fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
             }
         }
     }
-    // `sub_6C18F0` gates the shield overlay on this itself.
+    // Halo 2 Sapien gates the shield overlay on this itself (MCC `0x81D150`:
+    // `0x81D54E` shield damaged, `0x81D5B3` overshield).
     let gen3_shield = owned
         .iter()
         .filter_map(|texture| texture.gen3.as_ref())

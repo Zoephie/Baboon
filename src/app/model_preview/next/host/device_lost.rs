@@ -508,7 +508,24 @@ fn a_lost_device_resumes_in_place_with_the_same_pictures() {
     content.level.views = ViewHost::default();
     content.second = Some(ViewHost::default());
     control.settle(&mut content);
-    let never_lost = control.screen();
+    // New views measure their way to the level's exposure from the start, as
+    // the views before the loss did over every pass the first device took to
+    // settle; the screen before the loss held still, so the control's is
+    // taken once it holds still too.
+    let mut never_lost = control.screen();
+    let started = Instant::now();
+    loop {
+        for _ in 0..20 {
+            control.pass(&mut content);
+        }
+        let next = control.screen();
+        let moved = differing(&never_lost, &next, 0);
+        never_lost = next;
+        if moved == 0 {
+            break;
+        }
+        assert!(started.elapsed() < SETTLE, "the control's screen never held still");
+    }
     assert!(control.errors().is_empty(), "errors on the control's device: {:?}", control.errors());
 
     let (recovered, deterministic) = (differing(&before, &after, NEAR), differing(&before, &never_lost, NEAR));

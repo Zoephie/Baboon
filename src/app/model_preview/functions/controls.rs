@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use blam_sim::models::models::LoadedObject;
+use blam_sim::objects::damage_reach::{OVERSHIELD, SHIELD_DAMAGE};
 use blam_sim::objects::object_functions::{FunctionName, NamedObjectFunctions, ObjectFunctions};
 use blam_sim::objects::object_placement::{LevelObjects, ObjectIndex, ObjectOrigin};
 use blam_sim::objects::object_states::ObjectStates;
@@ -66,6 +67,16 @@ pub(in crate::app::model_preview) fn function_rows(
     for (index, _) in objects.iter() {
         let carried = objects.definition_of(index).map(|definition| definition.carried_function_names());
         carried.into_iter().flatten().for_each(|name| add(index, *name));
+        // An object with a shield offers its damage and its overshield, which
+        // its shield's draw reads, though no tag of it names them: else the
+        // shield cannot be held visible. Every type of object keeps both, not
+        // only units: the object part's own exporter answers them from the
+        // object's fields (Sapien: Halo 2 0x9C7E20, Halo 3 0x140947560, ODST
+        // 0x1409E27E0, Reach 0x1410797D0, Halo 4 0x141208C40, H2A
+        // 0x1411C5130).
+        if objects.definition_of(index).is_some_and(|definition| definition.shield.is_some()) {
+            shield_names().into_iter().for_each(|name| add(index, name));
+        }
     }
     object.carried.function_names().for_each(|(index, name)| add(index, name));
     shaders.into_iter().flatten().for_each(|(index, name)| add(*index, *name));
@@ -87,6 +98,12 @@ pub(in crate::app::model_preview) fn function_rows(
         Some(rows)
     });
     rows.filter(|rows| !rows.inputs.is_empty() || !rows.made.is_empty()).collect()
+}
+
+/// What a shield's draw reads of its object: the shield's damage and the
+/// overshield (Halo 2 on; Halo CE has no shield rules).
+fn shield_names() -> [FunctionName; 2] {
+    [FunctionName::of(SHIELD_DAMAGE), FunctionName::of(OVERSHIELD)]
 }
 
 /// The object whose functions answer what `object` reads: a variant's child
@@ -328,4 +345,90 @@ fn lead_cell<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
         add(ui)
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use blam_sim::objects::object_functions::{FunctionSwitch, halo3_test_functions};
+    use blam_tags::game::GameId;
+
+    use super::*;
+
+    fn named(functions: ObjectFunctions) -> NamedObjectFunctions {
+        let ObjectFunctions::Named(functions) = functions else { panic!("Halo 3's functions have names") };
+        functions
+    }
+
+    /// What is read counts, and every name a function making it reads in turn: its import, what scales it, what feeds its range,
+    /// and a switch's own function and cases. What only feeds a function nothing reads, also what turns that one off, is left out,
+    /// and its row is greyed.
+    #[test]
+    fn only_what_reaches_something_drawn_counts() {
+        let made = [("current_shield_damage", "shield_hit", 1.0), ("shield_depleted", "shield_down", 1.0), ("shield_hit", "glow", 1.0), ("tint_source", "tint_out", 1.0)];
+        let functions = halo3_test_functions(*b"scen", 0, &made);
+        let rows = rows_of(ObjectIndex(0), Some(&functions), &[FunctionName::of("glow")], true);
+        let read = |rows: &[FunctionRow], name: &str| rows.iter().find(|row| row.name.as_str() == name).map(|row| row.read);
+        assert_eq!(read(&rows.inputs, "current_shield_damage"), Some(true));
+        assert_eq!(read(&rows.inputs, "shield_depleted"), Some(false), "greyed: it only feeds what is not drawn");
+        assert_eq!(read(&rows.made, "shield_hit"), Some(true));
+        assert_eq!(read(&rows.made, "shield_down"), Some(false));
+
+        let mut functions = named(functions);
+        functions.functions[0].scale_by = FunctionName::of("scale");
+        functions.functions[1].turn_off_with = FunctionName::of("body_vitality");
+        functions.functions[2].range = FunctionName::of("glow_range");
+        functions.switches.push(FunctionSwitch {
+            switch: FunctionName::of("dial"),
+            export: FunctionName::of("tint"),
+            cases: vec![([0.0, 1.0], FunctionName::of("tint_out"))],
+        });
+        let reached = reaching(&functions, &[FunctionName::of("glow"), FunctionName::of("tint")]);
+        let reached: Vec<&str> = reached.iter().map(|name| name.as_str()).collect();
+        for name in ["glow", "shield_hit", "current_shield_damage", "scale", "glow_range", "tint", "dial", "tint_out", "tint_source"] {
+            assert!(reached.contains(&name), "{name} in {reached:?}");
+        }
+        for name in ["shield_down", "shield_depleted", "body_vitality"] {
+            assert!(!reached.contains(&name), "{name} in {reached:?}");
+        }
+    }
+
+    /// Halo 4's switch exports get a row each beside the functions' exports, once, so they can be seen and set as a script would.
+    /// Cortana's hologram colors come from switches. `BLAM_TEST_H4EK` names the kit.
+    #[test]
+    fn the_panel_lists_a_switch_export_beside_the_function_exports() {
+        let Some(kit) = blam_sim::tag_files::test_kits::kit(GameId::Halo4) else { return };
+        let tags = kit.tags();
+        let tag = tags.tag((b"bipd", r"objects\characters\storm_cortana\storm_cortana")).expect("Cortana reads");
+        let functions = ObjectFunctions::read(&tag.root(), None, GameId::Halo4).expect("Cortana has functions");
+        let ObjectFunctions::Named(named) = &functions else { panic!("Halo 4's functions have names") };
+        assert!(!named.switches.is_empty(), "Cortana has function switches");
+
+        let rows = rows_of(ObjectIndex(0), Some(&functions), &[], false);
+        let rows_named = |name: FunctionName| rows.made.iter().filter(|row| row.name == name).count();
+        for switch in &named.switches {
+            assert_eq!(rows_named(switch.export), 1, "{}", switch.export);
+            assert!(rows.inputs.iter().all(|row| row.name != switch.export), "{} is made, not taken", switch.export);
+        }
+        for function in named.functions.iter().filter(|function| functions.makes(function.export)) {
+            assert_eq!(rows_named(function.export), 1, "{}", function.export);
+        }
+    }
+
+    /// The Halo 3 chief has a shield, and no tag of his names the overshield:
+    /// he still offers it, and the shield's damage, as sliders.
+    #[test]
+    fn an_object_with_a_shield_offers_its_damage_and_overshield() {
+        use blam_sim::tag_files::object_load::{ObjectLoadSettings, load_object};
+        use blam_tags_definitions::runtime::TagReference;
+        let Some(kit) = blam_sim::tag_files::test_kits::kit(GameId::Halo3) else { return };
+        let tag = TagReference { group: Some(u32::from_be_bytes(*b"bipd")), path: "objects\\characters\\masterchief\\masterchief".to_owned() };
+        let object = load_object(&tag, &ObjectLoadSettings::default(), &kit.tags()).expect("the chief");
+        let root = object.objects.definition_of(ObjectIndex(0)).expect("the chief's definition");
+        assert!(root.shield.is_some(), "the chief has a shield");
+        let rows = function_rows(&object, Some(&[][..]), None);
+        let own = rows.iter().find(|rows| rows.object == ObjectIndex(0)).expect("the chief's rows");
+        for name in shield_names() {
+            assert!(own.has(name), "{} is offered", name.as_str());
+        }
+    }
 }

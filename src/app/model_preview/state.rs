@@ -1091,4 +1091,69 @@ mod tests {
             ModelRenderMode::Wireframe
         );
     }
+
+    /// What the user set is kept per object. Through a load of the same tag the opened object keeps its own, and a weapon in its
+    /// hands keeps its own where the same weapon is in the same hand again, wherever the load lists it; another weapon in that hand
+    /// starts as it is made, and so does nothing of a weapon that is gone. `BLAM_TEST_H3EK` names the kit.
+    #[test]
+    fn function_inputs_are_kept_per_object_and_carried_by_name() {
+        use blam_sim::objects::object_definitions::ObjectDefinition;
+        use blam_sim::objects::object_functions::FunctionName;
+        use blam_sim::objects::object_placement::{ObjectOrigin, test_placed_object};
+        use blam_tags::game::GameId;
+        use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
+
+        let Some(kit) = blam_sim::tag_files::test_kits::kit(GameId::Halo3) else { return };
+        let tags = kit.tags();
+        let definition = |group: &[u8; 4], path: &str| {
+            tags.runtime::<ObjectDefinition>((group, path), &()).unwrap_or_else(|why| panic!("{path}: {why}"))
+        };
+        let definitions = vec![
+            definition(b"bipd", r"objects\characters\masterchief\masterchief"),
+            definition(b"weap", r"objects\weapons\rifle\assault_rifle\assault_rifle"),
+            definition(b"weap", r"objects\weapons\rifle\battle_rifle\battle_rifle"),
+        ];
+        const RIFLE: u32 = 1;
+        const BATTLE_RIFLE: u32 = 2;
+        // The chief, then what is in his hands: `(hand, definition)`, in the order the load lists them.
+        let level = |held: &[(u8, u32)]| {
+            let mut objects = LevelObjects { definitions: definitions.clone(), ..Default::default() };
+            let mut root = test_placed_object(0, "", IDENTITY_TRANSFORM);
+            root.origin = ObjectOrigin::Opened;
+            objects.objects.push(root);
+            for &(hand, definition) in held {
+                let mut weapon = test_placed_object(definition, "", IDENTITY_TRANSFORM);
+                weapon.origin = ObjectOrigin::Held { hand };
+                weapon.parent = Some(ObjectIndex(0));
+                objects.objects.push(weapon);
+            }
+            objects
+        };
+        let set = |name: &str, value: f32| {
+            let mut inputs = FunctionInputs::default();
+            inputs.set(FunctionName::of(name), Some(value));
+            inputs
+        };
+        let read = |inputs: &ObjectInputsOfLoad, object: u32, name: &str| {
+            inputs.functions.get(&ObjectIndex(object)).and_then(|inputs| inputs.get(FunctionName::of(name)))
+        };
+        let from = level(&[(0, RIFLE), (1, BATTLE_RIFLE)]);
+        let inputs = ObjectInputsOfLoad {
+            functions: BTreeMap::from([
+                (ObjectIndex(0), set("glow", 0.25)),
+                (ObjectIndex(1), set("fire", 1.0)),
+                (ObjectIndex(2), set("fire", 0.5)),
+            ]),
+            ..Default::default()
+        };
+
+        let listed_otherwise = inputs.clone().moved(&from, &level(&[(1, BATTLE_RIFLE), (0, RIFLE)]), 0.0);
+        assert_eq!(read(&listed_otherwise, 0, "glow"), Some(0.25), "the opened object's own");
+        assert_eq!(read(&listed_otherwise, 2, "fire"), Some(1.0), "the rifle, listed second now");
+        assert_eq!(read(&listed_otherwise, 1, "fire"), Some(0.5), "the battle rifle, listed first now");
+
+        let changed = inputs.moved(&from, &level(&[(0, BATTLE_RIFLE)]), 0.0);
+        assert_eq!(read(&changed, 0, "glow"), Some(0.25));
+        assert_eq!(changed.functions.len(), 1, "neither weapon's inputs go to another: {:?}", changed.functions.keys());
+    }
 }

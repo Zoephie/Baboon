@@ -5,11 +5,13 @@ use std::collections::{BTreeSet, HashMap};
 
 use blam_render::main::preview_load::LoadedPreview;
 use blam_sim::animations::animation_playback::PreviewAnimationEntry;
+use blam_sim::animations::model_animations::AnimationGraphChain;
 use blam_sim::models::models::{LoadedObject, ModelVariant, VariantRoll};
 use blam_sim::models::render_model_markers::{ModelRegionSelection, RenderModelPreviewRegion};
 use blam_sim::objects::object_definitions::ObjectModel;
 use blam_sim::objects::object_placement::ObjectIndex;
 use blam_sim::units::units::{Equippable, UnitHolds};
+use blam_tags::animation::GraphMode;
 
 use super::panel::notes::{Note, NoteLevel};
 
@@ -210,13 +212,42 @@ pub(in crate::app::model_preview) fn hidden_clips(object: &LoadedObject, primary
     let known = holds.primaries();
     let classes = known.iter().map(|weapon| weapon.class.as_str()).chain([UNARMED, DUAL]).collect();
     let kinds = known.iter().map(|weapon| weapon.kind.as_str()).filter(|kind| !kind.is_empty()).collect();
-    clips_not_for(&object.entries, &HeldWords::of(holds, primary, secondary), &classes, &kinds)
+    let held = HeldWords::of(holds, primary, secondary);
+    let slotted = object.chain.as_deref().map(|chain| slotted_clips(chain, &held)).unwrap_or_default();
+    clips_not_for(&object.entries, &held, &classes, &kinds, &slotted)
+}
+
+/// The clips the held class and kinds' own slots (actions and overlays of their `any` set) play, by name, whatever kind their names
+/// give: the Assault Rifle's slot may point at `combat:rifle:br:fire_1`. Only a graph's own: what names another graph's clip is that
+/// graph's to list.
+fn slotted_clips(chain: &AnimationGraphChain, held: &HeldWords<'_>) -> BTreeSet<String> {
+    let mut slotted = BTreeSet::new();
+    for graph in &chain.graphs {
+        slotted.extend(slotted_in(&graph.modes, held, |index| graph.clips.get(index).map(|clip| clip.name.as_str())));
+    }
+    slotted
+}
+
+/// [`slotted_clips`] of one graph, of whose own clips `clip_name` gives the name by number.
+fn slotted_in<'a>(modes: &[GraphMode], held: &HeldWords<'_>, clip_name: impl Fn(usize) -> Option<&'a str>) -> Vec<String> {
+    let classes = modes.iter().flat_map(|mode| &mode.weapon_classes).filter(|class| class.label == held.class);
+    let kinds = classes.flat_map(|class| &class.weapon_types).filter(|kind| held.kinds.contains(&kind.label.as_str()));
+    let sets = kinds.flat_map(|kind| &kind.sets).filter(|set| set.label == ANY);
+    let slots = sets.flat_map(|set| set.actions.iter().chain(&set.overlays));
+    let own = slots.filter(|slot| slot.animation.graph < 0);
+    own.filter_map(|slot| clip_name(usize::try_from(slot.animation.index).ok()?)).map(str::to_owned).collect()
 }
 
 /// A clip is named `mode:class:kind:action`, without the kind where it is for all of them; Halo CE's is `seat class action`. A mode
 /// without clips for the class held keeps all of its own, and what is under `any` is for anything, as the game's search falls through
 /// to it.
-fn clips_not_for(clips: &[PreviewAnimationEntry], held: &HeldWords<'_>, classes: &BTreeSet<&str>, kinds: &BTreeSet<&str>) -> BTreeSet<usize> {
+fn clips_not_for(
+    clips: &[PreviewAnimationEntry],
+    held: &HeldWords<'_>,
+    classes: &BTreeSet<&str>,
+    kinds: &BTreeSet<&str>,
+    slotted: &BTreeSet<String>,
+) -> BTreeSet<usize> {
     if held.class == UNARMED {
         return BTreeSet::new();
     }
@@ -240,7 +271,8 @@ fn clips_not_for(clips: &[PreviewAnimationEntry], held: &HeldWords<'_>, classes:
         };
         other_class || (other_kind && (*class == held.class || *class == ANY))
     };
-    (0..clips.len()).filter(|index| is_for_another(&words[*index])).collect()
+    // What the held weapon's own slots play is its, by any name.
+    (0..clips.len()).filter(|index| !slotted.contains(&clips[*index].name) && is_for_another(&words[*index])).collect()
 }
 
 /// Where the clip called `clip` is among those of `object`, a new load. A unit that holds something else now takes the same clip of
@@ -390,10 +422,80 @@ mod tests {
         let clips: Vec<_> = names.iter().map(clip).collect();
         let hidden = |class, kinds: &[&'static str]| {
             let held = HeldWords { class, kinds: kinds.to_vec() };
-            let hidden = clips_not_for(&clips, &held, &BTreeSet::from(["rifle", "pistol", UNARMED, DUAL]), &BTreeSet::from(["pr", "br"]));
+            let hidden =
+                clips_not_for(&clips, &held, &BTreeSet::from(["rifle", "pistol", UNARMED, DUAL]), &BTreeSet::from(["pr", "br"]), &BTreeSet::new());
             hidden.into_iter().map(|index| names[index]).collect::<Vec<_>>()
         };
         assert_eq!(hidden("rifle", &["br"]), ["combat:rifle:pr:idle", "combat:pistol:idle"]);
         assert!(hidden(UNARMED, &[]).is_empty());
+    }
+
+    /// A clip the held weapon's own slot plays stays listed whatever kind its name gives: with the Assault Rifle held, the AR slot that
+    /// plays `combat:rifle:br:fire_1` keeps it; a held sniper rifle has no such slot.
+    #[test]
+    fn a_clip_the_held_types_slot_names_stays_whatever_it_is_called() {
+        use blam_tags::animation::{AnimationId, GraphAction, GraphSet, GraphWeaponClass, GraphWeaponType};
+
+        let names = ["combat:rifle:ar:grip", "combat:rifle:br:fire_1", "combat:rifle:br:grip", "combat:rifle:sr:fire_1"];
+        let kind = |label: &str, actions: Vec<GraphAction>| GraphWeaponType {
+            label: label.to_owned(),
+            sets: vec![GraphSet { label: ANY.to_owned(), actions, ..Default::default() }],
+            ..Default::default()
+        };
+        let fire = GraphAction { label: "fire_1".to_owned(), animation: AnimationId { graph: -1, index: 1 }, ..Default::default() };
+        let class = GraphWeaponClass {
+            label: "rifle".to_owned(),
+            weapon_types: vec![kind("ar", vec![fire]), kind("br", Vec::new()), kind("sr", Vec::new())],
+            ..Default::default()
+        };
+        let modes = [GraphMode { label: "combat".to_owned(), weapon_classes: vec![class], ..Default::default() }];
+        let entry = |name: &&str| PreviewAnimationEntry { name: (*name).to_owned(), frame_count: 1, kind: "JMM", playable: true };
+        let clips: Vec<_> = names.iter().map(entry).collect();
+        let hidden = |kind: &'static str| {
+            let held = HeldWords { class: "rifle", kinds: vec![kind] };
+            let slotted: BTreeSet<String> = slotted_in(&modes, &held, |index| names.get(index).copied()).into_iter().collect();
+            clips_not_for(&clips, &held, &BTreeSet::from(["rifle", UNARMED, DUAL]), &BTreeSet::from(["ar", "br", "sr"]), &slotted)
+        };
+        assert_eq!(hidden("ar"), BTreeSet::from([2, 3]), "only the BR's own stay hidden");
+        assert!(hidden("sr").contains(&1), "the AR's slot means nothing to a held sniper rifle");
+    }
+
+    /// Empty hands are `unarmed`, one weapon is its own class and kind, and a second one in the left hand makes the class `dual` with
+    /// both kinds: the chief's graph names its two-handed clips `combat:dual:<kind>:…`. `BLAM_TEST_H3EK` names the kit.
+    #[test]
+    fn a_second_weapon_makes_the_class_dual() {
+        use blam_sim::animations::clip_poses::ObjectClips;
+        use blam_sim::objects::object_definitions::ObjectDefinition;
+        use blam_sim::units::units::kit_equippables;
+        use blam_tags::game::GameId;
+
+        let Some(kit) = blam_sim::tag_files::test_kits::kit(GameId::Halo3) else { return };
+        let tags = kit.tags();
+        let biped = tags.runtime::<ObjectDefinition>((b"bipd", r"objects\characters\masterchief\masterchief"), &()).expect("the chief loads");
+        let chain = ObjectClips::new(&tags).chain(&biped).expect("the chief has an animation graph");
+        let holds = UnitHolds::read(&biped, &chain, &kit_equippables(&tags));
+
+        let unarmed = HeldWords::of(&holds, None, None);
+        assert_eq!((unarmed.class, unarmed.kinds.len()), (UNARMED, 0));
+
+        let (primary, secondary) = holds
+            .primaries()
+            .into_iter()
+            .find_map(|primary| holds.secondaries(primary).first().map(|secondary| (primary.clone(), (*secondary).clone())))
+            .expect("the chief dual wields something");
+        let single = HeldWords::of(&holds, Some(primary.option.path.as_str()), None);
+        assert_eq!((single.class, single.kinds.clone()), (primary.class.as_str(), vec![primary.kind.as_str()]));
+
+        let dual = HeldWords::of(&holds, Some(primary.option.path.as_str()), Some(secondary.option.path.as_str()));
+        assert_eq!(dual.class, DUAL);
+        assert_eq!(dual.kinds, [primary.kind.as_str(), secondary.kind.as_str()]);
+    }
+
+    /// A region shown that draws nothing starts at its first ordinary permutation; a `~` one only where it has no other.
+    #[test]
+    fn a_tilde_permutation_is_never_the_default() {
+        assert_eq!(first_permutation(&["~hidden", "base"].into_iter()), "base");
+        assert_eq!(first_permutation(&["~only"].into_iter()), "~only");
+        assert_eq!(first_permutation(&std::iter::empty::<&str>()), "");
     }
 }

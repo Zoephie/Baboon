@@ -189,7 +189,6 @@ pub fn label_encounters(selection: &Selection, pinned: Option<u32>) -> BTreeSet<
 pub(super) struct ScenarioOverlayData {
     pub comments: HashMap<SubjectRef, String>,
     pub flags: HashMap<SubjectRef, String>,
-    pub easy_starts: HashSet<SubjectRef>,
     firing_groups: HashMap<SubjectRef, usize>,
     encounter_labels: BTreeMap<u32, OverlayOut>,
     squad_names: HashMap<SubjectRef, String>,
@@ -280,9 +279,6 @@ impl ScenarioOverlayData {
                 let squad_actor = row.read_block_index("actor type");
                 for (index, point) in block_elements(row, "starting locations").into_iter().enumerate() {
                     let subject = SubjectRef::element(source, SubjectBlockId::EncounterSquadStartingLocation, ElementIndex::new(&[encounter, squad as u32, index as u32]));
-                    if point.field("flags").and_then(|field| field.flag_bits()).is_some_and(|bits| bits & 1 != 0) {
-                        self.easy_starts.insert(subject);
-                    }
                     let own = point.read_block_index("actor type");
                     let actor = actor_label(&palette, if own >= 0 { own } else { squad_actor });
                     let [x, y, z] = point.read_point3d("position").to_array();

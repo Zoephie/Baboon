@@ -40,7 +40,7 @@ use blam_sim::animations::clip_poses::{ClipPlay, ClipPose, ObjectClips, Playback
 use blam_sim::animations::model_animations::ClipRef;
 use blam_sim::effects::effects::started::{EffectHost, PlacedEffect, StartedEffect, StartedEffects};
 use blam_sim::game::game_time::AUTHORED_TICK_RATE;
-use blam_sim::game::world_clock::{AnimationCueTable, Discontinuity, Step, StepEvent, StepEventKind, StepEvents, Tick, TickTime};
+use blam_sim::game::world_clock::{AnimationCueTable, Discontinuity, Step, StepEvent, StepEventKind, StepEvents, Tick, TickMarkers, TickTime};
 use blam_sim::objects::object_attachments::carried;
 use blam_sim::objects::object_functions::names::FunctionName;
 use blam_sim::objects::object_placement::{LevelObject, LevelObjects, ObjectIndex, ObjectOrigin, ObjectType};
@@ -907,7 +907,21 @@ struct ToldPose {
 }
 
 /// The function as the sound world takes it.
+///
+/// A jeep's `fake_audio_speed` is the one of the tick before: Halo 4 Sapien's
+/// `VehicleInstance::Update` (0x14124C030) sends the vehicle's `Sound RTPCs`
+/// rows (0x14124BC80, called at 0x14124C3DA; each row's value read through
+/// `object_get_function_value`, whose jeep export 0x14124D030 reads the speed
+/// as it stands) before it writes the new speed (0x14124C5D8); Halo 2
+/// Anniversary's (0x14123C880) sends them at 0x14123CC2C and writes at
+/// 0x14123CE2A. The row is sent whatever the value, 0 too.
 fn sound_value(states: &ObjectStates, object: ObjectIndex, name: FunctionName) -> f32 {
+    static FAKE_AUDIO_SPEED: std::sync::LazyLock<FunctionName> = std::sync::LazyLock::new(|| FunctionName::of("fake_audio_speed"));
+    if name == *FAKE_AUDIO_SPEED
+        && let Some(functions) = states.function_state(object)
+    {
+        return functions.sound_value(name, states.time());
+    }
     let now = states.function(object, name);
     if now.on { now.value } else { f32::NAN }
 }
@@ -1106,6 +1120,7 @@ impl SceneSound {
         }
         let speeds = self.clip_speeds(ctx, view);
         self.clip_cues(view, frame_audition, &step, began, events);
+        self.tick_markers(view, began, step.end_time(), events);
         events.sort();
 
         let mut tick = SceneTick {
@@ -1549,6 +1564,95 @@ impl SceneSound {
     }
 }
 
+impl SceneSound {
+    /// Halo 2: the markers of each owner a sound or an effect cue of this
+    /// step names, as each tick such a cue fires on began, for the ticks that
+    /// began inside the step (`TickMarkers`; the sound world holds the pose
+    /// the step began with itself). MCC Halo 2 Sapien plays a clip's frame
+    /// events while the object updates, before its node matrices are
+    /// written (`game_update` 0x5E9AB0: 0x9D9890 at 0x5E9D02, then the
+    /// matrices at 0x5E9D21; the key event callback 0x9C67B0 reads the
+    /// marker through 0x9C5970), so a cue reads the pose of the tick before
+    /// its own. Our objects stand at the step's end; the owner's clip is
+    /// posed again where its play head stood as the tick began
+    /// ([`ObjectStates::marker_at_clip_time`]), and the clips of the objects
+    /// it hangs from with it ([`ObjectStates::marker_at_clip_times`]): Halo 2
+    /// writes no node matrices before every object has updated. Only owners
+    /// whose cues fire in the step.
+    fn tick_markers(&self, view: &SoundView<'_>, began: TickTime, end: TickTime, events: &mut StepEvents) {
+        let Some(drawn) = self.drawn.as_ref().filter(|drawn| drawn.plan.game == GameId::Halo2) else { return };
+        let cued = events.events.iter().filter(|event| matches!(event.kind, StepEventKind::AnimationCue { table: AnimationCueTable::Sound | AnimationCueTable::Effect, .. }));
+        let mut wanted: Vec<(ObjectIndex, Tick)> = cued.filter_map(|event| Some((event.owner?, event.at.tick))).filter(|(_, tick)| TickTime::at(*tick) > began).collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let same_table = Arc::ptr_eq(&drawn.objects, view.states.objects());
+        for (object, tick) in wanted {
+            // As `Drawn::poses`: another object of the row has other markers.
+            if object.at() >= view.states.len() || !(same_table || same_forms(&drawn.objects, view.states.objects(), object)) || !view.states.row(object).shown {
+                continue;
+            }
+            let Some(clip) = self.clip_of(view, object) else { continue };
+            let Some(time) = clip_time_at(clip, began, end, TickTime::at(tick)) else { continue };
+            let Some((_, planned)) = drawn.plan.owner(SourceOwner::Object(object)) else { continue };
+            // Every object of the family as the tick began: a parent's clip
+            // put back too, so an owner on a moving parent stands where the
+            // parent stood (`ObjectStates::marker_at_clip_times`).
+            let time_of = |other: ObjectIndex| {
+                if other == object {
+                    return Some(time);
+                }
+                self.clip_of(view, other).and_then(|clip| clip_time_at(clip, began, end, TickTime::at(tick)))
+            };
+            let listed = planned.markers.iter().enumerate().filter_map(|(position, marker)| Some((position as u16, marker.at.as_ref()?)));
+            let markers: Option<Vec<(u16, [f32; 12])>> = listed
+                .map(|(position, at)| {
+                    if at.object == object {
+                        view.states.marker_at_clip_time(at, time)?;
+                    }
+                    Some((position, view.states.marker_at_clip_times(at, &time_of)))
+                })
+                .collect();
+            if let Some(markers) = markers.filter(|markers| !markers.is_empty()) {
+                events.tick_markers.push(TickMarkers { owner: object, tick, markers });
+            }
+        }
+    }
+
+    /// The clip `object` played over this step: the card's, else the object
+    /// page's. A scrub has no play head between its two ends.
+    fn clip_of<'s>(&'s self, view: &'s SoundView<'_>, object: ObjectIndex) -> Option<&'s HeardClip> {
+        if let Some(audition) = self.clips.get(&object) {
+            return match (&audition.heard, &audition.stage) {
+                (Some(heard), Stage::Playing(..)) => Some(heard),
+                _ => None,
+            };
+        }
+        view.clips.iter().find(|(of, _)| *of == object).and_then(|(_, motion)| match motion {
+            ClipMotion::Played(heard) => Some(heard),
+            ClipMotion::None | ClipMotion::Scrubbed(_) => None,
+        })
+    }
+}
+
+/// Seconds into `clip` where its play head stood at `moment` of the step from
+/// `start` to `end`, over which it went from `clip.from` to `clip.to`: the
+/// inverse of [`frame_moment`], wrapped as the clip wraps. `None` for a step
+/// without time or a clip without frames.
+fn clip_time_at(clip: &HeardClip, start: TickTime, end: TickTime, moment: TickTime) -> Option<f64> {
+    let (a, b) = (start.as_ticks(), end.as_ticks());
+    if b <= a || clip.frame_count <= 0.0 {
+        return None;
+    }
+    let share = ((moment.as_ticks() - a) / (b - a)).clamp(0.0, 1.0);
+    let (from, to) = (f64::from(clip.from), f64::from(clip.to));
+    let travelled = from + share * (to - from);
+    // Backward the clip stood at `to - (travelled - from)`.
+    let frame = if clip.reverse { from + to - travelled } else { travelled };
+    let (count, loop_frame) = (f64::from(clip.frame_count), f64::from(clip.loop_frame));
+    let frame = if loop_frame < count && frame >= count { loop_frame + (frame - loop_frame) % (count - loop_frame) } else { frame.clamp(0.0, (count - 1.0).max(0.0)) };
+    Some(frame / f64::from(AUTHORED_TICK_RATE))
+}
+
 /// The root's speed over the frames `heard` passed. A clip that runs backward
 /// has none the game would know.
 fn ground_speed(pose: &ClipPose, heard: &HeardClip) -> Option<f32> {
@@ -1671,6 +1775,9 @@ impl Crossing<'_> {
 }
 
 #[cfg(test)]
+mod engine_kit_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1712,6 +1819,31 @@ mod tests {
 
     /// Several pieces of one frame are one step; a jump in their middle leaves
     /// what follows it.
+    /// Halo 2: a cue of a later tick of a step reads the pose its tick
+    /// began with. The play head there is as far through the clip's travel
+    /// as the tick's start is through the step (`frame_moment` the other way
+    /// round), never past the cue it fires, and wrapped as the clip wraps.
+    #[test]
+    fn a_tick_inside_a_step_finds_the_play_head_it_began_with() {
+        let clip = |from: f32, to: f32, looping: bool| HeardClip { name: String::new(), from, to, frame_count: 10.0, loop_frame: if looping { 2.0 } else { 10.0 }, reverse: false, ended: false };
+        let (start, end) = (TickTime::at(Tick(0)), TickTime::at(Tick(6)));
+        let frame = |clip: &HeardClip, tick: u64| clip_time_at(clip, start, end, TickTime::at(Tick(tick))).map(|time| time * f64::from(AUTHORED_TICK_RATE));
+        let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1e-6);
+        // A cue at frame 6.2 of a travel from 4 to 7 fires in tick 4, which
+        // began at frame 6.
+        let travel = clip(4.0, 7.0, false);
+        assert_eq!(frame_moment(start, end, 4.0, 7.0, 6.2).tick, Tick(4));
+        assert!(near(frame(&travel, 4), 6.0), "{:?}", frame(&travel, 4));
+        // From 8 to 11 of ten frames: a looping clip is at its loop frame,
+        // one that does not loop stands on its last.
+        assert!(near(frame(&clip(8.0, 11.0, true), 4), 2.0), "{:?}", frame(&clip(8.0, 11.0, true), 4));
+        assert!(near(frame(&clip(8.0, 11.0, false), 6), 9.0));
+        // Backward the clip went from 7 down to 4.
+        let back = HeardClip { reverse: true, ..clip(4.0, 7.0, false) };
+        assert!(near(frame(&back, 4), 5.0));
+        assert_eq!(clip_time_at(&travel, start, start, start), None, "a step without time");
+    }
+
     #[test]
     fn the_pieces_of_a_frame_are_one_step() {
         let mut timeline = Timeline::default();

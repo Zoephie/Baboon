@@ -1212,6 +1212,7 @@ mod tests {
             transient: false,
             view_formats: false,
             uniform_limit: 65536,
+            max_volume: 2048,
         };
         let mut state = ViewState::new(pane.id(), owner, world);
         pane.frame = Some(world.view_frame(&mut state, &input, &caps));

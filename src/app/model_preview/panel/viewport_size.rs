@@ -179,7 +179,10 @@ impl ObjectView<'_> {
             let trigger = self.state.ce.take_trigger(world, can_fire).map(|(key, rate)| {
                 (key, self.state.inputs.firing.insert(key, rate))
             });
-            feed(Arc::make_mut(&mut shown.world.objects), self.state, &moments);
+            let objects = Arc::make_mut(&mut shown.world.objects);
+            // Halo CE's triggers ask who holds the weapon.
+            objects.set_player_controlled(crate::app::audio::scene::prefs(&ctx).player_controlled);
+            feed(objects, self.state, &moments);
             if let Some((key, before)) = trigger {
                 match before {
                     Some(rate) => self.state.inputs.firing.insert(key, rate),
@@ -492,7 +495,7 @@ fn material_overlay(
             overlay.revision = revision | (1 << 63);
             let mut fill = tint.to_srgba_unmultiplied();
             fill[3] = 88;
-            overlay.meshes.push(OverlayMesh { what: OverlaySource::Instances(parts.clone()), fill, edge: None, depth_test: true });
+            overlay.highlight = Some(highlight_mesh(parts.clone(), fill));
             Arc::new(overlay)
         }
     };
@@ -506,6 +509,16 @@ fn material_overlay(
         overlay: Arc::clone(&overlay),
     });
     overlay
+}
+
+/// The Material Editor highlight's edges.
+const HIGHLIGHT_EDGE: [u8; 4] = [255, 255, 255, 255];
+
+/// The overlay mesh that lights `parts` for the Material Editor: on a depth
+/// of its own, with white edges, so that the material shows whole, parts that
+/// others hide included (the tyre core inside the Reach Warthog's rubber).
+fn highlight_mesh(parts: Vec<(u32, PartChoice)>, fill: [u8; 4]) -> OverlayMesh {
+    OverlayMesh { what: OverlaySource::Instances(parts), fill, edge: Some(HIGHLIGHT_EDGE), depth_test: false }
 }
 
 /// What the footer says of the object's size.
@@ -825,6 +838,138 @@ mod tests {
 
     use super::*;
 
+    /// The Material Editor's hover lights its material whole, through what
+    /// hides it, and outlines it.
+    #[test]
+    fn the_highlight_has_a_depth_of_its_own_and_edges() {
+        let mesh = highlight_mesh(vec![(0, PartChoice::All)], [255, 176, 32, 88]);
+        assert!(!mesh.depth_test, "the highlight is not hidden by the picture's depth");
+        assert_eq!(mesh.edge, Some([255, 255, 255, 255]));
+        assert_eq!(mesh.fill, [255, 176, 32, 88]);
+    }
+
+    /// Hovering a material changes the picture where that material draws and
+    /// nowhere else, in the tint with white edges, whatever stands before it:
+    /// on the dark page and the light one, under Game Shaders, where the
+    /// Materials card is: the plain look does not keep which shader a material
+    /// came from. Where the material draws is taken from the model drawn with every other shader's parts left out.
+    /// Each model skips without its game's kit or a GPU.
+    #[test]
+    fn the_highlight_lights_its_material_and_nothing_else() {
+        use blam_render::harness::world_shot::WorldShot;
+        use blam_render::main::preview_load::LoadOptions;
+
+        use crate::app::model_preview::material_editor::EditorMaterial;
+        use crate::app::model_preview::state::ModelShading;
+
+        const SIZE: [u32; 2] = [640, 480];
+        const TINT: egui::Color32 = egui::Color32::from_rgb(255, 176, 32);
+        /// The edges are lines, which can fall a pixel or two past a part's
+        /// silhouette.
+        const EDGE: usize = 2;
+        // The material lit, by the end of its path; empty for the largest of the opened object.
+        // The Reach Warthog's tyre core sits inside its rubber.
+        type Lit = (GameId, (&'static [u8; 4], &'static str), &'static str);
+        let models: [Lit; 6] = [
+            (GameId::HaloCe, (b"bipd", r"characters\cyborg\cyborg"), ""),
+            (GameId::Halo2, (b"bipd", r"objects\characters\masterchief\masterchief"), ""),
+            (GameId::Halo3, (b"bipd", r"objects\characters\masterchief\masterchief"), ""),
+            (GameId::HaloReach, (b"bipd", r"objects\characters\spartans\spartans"), ""),
+            (GameId::HaloReach, (b"vehi", r"objects\vehicles\human\warthog\warthog"), "warthog_tire"),
+            (GameId::Halo4, (b"bipd", r"objects\characters\storm_masterchief\storm_masterchief"), ""),
+        ];
+        let differs = |a: &[u8], b: &[u8]| -> Vec<bool> {
+            a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).map(|(a, b)| a[..3] != b[..3]).collect()
+        };
+        let grown = |mask: &[bool]| -> Vec<bool> {
+            let [width, height] = SIZE.map(|edge| edge as usize);
+            let near = |at: usize, end: usize| at.saturating_sub(EDGE)..=(at + EDGE).min(end - 1);
+            (0..mask.len()).map(|at| near(at / width, height).any(|y| near(at % width, width).any(|x| mask[y * width + x]))).collect()
+        };
+        for (game, tag, material) in models {
+            let mut state = ModelPreviewState::default();
+            state.set_shading(ModelShading::GameShaders);
+            let options = LoadOptions { game_shaders: state.game_shaders, ..LoadOptions::default() };
+            let Some(mut shot) = WorldShot::object_with(game, tag, options) else { continue };
+            let view = shot.opening_camera().view(GameRules::of(Some(game)).camera, SIZE);
+            let studio = |state: &ModelPreviewState, visuals: &egui::Visuals| {
+                Some(Arc::new(studio_input(state, &ViewportPrefs::default(), Some(game), visuals)))
+            };
+            let mut input = shot.input(view);
+            input.studio = studio(&state, &egui::Visuals::dark());
+            let frame = shot.frame(&input);
+            let (key, footprint) = {
+                let world = &shot.preview.world;
+                let materials = editor_materials_of(&shot.preview);
+                // How many corners of the opened object the highlight takes.
+                let extent = |listed: &EditorMaterial| -> u32 {
+                    let lit = highlighted_parts(world, listed, &frame);
+                    lit.iter().filter(|(slot, _)| world.instances.get(*slot).object == Some(ObjectIndex(0))).map(|(slot, choice)| {
+                        let parts = &world.assets.meshes[world.instances.get(*slot).mesh.0 as usize].desc.parts;
+                        (0..=u16::MAX).zip(parts).filter(|(at, _)| match choice {
+                            PartChoice::All => true,
+                            PartChoice::Some(parts) => parts.contains(at),
+                            PartChoice::None => false,
+                        }).map(|(_, part)| part.index_count).sum::<u32>()
+                    }).sum()
+                };
+                let named = materials.iter().filter(|listed| !listed.overlay && listed.path.to_ascii_lowercase().ends_with(material));
+                let picked = named.max_by_key(|listed| extent(listed)).filter(|listed| extent(listed) > 0);
+                let key = picked.unwrap_or_else(|| panic!("{game:?} {}: no material to light", tag.1)).key.clone();
+                let of_key = |part: &MeshPart| {
+                    let origin = world.assets.materials.get(part.material.0 as usize).and_then(|entry| entry.origin.as_ref());
+                    origin.is_some_and(|origin| MaterialKey::new(origin.shader.group, origin.shader.name.as_str()) == key)
+                };
+                let set = &frame.visible.set;
+                let mut own: Vec<(u32, Arc<[u16]>)> = Vec::new();
+                for &(slot, _) in &set.instances {
+                    let instance = world.instances.get(slot);
+                    let shown = |at: u16| match (set.parts_of(slot), &instance.parts) {
+                        (Some(parts), _) | (None, PartChoice::Some(parts)) => parts.contains(&at),
+                        (None, PartChoice::All) => true,
+                        (None, PartChoice::None) => false,
+                    };
+                    let parts = &world.assets.meshes[instance.mesh.0 as usize].desc.parts;
+                    own.push((slot, (0..=u16::MAX).zip(parts).filter(|(at, part)| shown(*at) && of_key(part)).map(|(at, _)| at).collect()));
+                }
+                own.sort_by_key(|(slot, _)| *slot);
+                // Solid colors every pixel it covers; the material's own
+                // shading can match the page.
+                let mut solid = ModelPreviewState::default();
+                solid.set_shading(ModelShading::Solid);
+                let mut alone = shot.input(view);
+                alone.studio = studio(&solid, &egui::Visuals::dark());
+                let only_own = shot.draw_changed(&alone, |frame| Arc::make_mut(&mut frame.visible).set.parts = own).ldr;
+                let empty = shot.draw_changed(&alone, |frame| Arc::make_mut(&mut frame.visible).set.instances.clear()).ldr;
+                (key, grown(&differs(&only_own, &empty)))
+            };
+            let lights = material_overlay(&mut None, &shot.preview, &key, &frame, Arc::default(), TINT, 1);
+            for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+                let label = format!("{game:?} {} {} shaders {} dark {}", tag.1, key.path, state.game_shaders, visuals.dark_mode);
+                let mut plain = shot.input(view);
+                plain.studio = studio(&state, &visuals);
+                let mut lit = shot.input(view);
+                lit.studio = studio(&state, &visuals);
+                lit.overlay = Arc::clone(&lights);
+                let (plain, lit) = (shot.draw(&plain).ldr, shot.draw(&lit).ldr);
+
+                let mask = differs(&plain, &lit);
+                let changed = mask.iter().filter(|&&changed| changed).count();
+                let outside = mask.iter().zip(&footprint).filter(|(changed, inside)| **changed && !**inside).count();
+                let lit_pixels = || lit.as_chunks::<4>().0.iter().zip(&mask).filter(|(_, changed)| **changed).map(|(pixel, _)| pixel);
+                let is_edge = |pixel: &[u8; 4]| pixel[..3].iter().all(|&channel| channel >= 240);
+                let is_tinted = |pixel: &[u8; 4]| pixel[0] > pixel[2];
+                let tinted = lit_pixels().filter(|pixel| is_tinted(pixel) || is_edge(pixel)).count();
+                let fill = lit_pixels().filter(|pixel| is_tinted(pixel) && !is_edge(pixel)).count();
+                eprintln!("{label}: {changed} lit, {outside} outside its material, {tinted} tinted, {fill} fill");
+                assert!(changed > 200, "{label}: the highlight changed {changed} pixels");
+                assert!(outside * 50 < changed, "{label}: {outside} of {changed} lit pixels are not its material's");
+                assert!(tinted * 10 > changed * 9, "{label}: {tinted} of {changed} lit pixels are the tint or its edges");
+                assert!(fill * 5 > changed, "{label}: only {fill} of {changed} lit pixels are fill");
+            }
+        }
+    }
+
     #[test]
     fn a_deliberate_clip_deadline_is_paced_without_raising_the_stall_cap() {
         assert_eq!(object_interval(None, None), None);
@@ -895,5 +1040,109 @@ mod tests {
         assert_eq!(page(&state), DecoratorPage { fade: 1.0, sway: 1.0, level: Some(2) });
         (state.decorator_layout.fade, state.decorator_layout.sway) = (true, false);
         assert_eq!(page(&state), DecoratorPage { fade: 1.0, sway: 0.0, level: None });
+    }
+
+    /// One switch of the View and shading menus on a kit object of a game it applies to: what is set before either picture, and
+    /// the flip.
+    struct Toggle {
+        toggle: &'static str,
+        game: GameId,
+        tag: (&'static [u8; 4], &'static str),
+        setup: fn(&mut ModelPreviewState, &mut ViewportPrefs),
+        flip: fn(&mut ModelPreviewState, &mut ViewportPrefs),
+    }
+
+    /// Each switch that reaches the renderer through the page's studio input changes the picture of an object it applies to, and
+    /// the same input drawn twice does not. The object is loaded as the page's state after the case's setup asks: the shadings,
+    /// the wireframe and back faces are the plain look's (Game Shaders off, the page's default), the rest the game's. Not here: the grid, which is a helper of the overlay
+    /// (`viewport::tests::hiding_a_helper_changes_the_overlay_once_and_keeps_the_grid`); the projection and the layers, which the
+    /// camera and the view input carry, not the studio. Each case skips without its game's kit or a GPU.
+    #[test]
+    fn every_view_toggle_changes_the_wgpu_picture() {
+        use crate::app::model_preview::state::{ModelPreviewBackground, ModelShading};
+        use blam_render::harness::world_shot::WorldShot;
+        use blam_render::main::preview_load::LoadOptions;
+
+        /// The fewest pixels a switch must change.
+        const MIN_CHANGED: usize = 200;
+        const SIZE: [u32; 2] = [320, 240];
+        const CHIEF: &str = r"objects\characters\masterchief\masterchief";
+        type Flip = fn(&mut ModelPreviewState, &mut ViewportPrefs);
+        fn nothing(_: &mut ModelPreviewState, _: &mut ViewportPrefs) {}
+        fn game_shaders(state: &mut ModelPreviewState, _: &mut ViewportPrefs) {
+            state.set_shading(ModelShading::GameShaders);
+        }
+        // A switch of the plain look, which the page opens in.
+        fn plain(toggle: &'static str, game: GameId, tag: (&'static [u8; 4], &'static str), flip: Flip) -> Toggle {
+            Toggle { toggle, game, tag, setup: nothing, flip }
+        }
+        // A switch of the game's draw: Game Shaders on.
+        fn toggle(toggle: &'static str, game: GameId, tag: (&'static [u8; 4], &'static str), flip: Flip) -> Toggle {
+            Toggle { toggle, game, tag, setup: game_shaders, flip }
+        }
+        let cases = [
+            plain("Shading: Solid", GameId::Halo3, (b"bipd", CHIEF), |state, _| {
+                state.set_shading(ModelShading::Solid);
+            }),
+            plain("Shading: Wireframe", GameId::Halo3, (b"bipd", CHIEF), |state, _| {
+                state.set_shading(ModelShading::Wireframe);
+            }),
+            plain("Wireframe", GameId::Halo3, (b"bipd", CHIEF), |state, _| {
+                let on = state.wireframe_overlay();
+                state.set_wireframe_overlay(!on);
+            }),
+            // The wireframe shading has no fill to hide the far side: its back edges draw only with Render Backfaces on.
+            Toggle {
+                setup: |state, _| {
+                    state.set_shading(ModelShading::Wireframe);
+                },
+                ..plain("Render Backfaces", GameId::Halo3, (b"bipd", CHIEF), |state, _| state.show_backfaces = !state.show_backfaces)
+            },
+            toggle("Default Lights", GameId::Halo2, (b"bipd", CHIEF), |state, _| state.default_lights = !state.default_lights),
+            toggle("PRT", GameId::Halo3, (b"bipd", CHIEF), |state, _| state.prt = !state.prt),
+            // Taken only with Default Lights off, which place the lights themselves.
+            toggle("Light Follows Camera", GameId::Halo2, (b"bipd", CHIEF), |state, _| {
+                state.default_lights = false;
+                state.light_follows_camera = !state.light_follows_camera;
+            }),
+            toggle("Active Camo", GameId::HaloCe, (b"bipd", r"characters\cyborg\cyborg"), |state, _| state.active_camo = !state.active_camo),
+            toggle("Bloom", GameId::Halo3, (b"bipd", CHIEF), |state, _| state.bloom = !state.bloom),
+            toggle("Self Shadow", GameId::Halo3, (b"bipd", CHIEF), |state, _| state.self_shadow = !state.self_shadow),
+            toggle("Background Color: White", GameId::Halo3, (b"bipd", CHIEF), |_, prefs| prefs.background = ModelPreviewBackground::White),
+            toggle("Background Color: Green Screen", GameId::Halo3, (b"bipd", CHIEF), |_, prefs| {
+                prefs.background = ModelPreviewBackground::GreenScreen;
+            }),
+            toggle("Imposter", GameId::HaloReach, (b"vehi", r"objects\vehicles\covenant\banshee\banshee"), |state, _| {
+                state.show_imposter = !state.show_imposter;
+            }),
+        ];
+        let changed = |a: &[u8], b: &[u8]| a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(a, b)| a[..3] != b[..3]).count();
+        let mut failures = Vec::new();
+        for case in &cases {
+            let mut state = ModelPreviewState::default();
+            let mut prefs = ViewportPrefs::default();
+            (case.setup)(&mut state, &mut prefs);
+            let options = LoadOptions { game_shaders: state.game_shaders, ..LoadOptions::default() };
+            let Some(mut shot) = WorldShot::object_with(case.game, case.tag, options) else { continue };
+            let view = shot.opening_camera().view(GameRules::of(Some(case.game)).camera, SIZE);
+            let mut picture = |state: &ModelPreviewState, prefs: &ViewportPrefs| {
+                let mut input = shot.input(view);
+                input.studio = Some(Arc::new(studio_input(state, prefs, Some(case.game), &egui::Visuals::dark())));
+                shot.draw(&input).ldr
+            };
+            let before = picture(&state, &prefs);
+            let again = picture(&state, &prefs);
+            (case.flip)(&mut state, &mut prefs);
+            let after = picture(&state, &prefs);
+            let (noise, toggled) = (changed(&before, &again), changed(&before, &after));
+            eprintln!("{} ({:?}): {toggled} pixels changed; {noise} drawn again", case.toggle, case.game);
+            if noise != 0 {
+                failures.push(format!("{}: the same input drew {noise} pixels differently", case.toggle));
+            }
+            if toggled < MIN_CHANGED {
+                failures.push(format!("{}: the switch changed {toggled} pixels", case.toggle));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

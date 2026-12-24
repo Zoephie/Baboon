@@ -4,10 +4,12 @@
 use std::sync::Arc;
 
 use blam_render::main::preview_load::{ForeignModel, LoadOptions, ObjectRequest, VideoSettings};
-use blam_sim::decorators::decorator_placement_reach::Layout;
+use blam_sim::decorators::decorator_placement_reach::{Layout, TypeSet};
+use blam_sim::decorators::decorator_set_patch::DECORATOR_SET_GROUP;
 use blam_sim::objects::object_placement::{ObjectIndex, ObjectPicks};
 use blam_sim::tag_files::object_load::ObjectLoadSettings;
 use blam_tags::TagKey;
+use blam_tags::game::GameId;
 use blam_tags_definitions::runtime::TagReference;
 
 use crate::app::TagSource;
@@ -26,8 +28,8 @@ pub(in crate::app) struct ObjectChoices {
     pub(in crate::app) options: LoadOptions,
     /// Variant, held weapons, level of detail.
     pub(in crate::app) picks: ObjectPicks,
-    /// How a decorator set's patch is filled. How it moves and fades is no
-    /// part of a load: `fade`, `sway` and `level` are the defaults here.
+    /// How a decorator set's patch is filled, and what of its cards the load
+    /// reads ([`decorators_to_load`]). The sway is no part of a load.
     pub(in crate::app) decorators: Layout,
     /// Campaign Evolved: its highest detail.
     pub(in crate::app) high_detail: bool,
@@ -47,7 +49,7 @@ pub(in crate::app) enum LoadNeed {
 impl ObjectChoices {
     pub(in crate::app) fn of(state: &ModelPreviewState) -> Self {
         let held = |weapon: &str| TagReference { group: Some(WEAPON), path: weapon.to_owned() };
-        let Layout { size, count, seed, light, .. } = state.decorator_layout;
+        let game = state.shown().and_then(|shown| shown.world.assets.game);
         Self {
             options: LoadOptions { game_shaders: state.game_shaders, video: VideoSettings::default() },
             picks: ObjectPicks {
@@ -59,7 +61,7 @@ impl ObjectChoices {
                 equipment: None,
                 detail_level: state.detail_level,
             },
-            decorators: Layout { size, count, seed, light, ..Layout::default() },
+            decorators: decorators_to_load(state.decorator_layout, game, state.game_shaders, hidden_types(state)),
             high_detail: state.campaign_evolved.high_detail,
         }
     }
@@ -87,6 +89,51 @@ impl ObjectChoices {
             LoadNeed::Nothing
         }
     }
+}
+
+/// What of the decorator cards (`layout`) a load of `game` reads; the rest
+/// is drawn by the page or by no one, and stays as it starts so that a change
+/// of it asks for no load.
+/// - The patch: size, count, seed and light, always.
+/// - Fade with distance: Halo CE's and Halo 2's game draw bakes their types'
+///   fades in at load (`structure_detail_objects_halo1::object`,
+///   `decorators_halo2::faded`); the later games fade while drawing, by the
+///   page's level (`viewport_size::studio_input`).
+/// - The level: the plain model, Game Shaders off, is laid out at one level
+///   (`decorator_set_patch::decorator_set_object`); the game's draw picks it
+///   while drawing.
+/// - The types the Types card hides: the game's draw from Halo 3 on packs
+///   only the others (`decorator_placement_reach::shown_placements`); the
+///   plain model hides them by region, as any model's permutations.
+pub(in crate::app) fn decorators_to_load(layout: Layout, game: Option<GameId>, game_shaders: bool, hidden: TypeSet) -> Layout {
+    let Layout { size, count, seed, light, fade, level, .. } = layout;
+    let classic = matches!(game, Some(GameId::HaloCe | GameId::Halo2));
+    Layout {
+        size,
+        count,
+        seed,
+        light,
+        fade: fade && game_shaders && classic,
+        level: if game_shaders { 0 } else { level },
+        hidden: if game_shaders && !classic { hidden } else { TypeSet::default() },
+        ..Layout::default()
+    }
+}
+
+/// The types of an opened decorator set that the Types card hides: the
+/// regions of its plain model, one for each type in order
+/// (`decorator_set_model::bake_placements`), that are picked off.
+fn hidden_types(state: &ModelPreviewState) -> TypeSet {
+    let mut hidden = TypeSet::default();
+    let set = u32::from_be_bytes(DECORATOR_SET_GROUP);
+    let mesh = state.loaded_object().and_then(|object| object.mesh.as_deref());
+    let Some(mesh) = mesh.filter(|mesh| mesh.materials.first().is_some_and(|material| material.shader_group == set)) else { return hidden };
+    for (index, region) in mesh.regions.iter().enumerate() {
+        if state.region_selections.get(&region.name).is_some_and(|pick| !pick.enabled) {
+            hidden.insert(index);
+        }
+    }
+    hidden
 }
 
 /// The variant to load the object with. The rows of an object that is loaded

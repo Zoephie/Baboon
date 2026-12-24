@@ -1,16 +1,14 @@
 //! Scenario markers and volumes. Their live poses come from the editor.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use blam_render::render::old_render_debug::{Marker, MarkerModel, basis, draw, marker_model};
+use blam_render::render::old_render_debug::{Marker, basis, draw};
 use blam_render::render::render_debug::{OverlayMesh, OverlaySource};
 use blam_sim::scenario::scenario_subjects::{SubjectBlockId, SubjectElement, SubjectOrientation, SubjectRef, SubjectShape};
-use blam_sim::tag_files::Tags;
 use blam_tags::game::{GameId, GameSet};
 use blam_tags::math::matrix_math::frame;
 
-use super::{CARD_CINEMATICS, CARD_COMMENTS, CARD_NETGAME, CARD_VOLUMES, LabelRole, MARKER_HALF, OverlayCx, OverlayKey, OverlayKind, OverlayOut, OverlayTab, ai};
+use super::{CARD_CINEMATICS, CARD_COMMENTS, CARD_NETGAME, CARD_VOLUMES, LabelRole, OverlayCx, OverlayKey, OverlayKind, OverlayOut, OverlayTab};
 use crate::app::model_preview::next::host::sidebar::CardId;
 
 pub const PLAYER_STARTS: OverlayKey = OverlayKey("player_starts");
@@ -48,21 +46,6 @@ pub const KINDS: &[OverlayKind] = &[
     kind(COMMENTS, "Comments", CARD_COMMENTS, GameSet::ALL, true, |tab, cx, out| build(Marker::Comment, tab, cx, out)),
 ];
 
-pub(super) struct MarkerModels {
-    normal: Option<Arc<MarkerModel>>,
-    movement: Option<Arc<MarkerModel>>,
-    pub note: Option<String>,
-}
-
-impl MarkerModels {
-    pub(super) fn load(tags: &Tags) -> Self {
-        let normal = marker_model(tags, "normal");
-        let movement = marker_model(tags, "move");
-        let note = tags.report().notes().first().map(ToString::to_string);
-        Self { normal, movement, note }
-    }
-}
-
 const WORLD_AXES: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 fn build(marker: Marker, tab: &OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
@@ -90,79 +73,28 @@ fn build(marker: Marker, tab: &OverlayTab, cx: &OverlayCx<'_>, out: &mut Overlay
         }
         if cx.game == GameId::HaloCe {
             match marker {
-                // CE Sapien 0x4548B0: the angles turn its marker, not a camera frame.
-                Marker::CameraPoint => {
-                    row.lines.vertices.clear();
-                    if tab.reads.markers.data.as_ref().is_none_or(|models| models.normal.is_none()) {
-                        row.lines.cross(element.position.to_array(), MARKER_HALF, marker.color());
-                    }
-                }
-                Marker::TriggerVolume => {
-                    row.lines.vertices.clear();
-                    if tab.reads.markers.data.as_ref().is_none_or(|models| models.normal.is_none()) {
-                        row.lines.cross(element.position.to_array(), MARKER_HALF, marker.color());
-                    }
-                }
+                // Its filled faces alone ([`meshes`]).
+                Marker::TriggerVolume => row.lines.vertices.clear(),
                 Marker::CutsceneFlag => {
                     for label in &mut row.labels {
                         label.color = [99, 148, 237, 255];
                     }
                 }
                 Marker::PlayerStart | Marker::NetgameFlag | Marker::NetgameEquipment | Marker::RespawnZone
-                | Marker::InitialSpawnZone | Marker::NamedVolume | Marker::Decal | Marker::Comment => {}
+                | Marker::InitialSpawnZone | Marker::NamedVolume | Marker::Decal | Marker::Comment | Marker::CameraPoint => {}
             }
         }
         out.extend(row);
     }
 }
 
-fn model_block(key: OverlayKey) -> Option<SubjectBlockId> {
-    Some(match key {
-        PLAYER_STARTS => SubjectBlockId::PlayerStartingLocation,
-        NETGAME_FLAGS => SubjectBlockId::NetgameFlag,
-        NETGAME_EQUIPMENT => SubjectBlockId::NetgameEquipment,
-        TRIGGER_VOLUMES => SubjectBlockId::TriggerVolume,
-        CUTSCENE_FLAGS => SubjectBlockId::CutsceneFlag,
-        CAMERA_POINTS => SubjectBlockId::CutsceneCameraPoint,
-        DECALS => SubjectBlockId::Decal,
-        COMMENTS => SubjectBlockId::Comment,
-        key if key == ai::MOVE_POSITIONS.key => SubjectBlockId::EncounterSquadMovePosition,
-        key if key == ai::SQUADS.key => SubjectBlockId::EncounterSquadStartingLocation,
-        key if key == ai::FAKE_STARTS.key => SubjectBlockId::EncounterPlayerStartingLocation,
-        key if key == ai::COMMAND_LISTS.key => SubjectBlockId::CommandListPoint,
-        _ => return None,
-    })
-}
-
-pub(super) fn uses_model(key: OverlayKey) -> bool {
-    model_block(key).is_some()
-}
-
-// CE Sapien 0x8F84F8. The firing groups use the same palette as the squads.
+// CE Sapien 0x8F84F8. The firing groups' colors.
 pub(super) const CE_COLORS: [[u8; 3]; 16] = [
     [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0],
     [255, 0, 255], [0, 255, 255], [255, 128, 0], [0, 255, 128],
     [128, 0, 255], [255, 255, 128], [255, 128, 255], [128, 255, 255],
     [255, 64, 128], [128, 255, 64], [64, 128, 255], [255, 64, 191],
 ];
-
-fn base_color(tab: &OverlayTab, id: SubjectBlockId, element: &SubjectElement) -> [u8; 3] {
-    let squad = match element.index.as_slice() {
-        &[encounter, squad, ..] if tab.encounter.encounter == Some(encounter) => Some(squad as usize),
-        _ => None,
-    };
-    match id {
-        SubjectBlockId::CommandListPoint => [0, 255, 0],
-        SubjectBlockId::EncounterPlayerStartingLocation => [0, 0, 255],
-        SubjectBlockId::EncounterSquadMovePosition => squad.map_or([255, 105, 179], |squad| CE_COLORS[squad % 16]),
-        SubjectBlockId::EncounterSquadStartingLocation => squad.map_or([255, 105, 179], |squad| {
-            let subject = SubjectRef::element(element.source, id, element.index);
-            let on_easy = tab.reads.scenario.data.as_ref().is_some_and(|data| data.easy_starts.contains(&subject));
-            CE_COLORS[(squad + if on_easy { 0 } else { 8 }) % 16]
-        }),
-        _ => [255, 105, 179],
-    }
-}
 
 fn model_frame(element: &SubjectElement) -> [f32; 12] {
     let origin = element.position.to_array();
@@ -176,50 +108,23 @@ fn model_frame(element: &SubjectElement) -> [f32; 12] {
     frame(axes.unwrap_or(WORLD_AXES), origin, 1.0)
 }
 
-pub(super) fn meshes(tab: &OverlayTab, cx: &OverlayCx<'_>, key: OverlayKey, out: &mut OverlayOut) -> Vec<OverlayMesh> {
-    let Some(block) = model_block(key).filter(|_| cx.game == GameId::HaloCe) else { return Vec::new() };
-    let movement = block == SubjectBlockId::EncounterSquadMovePosition;
-    let model = tab.reads.markers.data.as_ref().and_then(|models| (if movement { &models.movement } else { &models.normal }).as_ref());
+/// The faces of Halo CE's trigger volumes. Every other marker of Halo CE is
+/// drawn with lines, as in the other games.
+pub(super) fn meshes(cx: &OverlayCx<'_>, key: OverlayKey) -> Vec<OverlayMesh> {
+    if cx.game != GameId::HaloCe || key != TRIGGER_VOLUMES {
+        return Vec::new();
+    }
+    let block = SubjectBlockId::TriggerVolume;
     // CE Sapien 0x48C230 draws the six faces, with no lines on the edges.
-    let mut volumes = Vec::new();
-    let mut transforms = BTreeMap::<[u8; 4], Vec<[f32; 12]>>::new();
-    for element in cx.elements(block) {
-        let subject = SubjectRef::element(element.source, block, element.index);
-        if cx.hides(&subject) {
-            continue;
+    cx.elements(block).iter().filter_map(|element| {
+        if cx.hides(&SubjectRef::element(element.source, block, element.index)) {
+            return None;
         }
         let posed = cx.placed_element(block, element);
         let element = posed.as_ref().unwrap_or(element);
-        if block == SubjectBlockId::TriggerVolume
-            && let SubjectShape::OrientedBox { extents } = element.shape
-        {
-            volumes.push(trigger_volume(model_frame(element), extents.to_array()));
-        }
-        if model.is_some() {
-            // CE Sapien 0x432571 applies the tint after its base map.
-            let scale = if cx.hover == Some(subject) { 1.0 } else if cx.selection.contains(&subject) { 0.75 } else { 0.6 };
-            let [r, g, b] = base_color(tab, block, element).map(|channel| (f32::from(channel) * scale).round() as u8);
-            transforms.entry([r, g, b, 255]).or_default().push(model_frame(element));
-        }
-    }
-    if let Some(model) = model {
-        if block == SubjectBlockId::CommandListPoint {
-            // The builder appends one diamond per point, then the path.
-            let glyph_vertices = (out.markers.len() * 24).min(out.lines.vertices.len());
-            out.lines.vertices.drain(..glyph_vertices);
-        } else {
-            out.lines.vertices.clear();
-        }
-        let transforms: Vec<_> = transforms.into_iter().map(|(fill, at)| (fill, Arc::<[[f32; 12]]>::from(at))).collect();
-        // CE Sapien 0x4325B0 draws the untested models before the tested ones.
-        for depth_test in [false, true].into_iter().filter(|test| *test || !movement) {
-            volumes.extend(transforms.iter().map(|(fill, at)| OverlayMesh {
-                what: OverlaySource::Models { model: model.clone(), at: at.clone() },
-                fill: *fill, edge: None, depth_test,
-            }));
-        }
-    }
-    volumes
+        let SubjectShape::OrientedBox { extents } = element.shape else { return None };
+        Some(trigger_volume(model_frame(element), extents.to_array()))
+    }).collect()
 }
 
 fn trigger_volume(transform: [f32; 12], extents: [f32; 3]) -> OverlayMesh {

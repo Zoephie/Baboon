@@ -52,6 +52,17 @@ pub(in crate::app) struct PermutationMemo {
     played: Option<(WorldId, Vec<ManualRun>)>,
 }
 
+impl PermutationMemo {
+    /// What the cards keep once another load lands: nothing, but what the
+    /// last objects were found doing, which [`doing`] carries over to a load
+    /// of the same objects (a level of detail) until its own reading answers.
+    /// That reading of the old objects is dropped.
+    pub(in crate::app) fn landed(&mut self) {
+        let found = self.found.take().map(|found| Found { reader: None, ..found });
+        *self = Self { found: RefCell::new(found), ..Self::default() };
+    }
+}
+
 struct ManualRun {
     id: RunId,
     scaled: Option<ObjectIndex>,
@@ -184,8 +195,22 @@ enum EffectStart {
 struct Found {
     object: Weak<LoadedObject>,
     assets: Weak<LevelAssets>,
+    /// The definition of each of the object's objects, by index.
+    definitions: Vec<Option<String>>,
     doing: Doing,
     reader: Option<LoadJob<Doing>>,
+}
+
+/// The definition of each object of `objects`, by index.
+fn definitions_of(objects: &LevelObjects) -> Vec<Option<String>> {
+    objects.iter().map(|(object, _)| objects.definition_of(object).map(|definition| definition.tag.path.to_ascii_lowercase())).collect()
+}
+
+/// Whether `objects` are made of the definitions `found` was read from: a
+/// load of other details of the same objects (a level of detail, say), whose
+/// events play the same effects. Its own reading replaces them all the same.
+fn same_definitions(found: &Found, objects: &LevelObjects) -> bool {
+    found.definitions == definitions_of(objects)
 }
 
 /// What the objects on show do, found once for their load. Which functions
@@ -205,8 +230,11 @@ fn doing(cx: &ObjectCardCx<'_, '_>) -> Option<Doing> {
     let mut found = match memo.take() {
         Some(found) if of_object(&found) && found.assets.as_ptr() == Arc::as_ptr(assets) => found,
         last => {
+            // Another load of the same objects keeps their effects on show
+            // until its own are read: the card does not go and come back.
+            let carried = last.as_ref().filter(|last| same_definitions(last, &object.objects)).map(|last| Arc::clone(&last.doing.effects));
             let doing = last.filter(of_object).map(|last| last.doing).unwrap_or_else(|| Doing {
-                effects: Arc::default(),
+                effects: carried.unwrap_or_default(),
                 triggers: trigger_rows(&object.objects).into(),
                 equipment: equipment_rows(&object.objects).into(),
                 functions: function_rows(object, None, None).into(),
@@ -230,7 +258,7 @@ fn doing(cx: &ObjectCardCx<'_, '_>) -> Option<Doing> {
                     })
                 })
             });
-            Found { object: Arc::downgrade(object), assets: Arc::downgrade(assets), doing, reader }
+            Found { object: Arc::downgrade(object), assets: Arc::downgrade(assets), definitions: definitions_of(&object.objects), doing, reader }
         }
     };
     if let Some(answer) = found.reader.as_mut().and_then(LoadJob::poll) {
