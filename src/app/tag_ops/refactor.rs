@@ -806,7 +806,7 @@ pub(in crate::app) fn prepare_refactor_index(
                         label,
                         &phase,
                         (progress.total > 0)
-                            .then(|| progress.processed as f32 / progress.total as f32),
+                            .then_some(progress.processed as f32 / progress.total as f32),
                     );
                 }
                 Ok(())

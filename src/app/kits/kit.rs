@@ -227,7 +227,7 @@ impl Kit {
             if !holders.contains(key) {
                 continue;
             }
-            let Some(at) = self.parsed_tags.get(held).and_then(&order) else { continue };
+            let Some(at) = self.parsed_tags.get(held).and_then(order) else { continue };
             let better = match best.1 {
                 None => true,
                 Some(current) => if redo { at < current } else { at > current },

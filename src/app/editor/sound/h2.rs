@@ -221,7 +221,7 @@ impl H2Sound {
                 .filter(|entry| !self.is_legacy(entry) && entry.mouth_bytes > 0)
                 .filter_map(|entry| {
                     let seconds = self.frames(entry)? / f64::from(self.tag_rate);
-                    (seconds > 0.0).then(|| entry.mouth_bytes as f64 / seconds)
+                    (seconds > 0.0).then_some(entry.mouth_bytes as f64 / seconds)
                 })
                 .collect();
             if reference.is_empty() {

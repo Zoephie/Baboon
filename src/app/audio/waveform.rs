@@ -74,7 +74,7 @@ impl Fold {
     }
 
     fn finish(self) -> Option<Peak> {
-        (self.frames > 0).then(|| Peak {
+        (self.frames > 0).then_some(Peak {
             min: self.min,
             max: self.max,
             mean_square: (self.square_sum / self.frames as f64) as f32,
