@@ -25,7 +25,7 @@ mod kit_tests {
         assert!(!antennas.is_empty(), "the warthog has an antenna");
         let mut to_world = blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
         to_world[9] = 100.0;
-        let source = |to_world: [f32; 12]| Arc::new(LevelSpriteSource { to_world, values: None, change_colors: [[1.0; 3]; 4], rows: None, time: 0.0, cluster: None });
+        let source = |to_world: [f32; 12]| Arc::new(LevelSpriteSource { object: 0, to_world, values: None, change_colors: [[1.0; 3]; 4], rows: None, time: 0.0, cluster: None });
         let mut scene = Scene::default();
         let placed = Halo2LevelSprites::attach(vec![(source(to_world), Vec::new(), Vec::new(), antennas.clone())], &mut scene).expect("the antenna draws");
         assert_eq!(placed.antennas, antennas.len());

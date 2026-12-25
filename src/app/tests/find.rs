@@ -266,7 +266,10 @@ fn find_marks_its_matches_along_the_tag_scroll_bar() {
 #[test]
 #[ignore = "a timing probe; run with BLAM_TEST_H3EK and --nocapture"]
 fn probe_find_on_a_large_scenario() {
-    let Ok(root) = std::env::var("BLAM_TEST_H3EK") else { return; };
+    let Ok(root) = std::env::var("BLAM_TEST_H3EK") else {
+        eprintln!("skip: set BLAM_TEST_H3EK");
+        return;
+    };
     let root = std::path::PathBuf::from(root);
     let mut h = Harness::new();
     h.frame(Vec::new());

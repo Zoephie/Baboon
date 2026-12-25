@@ -43,7 +43,10 @@ fn an_overlay_that_will_not_load_says_why() {
     }
     // The model alone, so its collision model has nothing to find.
     // Removed on drop too, so a failed assertion leaves nothing behind.
-    let guard = crate::app::loose_fixture::lone_tag_kit(&tags, rel);
+    let guard = crate::core::test_kits::guarded_temp_dir("lone-tag");
+    let file = guard.join(rel);
+    std::fs::create_dir_all(file.parent().expect("a tag path has a folder")).unwrap();
+    std::fs::copy(tags.join(rel), &file).unwrap();
     let root = guard.to_path_buf();
     let model = blam_tags::TagFile::read(root.join(rel)).unwrap();
     let source = TagSource::LooseFolder {
@@ -823,6 +826,7 @@ fn an_attached_objects_chosen_instances_draw_with_it() {
     let chosen = AttachedVariant {
         variant: Some(variant),
         instances: 0b110,
+        region_sort_orders: Default::default(),
     };
     let origin = blam_sim::objects::object_markers::MarkerFrame::ORIGIN;
     let mut dst = empty_preview();

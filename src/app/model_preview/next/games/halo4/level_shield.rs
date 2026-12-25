@@ -89,7 +89,7 @@ mod tests {
         };
         let found = gather(&objects, &source);
         assert!(!found.is_empty(), "the club hologram starts its shield");
-        assert!(found.iter().all(|part| part.scale == 1.0 && part.part.path.ends_with("m52_club_holo_shield1")), "{found:?}");
+        assert!(found.iter().all(|part| part.scale_by.is_empty() && part.part.path.ends_with("m52_club_holo_shield1")), "{found:?}");
         let Some((warhouse, h4)) = kit_objects(blam_tags::game::GameId::Halo4, "levels\\multi\\ca_warhouse\\ca_warhouse") else { return };
         assert!(gather(&warhouse, &h4).is_empty(), "control: no Halo 4 kit level starts a shield part at rest");
     }

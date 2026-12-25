@@ -66,12 +66,10 @@ mod kit_tests {
         eprintln!("ran {ran}");
     }
 
-    /// A Reach kit's render model sorts its transparent parts as Halo 3's
-    /// do (the region rule), while the same tag with no known game, or a
-    /// Halo 4 kit's, stays on the posed-middle rule (h3sort: Reach matches
-    /// Halo 3 per IDA; Halo 4 adds a material offset not carried).
+    /// A Reach and a Halo 4 kit's render models sort their transparent
+    /// parts as Halo 3's do: by region.
     #[test]
-    fn a_reach_render_model_sorts_by_region_and_halo_4s_does_not() {
+    fn a_reach_and_a_halo_4_render_model_sort_by_region() {
         use blam_tags::game::GameId;
         let mode = u32::from_be_bytes(*b"mode");
         let cases = [
@@ -87,9 +85,7 @@ mod kit_tests {
             }
             let tag = crate::core::source::read_tag_at_path(&file, Some(game), None, mode).expect("read the render model");
             let meshes = RenderModel::derive_render_meshes(&tag).expect("derive the meshes");
-            let region = matches!(PartSort::of_tag(&tag, &meshes, Some(game)), PartSort::Region(_));
-            assert_eq!(region, game == GameId::HaloReach, "{game:?}");
-            assert_eq!(PartSort::of_tag(&tag, &meshes, None), PartSort::Unsorted, "{game:?} with no game");
+            assert!(matches!(PartSort::of_tag(&tag, &meshes), PartSort::Region(_)), "{game:?}");
             ran += 1;
         }
         eprintln!("ran {ran}");

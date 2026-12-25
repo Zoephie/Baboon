@@ -129,48 +129,6 @@ pub(in crate::app) fn sidebar_scroll_gutter(ui: &Ui) -> f32 {
     (scroll.bar_width + scroll.bar_inner_margin).ceil()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const LIMITS: SidebarLimits = SidebarLimits {
-        min: 240.0,
-        max: 1200.0,
-        min_main: 320.0,
-        gap: 8.0,
-    };
-
-    #[test]
-    fn the_sidebar_keeps_its_width_between_its_limits() {
-        assert_eq!(clamp_sidebar_width(400.0, 1600.0, LIMITS), 400.0);
-        assert_eq!(clamp_sidebar_width(100.0, 1600.0, LIMITS), 240.0);
-        assert_eq!(clamp_sidebar_width(f32::NAN, 1600.0, LIMITS), 240.0);
-        // The main card keeps its 320 and the gap: 1000 - 328.
-        assert_eq!(clamp_sidebar_width(900.0, 1000.0, LIMITS), 672.0);
-        assert_eq!(clamp_sidebar_width(5000.0, 4000.0, LIMITS), 1200.0);
-    }
-
-    #[test]
-    fn the_split_lays_main_handle_and_sidebar_side_by_side() {
-        let area = Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(1010.0, 520.0));
-        let split = split_sidebar(area, 300.0, LIMITS);
-        assert_eq!(split.sidebar, Rect::from_min_max(egui::pos2(710.0, 20.0), egui::pos2(1010.0, 520.0)));
-        assert_eq!(split.handle, Rect::from_min_max(egui::pos2(702.0, 20.0), egui::pos2(710.0, 520.0)));
-        assert_eq!(split.main, Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(702.0, 520.0)));
-    }
-
-    #[test]
-    fn a_page_too_narrow_for_both_minimums_collapses_the_main_card_inside_the_page() {
-        assert_eq!(clamp_sidebar_width(400.0, 100.0, LIMITS), 92.0);
-        let area = Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(110.0, 520.0));
-        let split = split_sidebar(area, 400.0, LIMITS);
-        assert_eq!(split.sidebar, Rect::from_min_max(egui::pos2(18.0, 20.0), egui::pos2(110.0, 520.0)));
-        assert_eq!(split.handle, Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(18.0, 520.0)));
-        assert_eq!(split.main.width(), 0.0);
-        assert!(split.main.left() >= area.left());
-    }
-}
-
 /// The strip of tabs down a sidebar's left.
 pub(in crate::app) const TAB_RAIL_WIDTH: f32 = 34.0;
 /// A tab in the strip: as wide as the strip less its inset at the left,
@@ -187,9 +145,6 @@ pub(in crate::app) enum RailIcon {
     Button(super::ButtonIcon),
     /// A tag type's icon, by its group tag (as Reach names it).
     Tag([u8; 4]),
-    /// A button icon in the colour of a tag type's icon, by its group tag
-    /// (as Reach names it).
-    Tinted(super::ButtonIcon, [u8; 4]),
 }
 
 /// One of a sidebar's tabs: what it picks, its icon and its name.
@@ -439,9 +394,47 @@ pub(in crate::app) fn paint_rail_icon(ui: &Ui, icon: RailIcon, glyph: Rect) {
             Some(crate::core::game::GameId::HaloReach),
             glyph,
         ),
-        RailIcon::Tinted(icon, group) => {
-            let colour = super::tag_icons::tag_icon_colour(u32::from_be_bytes(group), Some(crate::core::game::GameId::HaloReach));
-            super::paint_button_icon_at(ui, icon, glyph, colour.unwrap_or_else(super::text_dark));
-        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMITS: SidebarLimits = SidebarLimits {
+        min: 240.0,
+        max: 1200.0,
+        min_main: 320.0,
+        gap: 8.0,
+    };
+
+    #[test]
+    fn the_sidebar_keeps_its_width_between_its_limits() {
+        assert_eq!(clamp_sidebar_width(400.0, 1600.0, LIMITS), 400.0);
+        assert_eq!(clamp_sidebar_width(100.0, 1600.0, LIMITS), 240.0);
+        assert_eq!(clamp_sidebar_width(f32::NAN, 1600.0, LIMITS), 240.0);
+        // The main card keeps its 320 and the gap: 1000 - 328.
+        assert_eq!(clamp_sidebar_width(900.0, 1000.0, LIMITS), 672.0);
+        assert_eq!(clamp_sidebar_width(5000.0, 4000.0, LIMITS), 1200.0);
+    }
+
+    #[test]
+    fn the_split_lays_main_handle_and_sidebar_side_by_side() {
+        let area = Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(1010.0, 520.0));
+        let split = split_sidebar(area, 300.0, LIMITS);
+        assert_eq!(split.sidebar, Rect::from_min_max(egui::pos2(710.0, 20.0), egui::pos2(1010.0, 520.0)));
+        assert_eq!(split.handle, Rect::from_min_max(egui::pos2(702.0, 20.0), egui::pos2(710.0, 520.0)));
+        assert_eq!(split.main, Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(702.0, 520.0)));
+    }
+
+    #[test]
+    fn a_page_too_narrow_for_both_minimums_collapses_the_main_card_inside_the_page() {
+        assert_eq!(clamp_sidebar_width(400.0, 100.0, LIMITS), 92.0);
+        let area = Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(110.0, 520.0));
+        let split = split_sidebar(area, 400.0, LIMITS);
+        assert_eq!(split.sidebar, Rect::from_min_max(egui::pos2(18.0, 20.0), egui::pos2(110.0, 520.0)));
+        assert_eq!(split.handle, Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(18.0, 520.0)));
+        assert_eq!(split.main.width(), 0.0);
+        assert!(split.main.left() >= area.left());
     }
 }

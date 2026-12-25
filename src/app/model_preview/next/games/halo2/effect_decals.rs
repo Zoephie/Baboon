@@ -5,7 +5,8 @@
 
 #[cfg(test)]
 mod tests {
-    use blam_sim::structures::structure_runtime_decals_halo2::{DecalRandom, Halo2DecalRecent, Halo2EffectDecalRequest, halo2_effect_decal_new};
+    use blam_sim::structures::structure_runtime_decals_halo1::DecalRandom;
+    use blam_sim::structures::structure_runtime_decals_halo2::{Halo2DecalRecent, Halo2EffectDecalRequest, halo2_effect_decal_new};
 
     /// `decal_new` for an effect's part on Halo 2 MCC's elongation (03a's
     /// kit scenario places no decal): a cast from a
@@ -46,14 +47,14 @@ mod tests {
             let request = |velocity: [f32; 3]| Halo2EffectDecalRequest { definition: rd.definition.clone(), origin, velocity, radius_modifier: 1.0, time: 0.0 };
             let along = rd.direction.map(|c| c * 0.5);
             let mut recent = Halo2DecalRecent::default();
-            let made = halo2_effect_decal_new(&level, &definitions, &request(along), &mut DecalRandom::from_seed(1), &mut recent);
+            let made = halo2_effect_decal_new(&level, &definitions, &request(along), &mut DecalRandom(1), &mut recent);
             if made.is_empty() {
                 continue;
             }
-            println!("elongation: decal {} made {} meshes ({} surfaces) after {tried} tried", rd.definition.path, made.len(), made[0].surfaces);
+            println!("elongation: decal {} made {} meshes ({} triangles in the first) after {tried} tried", rd.definition.path, made.len(), made[0].triangles.len());
             assert!(!made[0].triangles.is_empty());
             assert_eq!(made[0].scenario_decal, u32::MAX, "an effect's, not the scenario's");
-            let away = halo2_effect_decal_new(&level, &definitions, &request(along.map(|c| -c)), &mut DecalRandom::from_seed(1), &mut Halo2DecalRecent::default());
+            let away = halo2_effect_decal_new(&level, &definitions, &request(along.map(|c| -c)), &mut DecalRandom(1),&mut Halo2DecalRecent::default());
             assert!(away.is_empty(), "turned away it meets nothing within half a unit");
             return;
         }

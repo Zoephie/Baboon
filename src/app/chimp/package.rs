@@ -2,6 +2,10 @@
 //! It owns reading packages into exports, previews, type indexes and JSON text; drawing and saving belong elsewhere.
 
 use super::*;
+use crate::app::model_preview::state::PreviewTab;
+use blam_render::main::preview_load::LoadedPreview;
+use blam_sim::models::models::{LoadedRenderModel, RenderModelBatch, RenderModelLayer, RenderModelVertex};
+use blam_sim::models::render_model_markers::{ModelRegionSelection, RenderModelPreviewRegion};
 use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,7 +315,7 @@ impl ChimpDocumentUi {
             &document.payloads,
             &document.exports,
         );
-        let (_, mesh_preview, mesh_preview_state) = decode_chimp_mesh_preview(
+        let (mesh_preview, mesh_preview_state) = decode_chimp_mesh_preview(
             world,
             &document.provider,
             document.decoded_bytes(),
@@ -445,39 +449,43 @@ fn chimp_slot_material_names(
 // The engine's (`blam_tags::iostore::world::model_meshes`).
 pub(in crate::app) use blam_tags::iostore::world::model_meshes::material_import_names;
 
+/// The geometry of the mesh a package holds, as one plain model. `None`: it
+/// holds none.
+pub(super) fn chimp_mesh_model(
+    world: &World,
+    provider: &PackageProvider,
+    bytes: &[u8],
+    header: &FZenPackageHeader,
+    exports: &[ChimpExport],
+) -> Option<Result<LoadedRenderModel, String>> {
+    let header_size = header.summary.header_size as usize;
+    let model = match chimp_mesh_kind(exports)? {
+        ChimpMeshKind::Skeletal => {
+            SkeletalMesh::from_package(bytes, header.name_map.names(), header_size)
+                .map(chimp_skeletal_mesh_preview)
+        }
+        ChimpMeshKind::Static => {
+            read_chimp_static_mesh(world, provider, bytes, header_size).map(chimp_static_mesh_preview)
+        }
+    };
+    Some(model.map_err(|error| format!("Could not decode mesh geometry: {error:#}")))
+}
+
+/// The package's mesh ready to draw, and the view it opens with.
 fn decode_chimp_mesh_preview(
     world: &World,
     provider: &PackageProvider,
     bytes: &[u8],
     header: &FZenPackageHeader,
     exports: &[ChimpExport],
-) -> (
-    Option<ChimpMeshKind>,
-    Option<Result<ModelPreviewData, String>>,
-    ModelPreviewState,
-) {
-    let kind = chimp_mesh_kind(exports);
-    let preview = kind.map(|kind| {
-        let header_size = header.summary.header_size as usize;
-        let preview = match kind {
-            ChimpMeshKind::Skeletal => {
-                SkeletalMesh::from_package(bytes, header.name_map.names(), header_size)
-                    .map(chimp_skeletal_mesh_preview)
-            }
-            ChimpMeshKind::Static => {
-                read_chimp_static_mesh(world, provider, bytes, header_size).map(chimp_static_mesh_preview)
-            }
-        }
-        .map_err(|error| format!("Could not decode mesh geometry: {error:#}"))?;
-        Ok(model_preview::standalone_mesh_preview(
-            header.package_name(),
-            preview,
-        ))
+) -> (Option<Result<LoadedPreview, String>>, PreviewTab) {
+    let preview = chimp_mesh_model(world, provider, bytes, header, exports).map(|model| {
+        model.and_then(|model| model_preview::standalone_mesh_preview(header.package_name(), model))
     });
-    let mut state = ModelPreviewState::default();
-    if kind.is_some() {
-        state.show_backfaces = true;
-        state.region_selections.insert(
+    let mut state = PreviewTab::default();
+    if preview.is_some() {
+        state.object.show_backfaces = true;
+        state.object.region_selections.insert(
             "mesh".to_owned(),
             ModelRegionSelection {
                 enabled: true,
@@ -485,7 +493,7 @@ fn decode_chimp_mesh_preview(
             },
         );
     }
-    (kind, preview, state)
+    (preview, state)
 }
 
 fn chimp_skeletal_mesh_preview(mesh: SkeletalMesh) -> LoadedRenderModel {
@@ -556,34 +564,37 @@ fn chimp_mesh_preview_base(
     vertices: impl IntoIterator<Item = ([f32; 3], [f32; 3])>,
     indices: Vec<u32>,
 ) -> LoadedRenderModel {
-    let mut preview = LoadedRenderModel {
+    let (mut bounds_min, mut bounds_max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    let vertices: Vec<RenderModelVertex> = vertices
+        .into_iter()
+        .map(|(position, normal)| {
+            for axis in 0..3 {
+                bounds_min[axis] = bounds_min[axis].min(position[axis]);
+                bounds_max[axis] = bounds_max[axis].max(position[axis]);
+            }
+            RenderModelVertex {
+                position,
+                normal,
+                // UE meshes reach the preview without a resolved tangent frame;
+                // they render with the untextured path.
+                ..Default::default()
+            }
+        })
+        .collect();
+    if vertices.is_empty() {
+        (bounds_min, bounds_max) = ([-1.0; 3], [1.0; 3]);
+    }
+    LoadedRenderModel {
         regions: vec![RenderModelPreviewRegion {
             name: "mesh".to_owned(),
             permutations: vec!["default".to_owned()],
         }],
-        indices,
-        bounds_min: [f32::INFINITY; 3],
-        bounds_max: [f32::NEG_INFINITY; 3],
+        vertices: vertices.into(),
+        indices: indices.into(),
+        bounds_min,
+        bounds_max,
         ..Default::default()
-    };
-    for (position, normal) in vertices {
-        for axis in 0..3 {
-            preview.bounds_min[axis] = preview.bounds_min[axis].min(position[axis]);
-            preview.bounds_max[axis] = preview.bounds_max[axis].max(position[axis]);
-        }
-        preview.vertices.push(RenderModelVertex {
-            position,
-            normal,
-            // UE meshes reach the preview without a resolved tangent frame;
-            // they render with the untextured path.
-            ..Default::default()
-        });
     }
-    if preview.vertices.is_empty() {
-        preview.bounds_min = [-1.0; 3];
-        preview.bounds_max = [1.0; 3];
-    }
-    preview
 }
 
 
@@ -667,7 +678,7 @@ pub(super) fn chimp_texture_mip_data(
     surfaces: &Texture2dSurfaces,
     layer_index: usize,
     mip_index: usize,
-) -> Result<BitmapPreviewData, String> {
+) -> Result<BitmapPageLevel, String> {
     let layer_count = surfaces.layers.len().max(1);
     let layer_index = layer_index.min(layer_count - 1);
     let layer = surfaces
@@ -702,14 +713,15 @@ pub(super) fn chimp_texture_mip_data(
         // Say so rather than let a magnified region read as a decode fault.
         type_name.push_str(" • some blocks magnified (authored lower-resolution)");
     }
-    Ok(BitmapPreviewData {
+    Ok(BitmapPageLevel {
         width: surface.width,
         height: surface.height,
         image_count: layer_count,
         mip_count,
         format_name: surface.pixel_format.to_string(),
         type_name,
-        rgba,
+        image: PageImageHandle::new(PageImage::Rgba { size: [surface.width, surface.height], bytes: rgba.into() }),
+        stored: None,
     })
 }
 

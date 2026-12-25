@@ -18,7 +18,7 @@ pub(super) fn draw_lanes(
     let pixels_per_point = ui.ctx().pixels_per_point();
     let columns = (track.width() * pixels_per_point).floor().max(1.0) as usize;
     let column_width = track.width() / columns as f32;
-    let rate = f64::from(waveform.pcm().sample_rate.max(1));
+    let rate = f64::from(waveform.clip().sample_rate.max(1));
     let first = view.start * rate;
     let last = ((view.start + view.span) * rate).min(waveform.frames() as f64);
     let frames_per_column = (last - first).max(0.0) / columns as f64;
@@ -127,16 +127,14 @@ pub(super) fn draw_samples(
     frames: TrackFrames,
 ) {
     let TrackFrames { track, first, last, head } = frames;
-    let pcm = waveform.pcm();
-    let channels = pcm.channels as usize;
+    let clip = waveform.clip();
     let span = (last - first).max(1e-9);
     let middle = lane.center().y;
     let half = lane.height() * 0.45;
     let point = |frame: u64| {
-        let sample = pcm.samples[frame as usize * channels + channel];
         egui::pos2(
             track.left() + ((frame as f64 - first) / span) as f32 * track.width(),
-            middle - f32::from(sample) / 32768.0 * half,
+            middle - clip.sample(frame, channel) * half,
         )
     };
     let from = first.floor().max(0.0) as u64;

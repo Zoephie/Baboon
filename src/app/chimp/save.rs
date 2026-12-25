@@ -764,9 +764,9 @@ fn carried_chimp_packages<'a>(
         .collect()
 }
 
-/// Overwrite the rebuilt packages inside their own source containers,
-/// restoring every `.utoc` if any container fails. Runs on a worker. The flag
-/// says whether any container was written to, rollback or not.
+/// Overwrite the rebuilt packages inside their own source containers, all of
+/// them or none. Runs on a worker. The flag says whether any container was
+/// written to, rollback or not.
 fn overwrite_chimp_sources(
     world: &World,
     groups: &BTreeMap<usize, Vec<ChimpRebuilt>>,
@@ -774,24 +774,18 @@ fn overwrite_chimp_sources(
     let mut originals = BTreeMap::new();
     for &container in groups.keys() {
         let path = world.containers()[container].path.clone();
-        match fs::read(&path) {
+        // A read-only container is refused here, before any is changed.
+        match blam_tags::io::atomic::write_target(&path).and_then(fs::read) {
             Ok(bytes) => {
                 originals.insert(container, (path, bytes));
             }
             Err(error) => {
-                return (
-                    false,
-                    Err(format!(
-                        "Could not stage rollback for {}: {error}",
-                        path.display()
-                    )),
-                );
+                return (false, Err(format!("Could not overwrite {}: {error}", path.display())));
             }
         }
     }
-    let mut failure = None;
-    for (&container, packages) in groups {
-        let replacements: Vec<_> = packages
+    let result = overwrite_all_or_restore(&originals, |container, path| {
+        let replacements: Vec<_> = groups[&container]
             .iter()
             .map(|package| PackageReplacement {
                 uasset_path: &package.provider.entry_path,
@@ -799,28 +793,55 @@ fn overwrite_chimp_sources(
                 store: &package.store,
             })
             .collect();
-        let path = &originals[&container].0;
-        if let Err(error) =
-            overwrite_packages_in_place_with(&world.archives()[container], path, &replacements)
-        {
-            failure = Some(format!("Could not overwrite {}: {error}", path.display()));
-            break;
+        overwrite_packages_in_place_with(&world.archives()[container], path, &replacements)
+    });
+    (true, result)
+}
+
+/// Run `overwrite` on each container of `originals`, whose values are its
+/// `.utoc` and the bytes that file holds now. When one fails, the ones already
+/// overwritten get their `.utoc` back.
+///
+/// The failing one is left alone, because the engine puts its `.utoc` back
+/// itself; it is tried once more only if the engine says that failed. The ones
+/// after it were never touched. Each is replaced whole: these are the game's
+/// own files, and the full disk that stops an overwrite would stop a write
+/// into them halfway too.
+fn overwrite_all_or_restore(
+    originals: &BTreeMap<usize, (PathBuf, Vec<u8>)>,
+    mut overwrite: impl FnMut(usize, &Path) -> Result<(), blam_tags::iostore::IoStoreError>,
+) -> Result<(), String> {
+    use blam_tags::io::atomic::{Commit, replace_file_with_bytes};
+    use blam_tags::iostore::IoStoreError;
+
+    let mut changed = Vec::new();
+    for (&container, original) in originals {
+        let path = &original.0;
+        let Err(error) = overwrite(container, path) else {
+            changed.push(original);
+            continue;
+        };
+        let cause = match error {
+            IoStoreError::RollbackFailed { cause, .. } => {
+                changed.push(original);
+                *cause
+            }
+            error => error,
+        };
+        let mut message = format!("Could not overwrite {}: {cause}", path.display());
+        let not_restored: Vec<String> = changed
+            .iter()
+            .filter_map(|(path, bytes)| {
+                let error = replace_file_with_bytes(path, bytes, Commit::Rename).err()?;
+                Some(format!("{}: {error}", path.display()))
+            })
+            .collect();
+        if !not_restored.is_empty() {
+            let _ = write!(message, "; rollback also failed for {}", not_restored.join(", "));
         }
+        return Err(message);
     }
-    let Some(mut error) = failure else {
-        return (true, Ok(()));
-    };
-    let mut rollback_failures = Vec::new();
-    for (path, bytes) in originals.values() {
-        if let Err(rollback_error) = fs::write(path, bytes) {
-            rollback_failures.push(format!("{}: {rollback_error}", path.display()));
-        }
-    }
-    if !rollback_failures.is_empty() {
-        let _ = write!(error, "; rollback also failed for {}",
-            rollback_failures.join(", "));
-    }
-    (true, Err(error))
+    Ok(())
 }
 
 fn replace_chimp_triplet(temporary: &Path, output: &Path) -> Result<(), String> {
@@ -1846,6 +1867,80 @@ mod tests {
     fn chimp_mod_stem_rejects_an_empty_name_at_the_dialog_boundary() {
         assert!(sanitize_mod_name(" ! ").is_empty());
         assert_eq!(chimp_mod_stem(" ! "), "_P");
+    }
+
+    /// Three containers saved together and the second fails: the first gets its
+    /// table of contents back, and the third is never written. The second is
+    /// the engine's to restore, so it is written here only when the engine
+    /// says it could not.
+    #[test]
+    fn a_failed_source_overwrite_restores_only_what_it_changed() {
+        use blam_tags::iostore::IoStoreError;
+
+        for engine_restored in [true, false] {
+            let directory = crate::core::test_kits::guarded_temp_dir("chimp-rollback");
+            let mut originals = BTreeMap::new();
+            for container in 0..3 {
+                let path = directory.path().join(format!("pakchunk{container}.utoc"));
+                let bytes = format!("original {container}").into_bytes();
+                std::fs::write(&path, &bytes).unwrap();
+                originals.insert(container, (path, bytes));
+            }
+            let mut tried = Vec::new();
+            let error = overwrite_all_or_restore(&originals, |container, path| {
+                tried.push(container);
+                std::fs::write(path, b"new").unwrap();
+                match container {
+                    0 => Ok(()),
+                    _ if engine_restored => Err(IoStoreError::Package("the disk is full")),
+                    _ => Err(IoStoreError::RollbackFailed {
+                        cause: Box::new(IoStoreError::Package("the disk is full")),
+                        rollback: Box::new(IoStoreError::Package("still full")),
+                    }),
+                }
+            })
+            .unwrap_err();
+
+            assert_eq!(tried, [0, 1], "nothing is written after the failure");
+            assert!(error.contains("pakchunk1.utoc") && error.contains("the disk is full"), "{error}");
+            assert!(!error.contains("rollback also failed"), "{error}");
+            let now = |container: usize| std::fs::read(&originals[&container].0).unwrap();
+            assert_eq!(now(0), b"original 0");
+            // The stand-in engine wrote its own file and restored nothing.
+            let second: &[u8] = if engine_restored { b"new" } else { b"original 1" };
+            assert_eq!(now(1), second);
+            assert_eq!(now(2), b"original 2");
+            assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 3, "a temp file was left");
+        }
+    }
+
+    /// A container that cannot be put back is named in the error, and the
+    /// others still are.
+    #[test]
+    fn a_source_that_cannot_be_restored_is_named() {
+        let directory = crate::core::test_kits::guarded_temp_dir("chimp-rollback-fails");
+        let mut originals = BTreeMap::new();
+        for container in 0..3 {
+            let path = directory.path().join(format!("pakchunk{container}.utoc"));
+            std::fs::write(&path, b"original").unwrap();
+            originals.insert(container, (path, b"original".to_vec()));
+        }
+        let error = overwrite_all_or_restore(&originals, |container, path| {
+            if container == 2 {
+                return Err(blam_tags::iostore::IoStoreError::Package("the disk is full"));
+            }
+            std::fs::write(path, b"new").unwrap();
+            if container == 0 {
+                // A folder in its place is something no replace gets past.
+                std::fs::remove_file(path).unwrap();
+                std::fs::create_dir(path).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        let (_, rollback) = error.split_once("rollback also failed for").expect("the failed rollback is reported");
+        assert!(rollback.contains("pakchunk0.utoc") && !rollback.contains("pakchunk1.utoc"), "{error}");
+        assert_eq!(std::fs::read(&originals[&1].0).unwrap(), b"original");
     }
 
     #[test]

@@ -27,11 +27,16 @@ const PARAMETERS: &str = "material parameters";
 struct Parameter {
     /// blam-tags' reading of the element, its block index included.
     parsed: blam_tags::material::MaterialParameter,
-    /// `display name` and `display group`: the shader's labels for it. Empty
-    /// on a material's own copies. (Its `display help text` and display
-    /// range are not read.)
-    display_name: String,
-    display_group: String,
+    /// The shader's labels for it; empty for a material's own copy.
+    labels: MaterialParameterLabels,
+}
+
+/// What a material shader calls a parameter: its `display name` and `display
+/// group`. (Its `display help text` and display range are not read.)
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct MaterialParameterLabels {
+    name: String,
+    group: String,
 }
 
 fn display_text(element: &TagStruct<'_>, field: &str) -> String {
@@ -42,23 +47,41 @@ fn display_text(element: &TagStruct<'_>, field: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The `material parameters` of `root` that blam-tags read (`parsed`), each
-/// with its element's display labels.
-fn read_parameters(root: &TagStruct<'_>, parsed: Vec<blam_tags::material::MaterialParameter>) -> Vec<Parameter> {
+/// The labels of a material shader's parameters, by element.
+pub(super) fn material_parameter_labels(shader: &TagFile) -> Vec<MaterialParameterLabels> {
+    let root = shader.root();
     let Some(block) = root.field(PARAMETERS).and_then(|field| field.as_block()) else {
         return Vec::new();
     };
-    parsed
-        .into_iter()
-        .filter_map(|parsed| {
-            let element = block.element(parsed.index)?;
-            Some(Parameter {
-                display_name: display_text(&element, "display name"),
-                display_group: display_text(&element, "display group"),
-                parsed,
-            })
+    block
+        .iter()
+        .map(|element| MaterialParameterLabels {
+            name: display_text(&element, "display name"),
+            group: display_text(&element, "display group"),
         })
         .collect()
+}
+
+/// The `material shader` a material names.
+pub(super) enum NamedMaterialShader {
+    None,
+    Named(String),
+    /// A Halo 5 tag names what it references by tag id, which the engine
+    /// reads as a placeholder when no path can be found for it here: a tag
+    /// this source can't open.
+    Unresolved(String),
+}
+
+/// The shader the material struct `root` names.
+pub(super) fn named_material_shader(root: &TagStruct<'_>) -> NamedMaterialShader {
+    let path = root.read_tag_ref_path("material shader").unwrap_or_default();
+    match blam_tags::tag_files::single_tag_file_halo5::unresolved_reference_id(&path) {
+        // Id 0 is no reference.
+        Some(0) => NamedMaterialShader::None,
+        Some(_) => NamedMaterialShader::Unresolved(path),
+        None if path.is_empty() => NamedMaterialShader::None,
+        None => NamedMaterialShader::Named(path),
+    }
 }
 
 /// Whether the override at `position` is one the grid's rows do not show:
@@ -70,20 +93,16 @@ fn is_unused_override(declared: &[Parameter], overrides: &[Parameter], position:
         || overrides[..position].iter().any(|earlier| &earlier.parsed.name == name)
 }
 
-/// A material's grid, or `None` when `tag` isn't a material. `docs` are the
-/// group's definition documentation, which holds the field markup (`*`, `!`)
-/// the tag's own layout has lost.
-pub(in crate::app) fn build_material_tag_editor_model(
+/// A material's grid, or `None` when `tag` isn't a material.
+pub(in crate::app) fn build_material_editor_model(
     tag: &TagFile,
     group_tag: u32,
-    source: Option<&TagSource>,
-    templates: &mut H2TemplateCache,
-    docs: Option<&crate::app::help::DefDocs>,
+    forms: &GridForms,
 ) -> Option<ShaderEditorModel> {
     if group_tag != u32::from_be_bytes(*b"mat ") {
         return None;
     }
-    build_material_grid(tag.root(), "", source, templates, docs)
+    build_material_grid(tag.root(), "", forms)
 }
 
 /// The grid of the material a Halo 4 or Halo 2 Anniversary particle, light volume or
@@ -92,62 +111,44 @@ pub(in crate::app) fn build_material_tag_editor_model(
 pub(in crate::app) fn build_embedded_material_editor_model(
     tag: &TagFile,
     struct_path: &str,
-    source: Option<&TagSource>,
-    templates: &mut H2TemplateCache,
-    docs: Option<&crate::app::help::DefDocs>,
+    forms: &GridForms,
 ) -> Option<ShaderEditorModel> {
-    build_material_grid(tag.root().field_path(struct_path)?.as_struct()?, struct_path, source, templates, docs)
+    build_material_grid(tag.root().field_path(struct_path)?.as_struct()?, struct_path, forms)
 }
 
 /// The grid of the material struct `root`, whose fields' paths start with `prefix`.
-fn build_material_grid(
-    root: TagStruct<'_>,
-    prefix: &str,
-    source: Option<&TagSource>,
-    templates: &mut H2TemplateCache,
-    docs: Option<&crate::app::help::DefDocs>,
-) -> Option<ShaderEditorModel> {
+fn build_material_grid(root: TagStruct<'_>, prefix: &str, forms: &GridForms) -> Option<ShaderEditorModel> {
     let block = &append_field_path(prefix, PARAMETERS);
-    let mut shader_path = root.read_tag_ref_path("material shader").unwrap_or_default();
-    // A Halo 5 tag names what it references by tag id, which the engine
-    // reads as a placeholder when no path can be found for it here: id 0 is
-    // none, any other is a tag this source can't open.
-    let unresolved = match blam_tags::tag_files::single_tag_file_halo5::unresolved_reference_id(&shader_path) {
-        Some(0) => {
-            shader_path.clear();
-            false
-        }
-        Some(_) => true,
-        None => false,
+    // What the shader declares, the path its row shows, and why its
+    // parameters can't be listed.
+    let (declared, shader_path, missing) = match named_material_shader(&root) {
+        NamedMaterialShader::None => (Vec::new(), String::new(), None),
+        NamedMaterialShader::Unresolved(path) => (Vec::new(), path, Some("named by a tag id this source can't open".to_owned())),
+        NamedMaterialShader::Named(path) => match forms.material_shader(&path) {
+            Some(Ok(shader)) => (declared_parameters(shader, forms.parameter_labels(&path)), path, None),
+            Some(Err(why)) => (Vec::new(), path, Some(why.to_string())),
+            None => (Vec::new(), path, Some("not read yet".to_owned())),
+        },
     };
-    let shader_tag = (!shader_path.is_empty() && !unresolved)
-        .then(|| source.and_then(|source| templates.get_tag(source, &shader_path, "material_shader", *b"mats")))
-        .flatten();
-    let declared = shader_tag
-        .as_ref()
-        .map(|shader| {
-            read_parameters(&shader.root(), blam_tags::material::MaterialShader::from_tag(shader).parameters)
-        })
-        .unwrap_or_default();
-    let overrides = read_parameters(&root, blam_tags::material::Material::from_struct(&root).parameters);
+    let overrides: Vec<Parameter> = blam_tags::material::Material::from_struct(&root)
+        .parameters
+        .into_iter()
+        .map(|parsed| Parameter { parsed, labels: MaterialParameterLabels::default() })
+        .collect();
 
     let mut top_rows = vec![material_shader_row(prefix, &shader_path)];
-    if !shader_path.is_empty() && shader_tag.is_none() {
-        let why = if unresolved {
-            "named by a tag id this source can't open: its parameters can't be listed"
-        } else {
-            "did not load: its parameters can't be listed"
-        };
-        top_rows.push(shader_plain_value_row("material shader".to_owned(), String::new(), why.to_owned(), Some(RowType::plain("note"))));
+    if let Some(why) = &missing {
+        let why = format!("{why}: its parameters can't be listed");
+        top_rows.push(shader_plain_value_row("material shader".to_owned(), String::new(), why, Some(RowType::plain("note"))));
     }
 
     // Sections in the shader's order, named for their display groups.
     let mut sections: Vec<ShaderEditorSection> = Vec::new();
     for parameter in &declared {
-        let title = if parameter.display_group.is_empty() {
+        let title = if parameter.labels.group.is_empty() {
             "PARAMETERS".to_owned()
         } else {
-            parameter.display_group.to_uppercase()
+            parameter.labels.group.to_uppercase()
         };
         let own = overrides.iter().find(|own| own.parsed.name == parameter.parsed.name);
         let rows = parameter_rows(block, parameter, own);
@@ -162,7 +163,7 @@ fn build_material_grid(
     // was read: one that did not load declares nothing here, and calling
     // every override unused (with a Clear that deletes it) would be wrong.
     // Its overrides are listed as they are instead.
-    let shader_known = shader_path.is_empty() || shader_tag.is_some();
+    let shader_known = missing.is_none();
     if !shader_known && !overrides.is_empty() {
         let rows = overrides
             .iter()
@@ -205,7 +206,7 @@ fn build_material_grid(
         })
         .collect();
 
-    let (rows, expert_only) = property_rows(prefix, &root, docs);
+    let (rows, expert_only) = property_rows(prefix, &root, forms.docs());
     sections.push(ShaderEditorSection {
         title: "MATERIAL PROPERTIES".to_owned(),
         option_name: String::new(),
@@ -239,6 +240,18 @@ fn build_material_grid(
         header: ShaderHeaderRows::default(),
     }
     .with_template_marks())
+}
+
+/// The parameters `shader` declares, under its `labels`.
+fn declared_parameters(shader: &blam_tags::material::MaterialShader, labels: &[MaterialParameterLabels]) -> Vec<Parameter> {
+    shader
+        .parameters
+        .iter()
+        .map(|parsed| Parameter {
+            labels: labels.get(parsed.index).cloned().unwrap_or_default(),
+            parsed: parsed.clone(),
+        })
+        .collect()
 }
 
 /// The `material shader` reference: what the material is, so it is edited
@@ -414,10 +427,10 @@ fn create_target(block: &str, parameter: &Parameter, field: &'static str) -> Sha
 /// override the value row doesn't stand for (a bitmap's scale or offset, an
 /// alpha), each as a function row.
 fn parameter_rows(block: &str, parameter: &Parameter, own: Option<&Parameter>) -> Vec<ShaderGridRow> {
-    let label = if parameter.display_name.is_empty() {
+    let label = if parameter.labels.name.is_empty() {
         parameter.parsed.name.clone()
     } else {
-        parameter.display_name.clone()
+        parameter.labels.name.clone()
     };
     let value_function = match parameter.parsed.kind {
         MaterialParameterType::Real => Some(MaterialFunctionType::Value),
@@ -963,8 +976,7 @@ mod tests {
                 register_count: 0,
                 register_set: blam_tags::material::RegisterSet::Bool,
             },
-            display_name: String::new(),
-            display_group: String::new(),
+            labels: MaterialParameterLabels::default(),
         }
     }
 
@@ -1126,8 +1138,7 @@ mod tests {
         )
         .unwrap();
         crate::core::document::apply::add_block_element(&mut tag, PARAMETERS).unwrap();
-        let model = build_material_tag_editor_model(&tag, u32::from_be_bytes(*b"mat "), None, &mut H2TemplateCache::default(), None)
-            .unwrap();
+        let model = build_material_editor_model(&tag, u32::from_be_bytes(*b"mat "), &GridForms::default()).unwrap();
         assert!(model.unused_parameters.is_empty());
         assert!(model.sections.iter().any(|section| section.title == "SAVED PARAMETERS"));
     }

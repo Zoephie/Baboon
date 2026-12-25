@@ -5,6 +5,9 @@ use super::*;
 pub(super) fn staged_git_review(h: &mut Harness) {
     use crate::app::compare::{GitCommit, GitReviewFile};
     loose_kit(h);
+    // Taking over the folder watch would refresh the review from real Git and
+    // race the loading state staged below.
+    h.app.model.kits[h.app.model.active].disk = Default::default();
     h.app.kit_and_view(h.app.model.active).open_tag_pane(GIT_REVIEW_KEY);
     let id = h.app.model.kits[h.app.model.active].id;
     let state = &mut h.app.views[id].git_review;
@@ -54,9 +57,14 @@ pub(super) fn set_git_review_loading(h: &mut Harness, changes: bool, diff: bool)
 fn git_review_loading_spins_in_its_pane_without_moving_the_page() {
     let mut h = Harness::new();
     staged_git_review(&mut h);
-    // The scenario is a change only the review lists; the browser and
-    // the differences title name the biped too.
-    let changes_listed = |h: &Harness| h.painted.iter().any(|text| text.contains("smoke.scenario"));
+    let kit = h.app.model.kits[h.app.model.active].id;
+    // The browser can also show the scenario, so look only in the review page.
+    let changes_listed = |h: &Harness| {
+        let page = h.tag_page_rect(kit, GIT_REVIEW_KEY);
+        h.painted_rects.iter().any(|(text, rect)| {
+            text.contains("smoke.scenario") && page.contains(rect.center())
+        })
+    };
     let commit = painted_at(&h, "Tune the rifle's spread");
     assert!(changes_listed(&h));
 

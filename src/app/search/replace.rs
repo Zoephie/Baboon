@@ -1,8 +1,10 @@
 //! Staged, validated replacement and coordinated undo for open documents.
 use super::*;
+use blam_tags::ChangedParts;
 use blam_tags::string_list::{self as strings, StringListEdit};
 use std::fmt::Write as _;
 use crate::app::documents::undo::{HasLinkedStep, LinkedStep, LinkedStepped};
+use crate::core::document::ContentStamp;
 
 /// What a locked-field confirmation agreed to. The documents are pinned by
 /// id and content stamp, which is what a real change moves; the kit's
@@ -21,7 +23,7 @@ struct ReplaceApproval {
     active: Option<usize>,
     /// How many matches the replacement replaces.
     hit_count: usize,
-    documents: Vec<(String, u64, crate::core::document::ContentStamp)>,
+    documents: Vec<(String, u64, ContentStamp)>,
     locked_fields: usize,
     all: bool,
 }
@@ -93,7 +95,7 @@ fn field_requires_expert(tag: &TagFile, plans: &mut FindPlans<'_>, path: &str) -
 
 #[derive(Clone)]
 pub(in crate::app) struct ReplaceLink {
-    label: &'static str,
+    /// Which documents it changed, and what it is called.
     history: LinkedStep,
     capture: Arc<FindMatchingCells>,
     before: Arc<ReplaceMatches>,
@@ -242,7 +244,7 @@ impl Baboon {
         find.all_requested = false;
         find.all_request_id += 1;
         find.all_signature = None;
-        find.all_closed_occurrences.clear();
+        find.all_closed.clear();
         find.progress.stop();
         if carry_results {
             find.occurrences.retain(|hit| hit.is_replaceable());
@@ -552,17 +554,14 @@ impl Baboon {
                 grid_edits.insert(group_index, edit);
             }
         }
-        // Serialize originals, then edit independent candidates. No journal,
-        // draft, or live value changes until every candidate has succeeded.
-        let mut candidates: Vec<(String, TagFile)> = Vec::new();
-        // Each document's bytes before and after, serialized once each: they
-        // also say whether the replacement changed anything.
-        let mut original_bytes: HashMap<String, Vec<u8>> = HashMap::new();
-        let mut candidate_bytes: HashMap<String, Vec<u8>> = HashMap::new();
+        // Edit independent candidates, each with the content it is made from.
+        // No journal, draft, or live value changes until every candidate has
+        // succeeded.
+        let mut candidates: Vec<(String, ContentStamp, TagFile)> = Vec::new();
         let mut drafts = Vec::new();
         for group in &groups {
             let hit = &group[0];
-            if !candidates.iter().any(|(key, _)| key == &hit.tag_key) {
+            if !candidates.iter().any(|(key, ..)| key == &hit.tag_key) {
                 let doc = self.model.kits[index]
                     .parsed_tags
                     .get(&hit.tag_key)
@@ -576,18 +575,11 @@ impl Baboon {
                         hit.tag_key
                     ));
                 }
-                // The bytes stay as the baseline "unchanged" is asked of
-                // (what Save would write); the candidate is a clone.
-                let bytes = doc
-                    .tag()
-                    .write_to_bytes()
-                    .map_err(|error| format!("{}: {error}", hit.tag_key))?;
-                candidates.push((hit.tag_key.clone(), doc.tag().clone()));
-                original_bytes.insert(hit.tag_key.clone(), bytes);
+                candidates.push((hit.tag_key.clone(), doc.content_stamp(), doc.tag().clone()));
             }
         }
-        for (key, candidate) in &mut candidates {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
+        for (key, _, candidate) in &mut candidates {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
                 let mut edits = Vec::new();
                 let string_list = self.search.find.query.strings.as_ref().and_then(|_| strings::read_string_list(candidate));
                 for (group_index, group) in groups.iter().enumerate().filter(|(_, group)| group[0].tag_key == *key) {
@@ -667,12 +659,13 @@ impl Baboon {
                 if !edits.is_empty() {
                     strings::apply_string_list_edits(candidate, self.search.find.string_context.as_ref().and_then(|context| context.game), &edits)?;
                 }
-                candidate.write_to_bytes().map_err(|error| error.to_string())
+                // What Save would write has to exist.
+                candidate.write_to_bytes().map(drop).map_err(|error| error.to_string())
             })).map_err(|_| format!("{key}: the editor could not apply the replacement."))?;
-            candidate_bytes.insert(key.clone(), result.map_err(|error| format!("{key}: {error}"))?);
+            result.map_err(|error| format!("{key}: {error}"))?;
         }
         let mut updated_text = HashMap::new();
-        for (key, candidate) in &candidates {
+        for (key, _, candidate) in &candidates {
             let context = self.search.find.string_context.as_ref();
             let list = context.and_then(|_| strings::read_string_list(candidate));
             let syntax = context.map(|context| {
@@ -704,38 +697,41 @@ impl Baboon {
             self.dialogs.open(LockedReplaceConfirm { approval });
             return Ok(());
         }
+        // All of the documents take their candidates, or none does.
+        let parsed_tags = &self.model.kits[index].parsed_tags;
+        if candidates.iter().any(|(key, made_from, _)| {
+            parsed_tags.get(key).is_none_or(|doc| doc.content_stamp() != *made_from)
+        }) {
+            return Err("Search results changed. Run Find again.".to_owned());
+        }
         let before = ReplaceMatches::capture(&self.search.find);
+        let label = if all { "Replace All" } else { "Replace" };
         let mut link = ReplaceLink {
-            label: if all { "Replace All" } else { "Replace" },
-            history: LinkedStep::default(),
+            history: LinkedStep { label: label.to_owned(), ..LinkedStep::default() },
             capture: self.search.find.replace_run.as_ref().unwrap().matching_cells.clone(),
             before: before.clone(),
             after: before,
             drafts: drafts.clone(),
         };
-        for (key, candidate) in candidates {
-            let doc = self.model.kits[index].parsed_tags.get_mut(&key).unwrap();
-            if original_bytes.get(&key) == candidate_bytes.get(&key)
-                && !drafts.iter().any(|draft| draft.tag_key == key) {
-                continue;
+        let mut commits = Vec::new();
+        for (key, made_from, candidate) in candidates {
+            let Some(doc) = self.model.kits[index].parsed_tags.get_mut(&key) else { continue };
+            let Ok(committed) = doc.replace_with(made_from, Arc::new(candidate), label) else { continue };
+            if committed.parts == ChangedParts::Nothing {
+                if !drafts.iter().any(|draft| draft.tag_key == key) { continue; }
+                // Every match became text the tag cannot hold: a draft in red.
+                // The content stays, but Undo has to take the drafts back.
+                let (unchanged, _) = doc.share();
+                doc.journal.record_step(&unchanged, label);
             }
-            doc.journal.end_edit_window();
-            doc.journal_begin_edit(if all { "Replace All" } else { "Replace" });
-            doc.journal.end_edit_window();
-            doc.replace(candidate);
-            doc.dirty.touch();
-            if self.search.find.query.strings.is_some() {
-                doc.note_layout_change();
+            if let Some(step) = doc.journal.top_id() {
+                link.history.documents.push((kit, key.clone(), doc.id));
+                link.history.steps.push(step);
             }
-            link.history.documents.push((kit, key.clone(), doc.id));
-            link.history.steps
-                .push(doc.journal.top_id().expect("original was serializable"));
             self.views[kit].edit_buffers.forget_tag(&key);
-            self.invalidate_tag_caches_in(index, &key);
+            commits.push((key, committed));
         }
-        if !link.history.documents.is_empty() {
-            self.record_scenario_commit(index, |key| link.history.documents.iter().any(|(_, changed, _)| changed == key));
-        }
+        self.commit_documents(index, commits);
         for draft in &drafts { draft.apply(&mut self.views[kit].edit_buffers); }
         if let Some(run) = &mut self.search.find.replace_run {
             for captured in &mut run.documents {
@@ -926,7 +922,7 @@ impl Baboon {
             if let Some(run) = &mut find.selection_run { run.changed = false; }
             find.replace_status = None;
         }
-        self.model.info(format!("{}: {}", if redo { "Redo" } else { "Undo" }, link.label));
+        self.model.info(format!("{}: {}", if redo { "Redo" } else { "Undo" }, link.history.label));
         true
     }
 

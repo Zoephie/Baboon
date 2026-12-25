@@ -37,49 +37,33 @@ pub(in crate::app) struct LayoutReport {
     preview: Option<TagFile>,
 }
 
-/// How a loaded document's layout differs from the definitions, worked out
-/// once per load (`document`, the document's id, changes when it's reloaded;
-/// its layout doesn't change while it's open). `None` when it has the
+/// The pane keeps this result for the lifetime of the loaded document.
+/// `None` when it has the
 /// current layout, has none of its own, or there are no definitions to
 /// compare it with.
 pub(in crate::app) fn document_layout_diff(
-    document: u64,
     tag: &TagFile,
     definitions_root: &Path,
     game: GameId,
     group_name: &str,
 ) -> Option<Arc<LayoutReport>> {
-    static CACHE: OnceLock<Mutex<HashMap<u64, Option<Arc<LayoutReport>>>>> = OnceLock::new();
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Documents closed long ago needn't be remembered; one is cheap to redo.
-    if cache.len() > 512 {
-        cache.clear();
+    if tag.classic_engine().is_some() {
+        return None;
     }
-    cache
-        .entry(document)
-        .or_insert_with(|| {
-            // A classic tag embeds no layout: it is read through the
-            // definitions, so there is nothing of its own to differ.
-            if tag.classic_engine().is_some() {
-                return None;
-            }
-            let current = current_layout(definitions_root, game, group_name)?;
-            let diff = diff_layouts(tag, &current);
-            if diff.is_empty() {
-                return None;
-            }
-            let path = definitions_root.join(game.as_str()).join(format!("{group_name}.json"));
-            let preview = TagFile::new(path).ok().map(|mut preview| {
-                for struct_diff in &diff.structs {
-                    if struct_diff.fields.iter().any(|c| matches!(c.kind, FieldChangeKind::Added { .. })) {
-                        add_elements_along(&mut preview, &struct_diff.path);
-                    }
-                }
-                preview
-            });
-            Some(Arc::new(LayoutReport { diff, preview }))
-        })
-        .clone()
+    let current = current_layout(definitions_root, game, group_name)?;
+    let diff = diff_layouts(tag, &current);
+    if diff.is_empty() {
+        return None;
+    }
+    // A preview is never saved. Use the same layout as the comparison,
+    // sharing immutable blocks and copying only paths to newly added fields.
+    let mut preview = None;
+    for struct_diff in &diff.structs {
+        if struct_diff.fields.iter().any(|c| matches!(c.kind, FieldChangeKind::Added { .. })) {
+            add_elements_along(preview.get_or_insert_with(|| TagFile::clone(&current)), &struct_diff.path);
+        }
+    }
+    Some(Arc::new(LayoutReport { diff, preview }))
 }
 
 /// The field of `current` that the [`StructDiff`] path `rest` starts with,
@@ -587,7 +571,7 @@ mod tests {
         let current = TagFile::new(&schema).unwrap();
         assert!(!diff_layouts(&classic, &current).is_empty());
         assert!(
-            document_layout_diff(u64::MAX - 3, &classic, &definitions, GameId::Halo2, "biped").is_none()
+            document_layout_diff(&classic, &definitions, GameId::Halo2, "biped").is_none()
         );
     }
 
@@ -692,7 +676,7 @@ mod tests {
     fn a_shipped_tag_on_an_older_layout_is_found_and_a_new_one_is_not() {
         let definitions = crate::core::bundled::locate_definitions_root();
         let fresh = TagFile::new(definitions.join("haloreach_mcc/sound_mix.json")).unwrap();
-        assert!(document_layout_diff(u64::MAX - 1, &fresh, &definitions, GameId::HaloReach, "sound_mix").is_none());
+        assert!(document_layout_diff(&fresh, &definitions, GameId::HaloReach, "sound_mix").is_none());
 
         let tags = crate::core::test_kits::hrek_tags();
         let path = tags.join("sound/sound_mix.sound_mix");
@@ -701,9 +685,13 @@ mod tests {
             return;
         }
         let shipped = TagFile::read(&path).unwrap();
-        let diff = document_layout_diff(u64::MAX - 2, &shipped, &definitions, GameId::HaloReach, "sound_mix")
+        let diff = document_layout_diff(&shipped, &definitions, GameId::HaloReach, "sound_mix")
             .expect("the shipped sound_mix is on an older layout");
         assert_eq!(layout_notice_text(&diff.diff), "Older layout: 1 struct differs");
+        assert!(diff.preview.is_some());
+        let weak = Arc::downgrade(&diff);
         assert!(diff.diff.structs[0].fields.iter().any(|c| c.name == "default transmission settings"));
+        drop(diff);
+        assert!(weak.upgrade().is_none(), "the process-wide schema must not retain a document report");
     }
 }

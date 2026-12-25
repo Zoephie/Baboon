@@ -1,104 +1,25 @@
 //! The shader value cell: thumbnails, the simplified value and the editable value with its colour preview.
 
 use super::*;
+use crate::app::browser::{HOVER_THUMBNAIL_EDGE, ThumbnailKind};
 use crate::app::ui_kit::wheel::{combo_box_with_wheel_step, combo_scroll_next_i64};
+use blam_tags::{TagKey, TagName};
 
-/// Decode a referenced bitmap into a small thumbnail texture, cached in egui
-/// memory keyed by ref path (Phase 4.2). `Some(None)` is cached for refs that
-/// fail to load/decode so the decode isn't retried every frame.
-/// A shader row's bitmap thumbnail: being decoded on a worker, or the texture
-/// it became (`None` if it would not decode). Shared, so the worker's result
-/// lands in the slot the frame holds.
-#[derive(Clone)]
-pub(super) enum ShaderThumb {
-    Decoding(std::sync::Arc<std::sync::Mutex<Option<Option<egui::ColorImage>>>>),
-    Ready(Option<egui::TextureHandle>),
-}
-
-/// The thumbnail for `open_ref`, or `None` while it decodes. The decode (a tag
-/// read, a bitmap decode and a downscale per bitmap row) runs on a worker: in
-/// the draw it stalled the first frame of every shader shown, several rows
-/// each in Simplified, where at-default rows show their defaults.
+/// The app's thumbnail of the bitmap `open_ref`, or `None` while it is
+/// decoded, when it has no picture, and in a view that reads no other tag.
+/// Decoded for the hover popup's size: the row draws the same picture small.
 pub(in crate::app::editor) fn shader_bitmap_thumbnail(
     ui: &Ui,
     edit: &FieldEditContext<'_>,
     group_tag: u32,
     open_ref: &str,
 ) -> Option<egui::TextureHandle> {
-    // Keyed by the source too: the decode resolves `open_ref` against this
-    // kit's tags root, and a relative tag path means different bitmaps in
-    // different games. Without the root, whichever workspace decoded first won
-    // and the other showed its thumbnail.
-    let cache_id = egui::Id::unique(("shader_bitmap_thumb", edit.tags_root, group_tag, open_ref));
-    match ui.data(|d| d.get_temp::<ShaderThumb>(cache_id)) {
-        Some(ShaderThumb::Ready(texture)) => return texture,
-        Some(ShaderThumb::Decoding(slot)) => {
-            let done = slot.lock().ok().and_then(|mut slot| slot.take());
-            let image = done?;
-            let texture = image.map(|image| {
-                ui.ctx().load_texture(format!("shader_thumb:{group_tag}:{open_ref}"), image, egui::TextureOptions::LINEAR)
-            });
-            ui.data_mut(|d| d.insert_temp(cache_id, ShaderThumb::Ready(texture.clone())));
-            return texture;
-        }
-        None => {}
-    }
-    let Some(job) = shader_bitmap_job(edit, group_tag, open_ref) else {
-        ui.data_mut(|d| d.insert_temp(cache_id, ShaderThumb::Ready(None)));
-        return None;
-    };
-    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let (written, ctx) = (slot.clone(), ui.ctx().clone());
-    crate::app::shell::worker::spawn_background("Decoding a shader bitmap thumbnail", move || {
-        let image = job.decode();
-        if let Ok(mut written) = written.lock() {
-            *written = Some(image);
-        }
-        ctx.request_repaint();
-    });
-    ui.data_mut(|d| d.insert_temp(cache_id, ShaderThumb::Decoding(slot)));
-    None
-}
-
-/// What a worker needs to decode a shader row's bitmap thumbnail.
-pub(super) struct ShaderBitmapJob {
-    path: std::path::PathBuf,
-    game: Option<crate::core::game::GameId>,
-    definitions_root: Option<std::path::PathBuf>,
-    group_tag: u32,
-}
-
-pub(super) fn shader_bitmap_job(edit: &FieldEditContext<'_>, group_tag: u32, open_ref: &str) -> Option<ShaderBitmapJob> {
-    let root = edit.tags_root?;
-    let ext = blam_tags::paths::group_tag_to_extension(group_tag)?;
-    Some(ShaderBitmapJob {
-        path: blam_tags::paths::resolve_tag_path(root, open_ref, ext),
-        game: edit.game,
-        definitions_root: edit.definitions_root.map(std::path::Path::to_path_buf),
-        group_tag,
-    })
-}
-
-impl ShaderBitmapJob {
-    fn decode(&self) -> Option<egui::ColorImage> {
-        // Use the source-aware loader so classic (Halo CE / Halo 2) bitmaps decode
-        // too — they need a JSON layout, not the plain `TagFile::read`.
-        let tag = crate::core::source::read_tag_at_path(
-            &self.path,
-            self.game,
-            self.definitions_root.as_deref(),
-            self.group_tag,
-        )
-        .ok()?;
-        let data = build_bitmap_preview(&tag, 0, 0).ok()?;
-        // Cap at 256px: drawn small inline (GPU downscales) and at native size in the
-        // hover preview popup, matching Foundation's 256px help-popup image.
-        let (rgba, w, h) = crate::app::editor::downscale_rgba(&data.rgba, data.width, data.height, 256);
-        if w == 0 || h == 0 {
-            return None;
-        }
-        Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
-    }
+    let tags = edit.tags?;
+    // The key names the kit too: a tag path means different bitmaps in
+    // different games.
+    let key = TagKey { store: tags.store().id(), group: group_tag, name: TagName::new(open_ref) };
+    edit.thumbnails.begin_pass(crate::app::ui_kit::frame_pass(ui.ctx()));
+    edit.thumbnails.get(tags, &key, ThumbnailKind::Bitmap, HOVER_THUMBNAIL_EDGE).texture()
 }
 
 /// How opaque a Simplified grid draws a control showing a default.

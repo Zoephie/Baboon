@@ -39,6 +39,7 @@ impl Dialog for FindWindow {
             filter_changed: false,
             replace_action: None,
             run_selection: false,
+            stop: false,
             step: 0,
             query_escape: false,
         };
@@ -76,7 +77,7 @@ impl Dialog for FindWindow {
             });
         let FindDraft {
             query, replacement, replace_mode, filter_results, changed, replacement_changed,
-            filter_changed, replace_action, run_selection, step, query_escape,
+            filter_changed, replace_action, run_selection, stop, step, query_escape,
         } = draft;
         if changed {
             cx.send(SearchCommand::FindChanged(query));
@@ -86,6 +87,9 @@ impl Dialog for FindWindow {
         if let Some(all) = replace_action { cx.send(SearchCommand::Replace(all)); }
         if run_selection {
             cx.send(SearchCommand::FindRunSelection);
+        }
+        if stop {
+            cx.send(SearchCommand::FindStop);
         }
         if filter_changed {
             cx.send(SearchCommand::FindFilter(filter_results));
@@ -121,6 +125,8 @@ struct FindDraft {
     replace_action: Option<bool>,
     /// Find was pressed, or Enter in a query that runs only when asked.
     run_selection: bool,
+    /// Stop was pressed during a search of all tags.
+    stop: bool,
     /// Step to the next (1) or previous (-1) match.
     step: isize,
     /// Enter and Escape belong to the query box. They used to be read from
@@ -381,8 +387,8 @@ fn option_grid(ui: &mut Ui, find: &FindDialogState, draft: &mut FindDraft) {
     });
 }
 
-/// The band along the window's foot: Find, Filter Results, Replace and
-/// Replace All, the match counter and the step arrows.
+/// The band along the window's foot: Find (Stop while all tags are searched),
+/// Filter Results, Replace and Replace All, the match counter and the step arrows.
 fn action_bar(ui: &mut Ui, cx: &Ctx, find: &FindDialogState, draft: &mut FindDraft) {
     ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0),
         egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -391,7 +397,10 @@ fn action_bar(ui: &mut Ui, cx: &Ctx, find: &FindDialogState, draft: &mut FindDra
         paint_frame_band(ui, fill, background, ui.visuals().window_corner_radius,
             ui.visuals().window_stroke, foundation_block_bar(), false);
         let manual = draft.query.is_explicit(draft.replace_mode);
-        if manual {
+        if manual && find.progress.searching && draft.query.within == FindWithin::AllTags {
+            draft.stop |= icon_text_button(ui, ButtonIcon::Stop, "Stop", true)
+                .on_hover_text("Stop the search in progress; see the bottom status bar").clicked();
+        } else if manual {
             let no_selection = draft.query.strings.as_ref().is_some_and(|options| options.selected_rows)
                 && find.string_context.as_ref().is_none_or(|context| context.selected.is_empty());
             let enabled = !find.progress.searching && !draft.query.text.is_empty() && !no_selection;

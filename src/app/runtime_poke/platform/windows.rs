@@ -1,6 +1,7 @@
 //! The Windows platform: driving a poke against the live game process.
 
 use super::*;
+use crate::core::source::read_entry_scan;
 use sha2::{Digest, Sha256};
 use std::ffi::c_void;
 use std::fs::File;
@@ -652,7 +653,7 @@ fn validate_discovery(
         let Ok(live) = index.find(&entry.display_path, entry.group_tag) else {
             continue;
         };
-        let Ok(baseline) = read_entry(source, entry) else {
+        let Ok(baseline) = read_entry_scan(source, entry) else {
             continue;
         };
         // Another tag only corroborates the index. One that is resident
@@ -817,7 +818,7 @@ pub(super) fn prepare(
     edited: &TagFile,
     prior: Option<&LastPoke>,
 ) -> Result<PokePlan, String> {
-    let baseline = read_entry(source, entry)
+    let baseline = read_entry_scan(source, entry)
         .map_err(|error| format!("could not read shipped tag: {error:#}"))?;
     if baseline.header.group_tag != edited.header.group_tag
         || edited.header.group_tag != entry.group_tag

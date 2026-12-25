@@ -89,7 +89,7 @@ fn the_installed_language_scan_is_reasked_on_a_clock_rather_than_a_frame() {
     let scan = |time: f64| {
         let root = root.clone();
         frame_at(&ctx, time, move |ui| {
-            installed_sound_languages(ui.ctx(), Some(GameId::Halo3), &root)
+            await_sound_languages(ui.ctx(), Some(GameId::Halo3), &root)
         })
     };
 
@@ -97,9 +97,8 @@ fn the_installed_language_scan_is_reasked_on_a_clock_rather_than_a_frame() {
     std::fs::write(bank_dir.join("english.fsb"), []).unwrap();
 
     // A frame inside the recheck window does not go back to the disk, so the
-    // bank that appeared is not seen yet. Re-reading the directory on every
-    // frame is exactly what this change is about: two players, several panes,
-    // sixty times a second, on a tree that is often a network drive.
+    // bank that appeared is not seen yet: two players in several panes would
+    // read the folder sixty times a second, often on a network drive.
     let second = scan(0.25);
     assert!(
         second.is_empty(),
@@ -111,7 +110,7 @@ fn the_installed_language_scan_is_reasked_on_a_clock_rather_than_a_frame() {
 }
 
 use blam_tags::TagFieldData;
-use crate::app::audio::{InlineCodec, SoundAction, SoundOwner, SoundRequest, SoundRequests};
+use crate::app::audio::{SoundAction, SoundOwner, SoundRequest, SoundRequests};
 use std::collections::VecDeque;
 
 pub(super) mod support;

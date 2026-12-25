@@ -269,15 +269,23 @@ fn gate_load() {
 /// Objects the flag-name gate loads beside [`LOAD_SET`], for names only
 /// newer tag layouts carry: they stay out of the load gate's snapshots.
 /// Halo 4's fuel rod bolt carries a tracer saved after `tracerAppearanceFlags`
-/// gained `can render low res`; the banshee's tracers predate it.
-const FLAG_ONLY_SET: &[LoadGate] = &[(
-    GameId::Halo4,
-    &[(
-        "objects\\weapons\\support_high\\storm_fuel_rod_cannon\\projectiles\\flak_bolt",
-        "projectile",
-        b"proj",
-    )],
-)];
+/// gained `can render low res`; the banshee's tracers predate it. Turf's
+/// hornet is the only Halo 3 object with a flare saved after its reflections'
+/// `flags` gained `use legacy H3 flares system`.
+const FLAG_ONLY_SET: &[LoadGate] = &[
+    (
+        GameId::Halo4,
+        &[(
+            "objects\\weapons\\support_high\\storm_fuel_rod_cannon\\projectiles\\flak_bolt",
+            "projectile",
+            b"proj",
+        )],
+    ),
+    (
+        GameId::Halo3,
+        &[("objects\\levels\\multi\\s3d_turf\\turf_hornet\\turf_hornet", "scenery", b"scen")],
+    ),
+];
 
 /// Every flag name the preview's loaders read from a field over the objects
 /// of [`LOAD_SET`] and [`FLAG_ONLY_SET`] is in that field's list in at least

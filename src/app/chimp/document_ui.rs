@@ -408,18 +408,24 @@ fn draw_chimp_document_pane(
             None
         }
         ChimpDocumentView::Mesh => {
-            match pane.mesh_preview.as_ref() {
-                Some(Ok(preview)) => model_preview::draw_standalone_mesh_preview(
+            let settings = cx.model.prefs.viewport;
+            let mut edited = settings;
+            match pane.mesh_preview.as_mut() {
+                Some(Ok(mesh)) => model_preview::draw_standalone_mesh_preview(
                     ui,
-                    preview,
                     &mut pane.mesh_preview_state,
+                    mesh,
+                    &mut edited,
                 ),
                 Some(Err(error)) => {
-                    ui.colored_label(panel_error_text(), error);
+                    ui.colored_label(panel_error_text(), error.as_str());
                 }
                 None => {
                     ui.label(RichText::new("No mesh geometry found.").color(subtle_dark()));
                 }
+            }
+            if edited != settings {
+                cx.edit_prefs(move |prefs| prefs.viewport = edited);
             }
             None
         }
@@ -565,15 +571,11 @@ fn draw_chimp_texture_preview(
         ui.label("This package has no Texture2D export to preview.");
         return;
     };
-    let texture_key = format!(
-        "chimp_texture_{}_{}",
-        document.package, preview.export_index
-    );
     let ctx = ui.ctx().clone();
 
     // A replacement GPU can have a smaller texture limit. Choose the
-    // layer's usable mip *before* decoding, so this very pass replaces the
-    // old texture and never asks egui to upload the oversized level.
+    // layer's usable mip *before* decoding, so this very pass shows it and
+    // never cuts the oversized level down for display.
     if let Ok(surfaces) = &preview.surfaces {
         let max_side = ctx.input(|input| input.max_texture_side);
         let layer_index = preview.preview.image_index.min(surfaces.layers.len().saturating_sub(1));
@@ -610,11 +612,10 @@ fn draw_chimp_texture_preview(
             ),
             Err(error) => Err(error.clone()),
         });
-        preview.preview.texture_dirty = true;
     }
 
     preview.preview.apply_view_settings(*view_settings);
-    draw_bitmap_preview_data(ui, &ctx, &texture_key, &mut preview.preview, true, "Layer", None);
+    draw_bitmap_preview_data(ui, &ctx, &mut preview.preview, true, "Layer", None);
     *view_settings = preview.preview.view_settings();
 }
 
@@ -869,11 +870,9 @@ mod tests {
         pane.texture_previews = vec![ChimpTexturePreview { export_index: 0, preview: Default::default(), surfaces: Ok(original.clone()) }];
         let mut settings = BitmapPreviewViewSettings::default();
         let ctx = egui::Context::default();
-        ctx.tex_manager().write().set_retain_images(true);
-        let mut id = None;
         for (limit, expected_mip, size, color) in [
-            (4096, 0, [4096, 2], egui::Color32::RED),
-            (2048, 1, [2048, 1], egui::Color32::BLUE),
+            (4096, 0, [4096, 2], [255, 0, 0, 255]),
+            (2048, 1, [2048, 1], [0, 0, 255, 255]),
         ] {
             let input = egui::RawInput { max_texture_side: Some(limit), ..Default::default() };
             let _ = crate::app::run_ui_test(&ctx, input, |ui| draw_chimp_texture_preview(ui, &document, &mut pane, &mut settings));
@@ -881,13 +880,11 @@ mod tests {
             assert_eq!(view.surfaces.as_ref().unwrap(), &original);
             assert_eq!(view.preview.mip_index, expected_mip);
             assert_eq!(view.preview.decoded_for, Some((0, expected_mip)));
-            let texture = view.preview.texture.as_ref().expect("an image is shown on this pass");
-            assert_eq!(texture.id(), *id.get_or_insert(texture.id()));
-            assert_eq!(texture.resolution(), size);
-            let manager = ctx.tex_manager();
-            let manager = manager.read();
-            let egui::ImageData::Color(image) = manager.retained_image(texture.id()).unwrap();
-            assert!(image.pixels().iter().all(|pixel| *pixel == color));
+            let shown = view.preview.decoded.as_ref().expect("an image is shown on this pass").as_ref().unwrap();
+            assert_eq!([shown.width, shown.height], size);
+            assert_eq!(shown.pixel(shown.width - 1, shown.height - 1), Some(color));
+            assert_eq!(shown.pixel(shown.width, 0), None);
+            assert!(shown.rgba().as_chunks::<4>().0.iter().all(|texel| *texel == color));
         }
     }
 

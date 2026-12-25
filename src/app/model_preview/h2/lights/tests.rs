@@ -227,6 +227,7 @@ fn light() -> H2Light {
         specular_radius: 3.0,
         effect_duration: 0.0,
         effect_falloff: 0,
+        path: String::new(),
     }
 }
 
@@ -268,6 +269,15 @@ fn a_light_with_no_color_or_size_is_out() {
         sprites_of(&at, Some(&values(0.0)), &none, [1.0, 1.0])
         .is_empty()
     );
+    // A light too dim to draw keeps its flare back too.
+    assert!(
+        sprites_of(&at, Some(&values(0.1)), &none, [1.0, 1.0])
+        .is_empty()
+    );
+    assert!(
+        !sprites_of(&at, Some(&values(0.5)), &none, [1.0, 1.0])
+        .is_empty()
+    );
     at.light = Some(H2Light {
         size: [0.0, 0.0],
         ..light()
@@ -305,7 +315,6 @@ fn point(light: H2Light) -> H2PointLight {
         light,
         effect: None,
         only_under: None,
-        path: String::new(),
     }
 }
 

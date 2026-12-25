@@ -96,8 +96,7 @@ pub fn build_group_tree_beneath(entries: &[TagEntry], folder: &Path) -> TagTree 
     build_group_tree_from_indices(
         entries,
         entries.iter().enumerate().filter_map(|(index, entry)| {
-            display_path_is_beneath(&split_display_path(&entry.display_path), &prefix)
-                .then_some(index)
+            entry_beneath_prefix(entry, &prefix).then_some(index)
         }),
     )
 }
@@ -105,11 +104,9 @@ pub fn build_group_tree_beneath(entries: &[TagEntry], folder: &Path) -> TagTree 
 /// Whether an entry lives below `folder` rather than being the folder itself.
 /// Paths are source-relative and compared case-insensitively to match Windows
 /// editing-kit behavior.
+#[cfg(test)]
 pub fn entry_is_beneath_folder(entry: &TagEntry, folder: &Path) -> bool {
-    display_path_is_beneath(
-        &split_display_path(&entry.display_path),
-        &folder_prefix(folder),
-    )
+    entry_beneath_prefix(entry, &folder_prefix(folder))
 }
 
 /// A folder's display path, split into the segments `display_path_is_beneath` compares
@@ -126,7 +123,10 @@ pub fn folder_prefix(folder: &Path) -> Vec<String> {
 
 /// Whether `entry` lies beneath a folder already split by [`folder_prefix`].
 pub fn entry_beneath_prefix(entry: &TagEntry, prefix: &[String]) -> bool {
-    display_path_is_beneath(&split_display_path(&entry.display_path), prefix)
+    let mut segments = tag_path::segments(&entry.display_path);
+    prefix.iter().all(|expected| {
+        segments.next().is_some_and(|segment| segment.eq_ignore_ascii_case(expected))
+    }) && segments.next().is_some()
 }
 
 // How many times a folder path was split for a containment test, per thread, under
@@ -220,9 +220,20 @@ fn build_group_tree_from_indices(
     indices: impl IntoIterator<Item = usize>,
 ) -> TagTree {
     let mut root = TreeBuildNode::default();
+    let mut labels = HashMap::new();
     for index in indices {
-        let label = group_tree_label(&entries[index]);
-        root.children.entry(label).or_default().entries.push(index);
+        let entry = &entries[index];
+        // Entries usually share a name for their fourcc, but the same fourcc
+        // can have multiple names. File by the rendered label so that distinct
+        // inputs that render alike still share one node.
+        let label = labels
+            .entry((entry.group_tag, entry.group_name.as_deref()))
+            .or_insert_with(|| group_tree_label(entry));
+        if let Some(node) = root.children.get_mut(label.as_str()) {
+            node.entries.push(index);
+        } else {
+            root.children.entry(label.clone()).or_default().entries.push(index);
+        }
     }
     TagTree {
         children: finish_children(root.children, Path::new("")),
@@ -353,7 +364,7 @@ pub fn load_folder_node_entries(
 // The scan itself (walking, probing, which file errors it passes over) is
 // the engine's loose-folder backend; here its paths become entries.
 pub(crate) use blam_tags::tag_file_backends::tag_files_scan::{
-    is_hidden_folder, parallel_file_pass, skippable_file_error, walk_item,
+    is_hidden_folder, is_probed_file, parallel_file_pass, skippable_file_error, walk_item,
 };
 use blam_tags::tag_file_backends::tag_files_scan::{find_tag_files, find_tag_files_in_folder};
 
@@ -542,7 +553,10 @@ pub(crate) fn retain_loaded_folder_entries(
     remap(&mut tree.entries, &mut tree.children, &indices);
 }
 
-fn list_direct_child_nodes(root: &Path, rel_path: &Path) -> Result<Vec<TagTreeNode>> {
+/// The folders directly in `rel_path` as nodes nothing is loaded in yet, with
+/// their paths from `root`. It lists the directory, so a caller whose folders
+/// may be on a slow disk asks from a worker.
+pub(crate) fn list_direct_child_nodes(root: &Path, rel_path: &Path) -> Result<Vec<TagTreeNode>> {
     let rel_path: PathBuf = rel_path.components().collect();
     let folder = root.join(&rel_path);
     let mut children = Vec::new();
@@ -555,10 +569,17 @@ fn list_direct_child_nodes(root: &Path, rel_path: &Path) -> Result<Vec<TagTreeNo
             continue;
         }
         let label = item.file_name().to_string_lossy().into_owned();
-        children.push(build_folder_node(rel_path.join(label)));
+        children.push(rel_path.join(label));
     }
-    children.sort_by_cached_key(|a| natural_key(&a.label));
-    Ok(children)
+    Ok(folder_nodes(children))
+}
+
+/// A node with nothing loaded in it for each of `folders`, in the order the
+/// browser lists them.
+pub(crate) fn folder_nodes(folders: impl IntoIterator<Item = PathBuf>) -> Vec<TagTreeNode> {
+    let mut nodes: Vec<TagTreeNode> = folders.into_iter().map(build_folder_node).collect();
+    nodes.sort_by_cached_key(|node| natural_key(&node.label));
+    nodes
 }
 
 fn build_folder_node(rel_path: PathBuf) -> TagTreeNode {
@@ -783,6 +804,85 @@ mod tests {
         let broken = case(&[0xFF, 0xFE, b'x', b' '], Some("broken"));
         assert!(entry_in_group_label(&broken, &group_tree_label(&broken)));
         assert!(!entry_in_group_label(&broken, "broken \u{FFFD}"));
+    }
+
+    #[test]
+    #[ignore = "reads installed MCC catalogues"]
+    fn measure_group_tree_rebuilds() {
+        use crate::core::format::TagNameIndexExt;
+        use crate::core::game::GameId;
+        let definitions = crate::core::bundled::locate_definitions_root();
+        for (kit, game) in [
+            ("HCEEK", GameId::HaloCe), ("H2EK", GameId::Halo2), ("H3EK", GameId::Halo3),
+            ("ODSTEK", GameId::Halo3Odst), ("HREK", GameId::HaloReach), ("H4EK", GameId::Halo4),
+            ("H2AEK", GameId::Halo2Amp),
+        ] {
+            let Some(path) = std::env::var_os(format!("BLAM_TEST_{kit}")) else { continue };
+            let names = TagNameIndex::load_game(&definitions, game).unwrap();
+            let entries = scan_folder_subtree_entries(Path::new(&path), Path::new(""), &names).unwrap();
+            assert!(!entries.is_empty());
+            let run = |reuse| {
+                let before = group_label_builds();
+                let start = std::time::Instant::now();
+                let tree = if reuse {
+                    build_group_tree(&entries)
+                } else {
+                    let mut root = TreeBuildNode::default();
+                    for (at, entry) in entries.iter().enumerate() {
+                        root.children.entry(group_tree_label(entry)).or_default().entries.push(at);
+                    }
+                    TagTree { children: finish_children(root.children, Path::new("")), entries: root.entries }
+                };
+                (start.elapsed().as_micros(), group_label_builds() - before, tree)
+            };
+            for i in 0..6 {
+                let (old, new) = if i % 2 == 0 { (run(false), run(true)) } else {
+                    let new = run(true);
+                    (run(false), new)
+                };
+                assert_eq!(old.2.children.len(), new.2.children.len());
+                for (a, b) in old.2.children.iter().zip(&new.2.children) {
+                    assert_eq!(a.label, b.label);
+                    assert_eq!(a.entries, b.entries);
+                }
+                println!("groups {kit} {i} {} {} {} {}", old.1, new.1, old.0, new.0);
+            }
+        }
+    }
+
+    #[test]
+    fn group_trees_build_each_label_input_once_and_keep_indices_in_order() {
+        let entry = |path: &str, group_name: Option<&str>| TagEntry {
+            key: format!("file:{path}"),
+            display_path: path.to_owned(),
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            group_name: group_name.map(crate::core::source::intern_group_name),
+            location: TagEntryLocation::LooseFile(PathBuf::from(path)),
+        };
+        let entries = [
+            entry(r"objects\a.bitmap", Some("bitmap")),
+            entry(r"objects\b.bitmap", Some("custom")),
+            entry(r"objects\c.bitmap", Some("bitmap")),
+            entry(r"levels\d.bitmap", None),
+            entry(r"objects\e.bitmap", None),
+            entry(r"objects\f.bitmap", Some("custom")),
+        ];
+        let groups = |tree: TagTree| {
+            tree.children.into_iter().map(|node| (node.label, node.entries)).collect::<Vec<_>>()
+        };
+        let before = group_label_builds();
+        assert_eq!(
+            groups(build_group_tree(&entries)),
+            [("bitmap bitm".to_owned(), vec![0, 2, 3, 4]), ("custom bitm".to_owned(), vec![1, 5])],
+        );
+        assert_eq!(group_label_builds() - before, 3);
+
+        let before = group_label_builds();
+        assert_eq!(
+            groups(build_group_tree_beneath(&entries, Path::new("objects"))),
+            [("bitmap bitm".to_owned(), vec![0, 2, 4]), ("custom bitm".to_owned(), vec![1, 5])],
+        );
+        assert_eq!(group_label_builds() - before, 3);
     }
 
     #[test]
@@ -1593,6 +1693,21 @@ mod tests {
             &entries[0],
             Path::new("objects/characters/brute")
         ));
+    }
+
+    #[test]
+    fn folder_containment_requires_a_whole_prefix_and_a_leaf() {
+        let prefix = folder_prefix(Path::new("objects/brute"));
+        for (path, beneath) in [
+            (r"\Objects\\BRUTE\bitmap.bitmap", true),
+            (r"objects\brute\nested\bitmap.bitmap", true),
+            (r"objects\brute\", false),
+            (r"objects\brutes\bitmap.bitmap", false),
+            (r"objects", false),
+            ("", false),
+        ] {
+            assert_eq!(entry_beneath_prefix(&folder_entry("entry", path), &prefix), beneath, "{path}");
+        }
     }
 
     fn folder_entry(key: &str, display_path: &str) -> TagEntry {

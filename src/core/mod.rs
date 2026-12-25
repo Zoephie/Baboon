@@ -17,6 +17,7 @@ pub(crate) mod game;
 pub(crate) mod game_cache;
 pub(crate) mod group_hierarchy;
 pub(crate) mod index_targets;
+pub(crate) mod local_time;
 pub(crate) mod keyword_catalog;
 pub(crate) mod keywords;
 pub(crate) mod kit_import;

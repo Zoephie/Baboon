@@ -107,13 +107,24 @@ fn model_preview_pane(h: &mut Harness) -> crate::app::loose_fixture::LooseKit {
     kit.write_mcc("objects\\smoke", "render_model", |_| {});
     kit.install(&mut h.app);
     let key = kit.open(&mut h.app, "objects\\smoke.render_model");
-    let id = h.app.model.kits[h.app.model.active].id;
-    h.app.views[id].caches.model_previews.insert(
-        key.clone(),
-        crate::app::model_preview::state::ModelPreviewState::loaded_empty_for_test(&key),
-    );
+    show_object_page(h, &key, crate::app::model_preview::state::ModelPreviewState::loaded_empty_for_test(&key));
     h.idle(4);
     kit
+}
+
+/// Put `object` on the page of the active kit's tag `key`, its Model
+/// Preview tab in front.
+fn show_object_page(h: &mut Harness, key: &str, object: crate::app::model_preview::state::ModelPreviewState) {
+    let id = h.app.model.kits[h.app.model.active].id;
+    let tab = h.app.views[id].caches.model_previews.entry(key.to_owned()).or_default();
+    tab.active_tab = crate::app::model_preview::state::ModelTagPanelTab::ModelPreview;
+    tab.object = object;
+}
+
+/// The preview page of the active kit's tag `key`, once it was drawn.
+fn preview_page<'a>(h: &'a Harness, key: &str) -> Option<&'a crate::app::model_preview::state::PreviewTab> {
+    let id = h.app.model.kits[h.app.model.active].id;
+    h.app.views[id].caches.model_previews.get(key)
 }
 
 /// Frames until `done`, letting background work land, or panic naming

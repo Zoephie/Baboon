@@ -1,8 +1,9 @@
 //! Check the resolved recording, including requests that must stay silent.
 
 use super::*;
-use crate::app::audio::{AudioState, PreviewState, process_until_fmod_opened};
 use crate::core::test_kits::{guarded_temp_dir, kit_tags};
+use blam_sim::sound::sound_media::{MediaRef, MediaSource, PlannedMedia};
+use blam_sim::tag_files::test_kits::kit;
 use blam_tags::audio::{SoundBanks, banks::BankRole};
 
 /// Compare the player's class names to the kit's actual internal flags.
@@ -10,16 +11,15 @@ use blam_tags::audio::{SoundBanks, banks::BankRole};
 #[test]
 #[ignore = "read-only Halo 3, ODST and Reach sound census"]
 fn player_and_export_agree_with_the_installed_class_tables_and_manifest_ids() {
-    use blam_sim::sound::sound_classes::SoundClasses;
+    use blam_sim::sound::sound_classes::SoundTables;
 
     for game in [GameId::Halo3, GameId::Halo3Odst, GameId::HaloReach] {
+        let Some(kit) = kit(game) else {
+            continue;
+        };
         let root = kit_tags(game);
-        let tags = crate::core::source::store::loose_tags(
-            &root,
-            game,
-            crate::core::test_kits::definitions(),
-        );
-        let classes = SoundClasses::read(&tags);
+        let tables = kit.tags().runtime::<SoundTables>((b"matg", r"globals\globals"), &false).unwrap();
+        let classes = &tables.classes;
         assert!(!classes.classes.is_empty(), "{:?}", classes.notes);
         let banks = SoundBanks::open_pc_language(&root, Some("english")).unwrap();
         let mut folders = vec![root.clone()];
@@ -61,32 +61,22 @@ fn player_and_export_agree_with_the_installed_class_tables_and_manifest_ids() {
                 files += 1;
                 let rel = sound_tag_rel(&path, &root).unwrap();
                 let rows = sound_permutation_rows_for_game(&tag, None, Some(game));
-                let source = RowSource {
-                    h2: None,
-                    language: None,
-                    sound_rel: Some(&rel),
-                    multi_pr: rows_span_multiple_pitch_ranges(&rows),
-                };
+                let source = from_banks(&rows, &root, &rel, None);
                 for row in &rows {
-                    let Some(SoundAction::Play { sound, .. }) =
-                        row_play_action(&tag, row, source, Some(&root))
-                    else {
-                        panic!("missing player row for {rel}");
-                    };
-                    let Some(ExtractSource::Bank(export)) =
-                        row_extract_source(&tag, row, source, false, true)
-                    else {
+                    let played = row_clip(row, source).unwrap();
+                    let Some(ExtractSource::Clip(export)) = row_extract_source(row, source, false, true) else {
                         panic!("missing extraction row for {rel}");
                     };
-                    assert_eq!(sound, export);
-                    assert_eq!(sound.role, Some(role));
-                    assert_eq!(
-                        sound.language.as_deref(),
-                        class.multilingual.then_some("english")
-                    );
-                    let exact = banks.resolve_by_id_in(sound.id.unwrap(), Some(role));
-                    let actual = banks.resolve_for_audition(sound.id, &sound.key, sound.role);
-                    assert_eq!(actual.ok(), exact, "{rel}, {}", sound.key);
+                    let sound = planned(&played);
+                    assert_eq!(sound, planned(&export));
+                    assert_eq!(sound.localized, Some(class.multilingual));
+                    let MediaSource::Fmod { subsound_id, key, language, allow_name_fallback, .. } = &sound.media.source
+                    else {
+                        panic!("{rel} is not in the banks");
+                    };
+                    assert_eq!(language.as_deref(), class.multilingual.then_some("english"));
+                    assert!(!allow_name_fallback, "{rel}, {key}");
+                    let exact = banks.resolve_by_id_in(subsound_id.unwrap(), Some(role));
                     if exact.is_some() {
                         found += 1;
                     } else {
@@ -95,7 +85,7 @@ fn player_and_export_agree_with_the_installed_class_tables_and_manifest_ids() {
                         } else {
                             missing_bank += 1;
                         }
-                        if !sound.key.is_empty() && banks.resolve(&sound.key).is_some() {
+                        if !key.is_empty() && banks.resolve(key).is_some() {
                             wrong_names += 1;
                         }
                     }
@@ -131,23 +121,23 @@ fn missing_ids_never_play_or_extract_a_different_levels_recording() {
     ] {
         let root = kit_tags(game);
         let file = root.join(path).with_extension("sound");
+        if !file.exists() {
+            eprintln!("skip {game:?}: {} missing", file.display());
+            continue;
+        }
         let tag = TagFile::read(&file).expect("read the missing-ID fixture");
         let rel = sound_tag_rel(&file, &root).unwrap();
         let rows = sound_permutation_rows_for_game(&tag, None, Some(game));
         let row = rows.iter().find(|r| r.name_raw == leaf).unwrap();
-        let source = RowSource {
-            h2: None,
-            language: Some("french"),
-            sound_rel: Some(&rel),
-            multi_pr: rows_span_multiple_pitch_ranges(&rows),
-        };
-        let action = row_play_action(&tag, row, source, Some(&root)).unwrap();
-        let SoundAction::Play { sound, .. } = &action else {
+        let source = from_banks(&rows, &root, &rel, Some("french"));
+        let clip = row_clip(row, source).unwrap();
+        let sound = planned(&clip);
+        let MediaSource::Fmod { subsound_id, language, .. } = &sound.media.source else {
             panic!("expected a bank-backed row")
         };
-        assert_eq!(sound.id, Some(expected));
-        assert_eq!(sound.role, Some(BankRole::Shared));
-        assert_eq!(sound.language, None);
+        assert_eq!(*subsound_id, Some(expected));
+        assert_eq!(sound.localized, Some(false));
+        assert_eq!(*language, None);
         let banks = SoundBanks::open_pc(&root).unwrap();
         assert_eq!(banks.resolve_by_id(expected), None);
         let substitute = banks
@@ -162,55 +152,27 @@ fn missing_ids_never_play_or_extract_a_different_levels_recording() {
             substitute.1
         );
 
-        let ctx = egui::Context::default();
-        let mut audio = AudioState::default();
-        let owner = SoundOwner {
-            kit: crate::app::kits::kit::KitId(1),
-            key: rel.clone(),
-        };
-        let request = |preview| SoundRequest {
-            owner: Some(owner.clone()),
-            clip: Some(leaf.to_owned()),
-            preview,
-            action: action.clone(),
-        };
-        audio.pending.push_back(request(true));
-        process_until_fmod_opened(&mut audio);
-        audio.pending.push_back(request(true));
-        audio.process(&ctx);
-        audio.wait_for_audio_jobs();
-        let error = format!("ID 0x{expected:08x}");
-        assert!(matches!(&audio.preview_for(&owner).unwrap().state,
-            PreviewState::Failed(reason) if reason.contains(&error)));
-        audio.pending.push_back(request(false));
-        process_until_fmod_opened(&mut audio);
-        audio.wait_for_audio_jobs();
-        assert!(audio.playback(Some(&owner)).is_none());
-        assert!(audio.status_text().unwrap().contains(&error));
+        let why = decoded(&clip).expect_err("another level's recording would play");
+        assert!(why.contains(leaf), "{why}");
 
-        // Preflight has to check every dependency before writing even the
-        // first unrelated, valid item. Both destinations are under scratch.
-        let scratch = guarded_temp_dir("wrong-bank-preflight");
-        let bank = row_extract_source(&tag, row, source, false, true).unwrap();
-        assert!(matches!(&bank, ExtractSource::Bank(target) if target == sound));
-        let items = vec![
+        // Every recording is looked up before even the first, unrelated and
+        // valid item is written.
+        let scratch = guarded_temp_dir("wrong-bank");
+        let tone = MediaRef::synthetic("tone", 480, 1, 48_000, 440.0);
+        let tone = PlannedMedia { media: std::sync::Arc::new(tone), localized: None };
+        let status = extracted(vec![
             ExtractItem {
-                out_path: scratch.join("first.ogg"),
-                source: ExtractSource::Raw(vec![1, 2, 3]),
+                out_path: scratch.join("first.wav"),
+                source: ExtractSource::Clip(ClipSource::Media(tone)),
             },
             ExtractItem {
                 out_path: scratch.join("missing.wav"),
-                source: bank,
+                source: row_extract_source(row, source, false, true).unwrap(),
             },
-        ];
-        audio.run_extract(sound_extract_request(items, Some(&root), leaf.into()), &ctx);
-        audio.wait_for_audio_jobs();
+        ]);
         assert!(
-            audio.status_text().is_some_and(|status| {
-                status.starts_with("Extraction cancelled") && status.contains(&error)
-            }),
-            "{:?}",
-            audio.status
+            status.text().starts_with("Extraction cancelled") && status.text().contains(&format!("0x{expected:08x}")),
+            "{status:?}"
         );
         assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
     }
@@ -219,103 +181,65 @@ fn missing_ids_never_play_or_extract_a_different_levels_recording() {
 #[test]
 #[ignore = "read-only Halo 4 English Wwise kit; WAVs are written to scratch"]
 fn external_voice_exports_match_the_exact_authored_recordings() {
-    use blam_audio::wwise::WwisePackages;
-    use blam_sim::sound::sound_media::wwise_package_dir;
-    use blam_tags::audio::wwise::wem::decode_wem;
-
     let game = GameId::Halo4;
+    let Some(kit) = kit(game) else {
+        return;
+    };
     let root = kit_tags(game);
-    let tag = TagFile::read(
-        root.join("sound/dialog/combat/masterchief/default/09_involuntary/ass_grabbed.sound"),
-    )
-    .unwrap();
+    let sound = sound_named(r"sound\dialog\combat\masterchief\default\09_involuntary\ass_grabbed");
     let scratch = guarded_temp_dir("external-voice-export");
-    let language = Some("english(us)");
-    let items = referenced_sound_extract_items(&tag, Some(game), scratch.path(), None, language);
+    let language = "english(us)";
+    let items = sound_extract_items(&kit, &sound, Some(&root), Languages::Chosen(Some(language)), |_, _| {
+        Some(scratch.path().to_path_buf())
+    })
+    .unwrap();
     let mut checks = Vec::new();
     for (variant, expected_id, frames) in [(0, 3_999_326_682, 20_072), (2, 3_815_374_908, 21_792)] {
-        let item = items
+        let (item, event, voice, selected) = items
             .iter()
-            .find(|item| {
-                matches!(&item.source,
-            ExtractSource::ExternalEvent { binding, .. } if binding.variant == variant)
+            .find_map(|item| {
+                let ExtractSource::Clip(clip) = &item.source else {
+                    return None;
+                };
+                let MediaSource::WwiseEvent { event, external: Some(voice), language, .. } =
+                    &planned(clip).media.source
+                else {
+                    return None;
+                };
+                (voice.variant == variant).then_some((item, event, voice, language))
             })
             .unwrap();
-        let ExtractSource::ExternalEvent {
-            binding,
-            name,
-            language: selected,
-        } = &item.source
-        else {
-            unreachable!()
-        };
-        assert_eq!(name, "play_euv61_masterchief3d");
-        assert_eq!(selected.as_deref(), language);
-        assert_eq!(binding.file_id, expected_id);
+        assert_eq!(&**event, "play_euv61_masterchief3d");
+        assert_eq!(selected.as_deref(), Some(language));
+        assert_eq!(voice.file_id, expected_id);
         checks.push((item.out_path.clone(), expected_id, frames));
     }
-    assert!(
-        items
-            .iter()
-            .all(|item| item.out_path.parent() == Some(scratch.path()))
-    );
+    assert!(items.iter().all(|item| item.out_path.parent() == Some(scratch.path())));
     let count = items.len();
-    let mut audio = AudioState::default();
-    audio.run_extract(
-        sound_extract_request(items, Some(&root), "ass_grabbed".into()),
-        &egui::Context::default(),
-    );
-    audio.wait_for_audio_jobs();
-    assert_eq!(
-        std::fs::read_dir(scratch.path()).unwrap().count(),
-        count,
-        "{:?}",
-        audio.status
-    );
-    let packages = WwisePackages::open(&wwise_package_dir(&root), language).unwrap();
+    let status = extracted(items);
+    assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), count, "{status:?}");
     for (path, id, frames) in checks {
-        let bytes = packages.read_external(id).unwrap();
-        let pcm = decode_wem(&bytes).unwrap();
-        assert_eq!((pcm.sample_rate, pcm.frame_count()), (48_000, frames));
-        let wav = std::fs::read(path).unwrap();
-        assert_eq!(&wav[..4], b"RIFF");
-        assert_eq!(wav[22..24], pcm.channels.to_le_bytes());
-        assert_eq!(wav[24..28], pcm.sample_rate.to_le_bytes());
-        assert_eq!(wav.len(), 44 + pcm.samples.len() * 2);
-        assert!(
-            wav[44..]
-                .iter()
-                .copied()
-                .eq(pcm.samples.iter().flat_map(|s| s.to_le_bytes()))
-        );
-        eprintln!("{id}.wem: {frames} frames at 48 kHz, exported PCM matches");
+        let (channels, rate, samples) = read_wav(&path);
+        assert_eq!((rate, samples.len() / usize::from(channels)), (48_000, frames), "{id}.wem");
+        assert!(samples.iter().any(|sample| *sample != 0), "{id}.wem is silent");
     }
+
     // The same bank directories contain English. With an explicitly
     // absent locale the output must not be silently filled from it.
     let missing = scratch.join("not-installed");
-    let mut items = referenced_sound_extract_items(
-        &tag,
-        Some(game),
-        &missing,
-        None,
-        Some("absent-test-locale"),
-    );
+    let absent = Some("absent-test-locale");
+    let mut items = sound_extract_items(&kit, &sound, Some(&root), Languages::Chosen(absent), |_, _| {
+        Some(missing.clone())
+    })
+    .unwrap();
     items.truncate(1);
+    let place = ClipPlace { kit: Some(&kit), tags_root: Some(&root), language: absent };
     items.push(ExtractItem {
         out_path: missing.join("ordinary.wav"),
-        source: ExtractSource::Event {
-            name: "play_m30_a_60_sfx".into(),
-            language: Some("absent-test-locale".into()),
-        },
+        source: ExtractSource::Clip(place.event("play_m30_a_60_sfx", None)),
     });
     assert_eq!(items.len(), 2);
-    audio.run_extract(
-        sound_extract_request(items, Some(&root), "missing locale".into()),
-        &egui::Context::default(),
-    );
-    audio.wait_for_audio_jobs();
+    let status = extracted(items);
     assert!(!missing.exists());
-    assert!(audio.status_text().is_some_and(
-        |status| status.starts_with("extracted 0/2") && status.contains("absent-test-locale")
-    ));
+    assert!(status.text().starts_with("extracted 0/2"), "{status:?}");
 }

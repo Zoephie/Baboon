@@ -13,9 +13,9 @@ pub(in crate::app) fn paint_clipboard_mark(ctx: &egui::Context, painter: &egui::
     let offset = if animate { ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32) } else { 0.0 };
     let outline = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
     painter.extend(egui::Shape::dashed_line_with_offset(&outline, egui::Stroke::new(1.6, color), &[6.0], &[6.0], offset));
-    if animate {
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
-    }
+    // A copy mark can stay up indefinitely: decoration's pace, still while
+    // the window is in the background.
+    super::pace::pace(ctx, super::pace::Pace::Decoration);
 }
 
 /// A number the system changes whenever any program writes the clipboard, so a

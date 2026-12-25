@@ -45,7 +45,7 @@ pub(in crate::app) fn export_tag_json_entries(
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let tag = read_entry(source, entry)?;
+        let tag = crate::core::source::read_entry_scan(source, entry)?;
         let value = tag_to_json(&tag, entry);
         fs::write(&path, serde_json::to_string_pretty(&value)?)?;
         Ok(1)

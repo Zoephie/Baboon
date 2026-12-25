@@ -4,6 +4,8 @@
 use super::*;
 use crate::app::tag_ops::new_tag::new_container_template_bytes;
 use crate::app::tag_ops::duplicate::resolve_source_uasset;
+use crate::app::mods::container_write::RemountedTag;
+use crate::core::source::store;
 use std::fmt::Write as _;
 
 /// Create the directory a mod's files are about to be written into.
@@ -415,16 +417,10 @@ impl Baboon {
                 // the base tags it overrides.
                 if in_place {
                     for kit_index in self.model.workspaces_to_mount_into(&directory, &replaced_mounts) {
-                        let folder_seeds = self.model.kits[kit_index].folder_seeds();
-                        let mounted = self.model.kits[kit_index].source.as_mut().map(|source| {
-                            crate::core::source::mount_additional_container(source, output, &folder_seeds)
-                        });
+                        let mounted = self.mount_mod(kit_index, output);
                         let here = Some(kit_index) == exporting;
                         match mounted {
                             Some(Ok(count)) if count > 0 => {
-                                self.model.kits[kit_index].generation =
-                                    self.model.kits[kit_index].generation.wrapping_add(1);
-                                self.model.kits[kit_index].field_index.invalidate();
                                 if here {
                                     let _ = write!(self.model.status, " — mounted, {count} tag(s) now served by it");
                                 }
@@ -466,6 +462,40 @@ impl Baboon {
                 }
             }
         true
+    }
+
+    /// Mount the mod `utoc`, which nothing had mounted yet, into kit
+    /// `kit_index` over what it shows: how many tags the mod serves there, or
+    /// `None` for a workspace without a source. Everything that reads one of
+    /// them hears that it is in another package now.
+    fn mount_mod(&mut self, kit_index: usize, utoc: &Path) -> Option<anyhow::Result<usize>> {
+        let kit = &mut self.model.kits[kit_index];
+        let folder_seeds = kit.folder_seeds();
+        let source = kit.source.as_mut()?;
+        // The reader from before the mount knows the version each tag had.
+        let before = source.tags.clone();
+        let mounted_before = match &source.source {
+            TagSource::IoStoreContainerSet { containers, .. } => containers.len(),
+            _ => 0,
+        };
+        let mounted = crate::core::source::mount_additional_container(source, utoc, &folder_seeds);
+        if matches!(mounted, Ok(count) if count > 0) {
+            kit.entries_changed();
+            self.tags_remounted(kit_index, |source, entry| {
+                // The tags the mod won: one a container that sorts after it
+                // carries too is read from where it was.
+                if !matches!(&entry.location, TagEntryLocation::Container { container, .. } if *container >= mounted_before) {
+                    return None;
+                }
+                let name = store::tag_file_name(&source.source, entry);
+                Some(RemountedTag {
+                    from: before.store().backend().tag_version(&name),
+                    to: source.tags.store().backend().tag_version(&name),
+                    same_contents: false,
+                })
+            });
+        }
+        Some(mounted)
     }
 }
 
@@ -952,9 +982,10 @@ mod tests {
     /// is touched. It does not drive the export's own sequence (lease, staging,
     /// unmap, swap); `write_reviewed_mod` is not called here.
     ///
-    /// The mount holds the only reference to each archive — which is what lets the
-    /// mapping be released at all — and the container has to come back readable
-    /// afterwards, since the browser reads through it.
+    /// Once the source's reader is off them, the mount holds the only reference to
+    /// each archive — which is what lets the mapping be released at all — and the
+    /// container has to come back readable afterwards, since the browser reads
+    /// through it.
     #[test]
     fn a_mounted_container_can_be_released_replaced_and_remounted() {
         let Some(paks) = ce_paks_present() else { return };
@@ -996,11 +1027,15 @@ mod tests {
             .cloned()
             .expect("the mod carries a tag");
         crate::core::source::read_entry(&loaded.source, &entry).expect("read while mapped");
+        let TagEntryLocation::Container { rel_path, .. } = &entry.location else {
+            panic!("{} is a container tag", entry.display_path);
+        };
 
         let root = match &loaded.source {
             TagSource::IoStoreContainerSet { root, .. } => root.clone(),
             _ => panic!("not a container set"),
         };
+        crate::app::mods::container_write::let_go_of_archives(&mut loaded);
         {
             let TagSource::IoStoreContainerSet { containers, .. } = &mut loaded.source else {
                 panic!("not a container set");
@@ -1014,11 +1049,13 @@ mod tests {
                 .expect("uniquely held archive")
                 .release_partition();
             assert!(!containers[0].archive.is_partition_mapped());
+            // Asked of the container itself: the tag read above is still in the
+            // shared table, for the version of the file it was read from.
+            assert!(
+                containers[0].archive.read(rel_path).is_err(),
+                "a read through a released partition is refused rather than served stale"
+            );
         }
-        assert!(
-            crate::core::source::read_entry(&loaded.source, &entry).is_err(),
-            "a read through a released partition is refused rather than served stale"
-        );
 
         // What the release is for: the container is rewritten where it stands.
         let mut writer = blam_tags::iostore::container::writer::OverrideContainerWriter::new();

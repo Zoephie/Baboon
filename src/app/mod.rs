@@ -28,16 +28,12 @@ use kits::profiles::{
     CustomEditingKitDraft, CustomEditingKitIconDraft, CustomEditingKitInput, CustomEditingKitRemoval, EditingKitFormTab,
 };
 pub(in crate::app) mod browser;
-use browser::KitBrowser;
+use browser::{KitBrowser, Thumbnails};
 use kits::KitToolDragState;
 mod export;
 use export::ExportFeature;
 pub(in crate::app) mod model_preview;
 use model_preview::*;
-use blam_sim::animations::animation_pose::DecodedAnimationPose;
-use blam_sim::animations::animation_playback::PreviewAnimationEntry;
-use blam_sim::models::render_model_markers::RenderModelPreviewRegion;
-use blam_sim::models::render_model_markers::ModelRegionSelection;
 mod editor;
 use editor::bitmap_state::*;
 use editor::EditorFeature;
@@ -74,7 +70,7 @@ use tag_ops::TagOpsFeature;
 pub(in crate::app) mod kits;
 use kits::{EditingKitValidationCache, Kit, KitId, KitView, KitViews, KitsFeature};
 pub(in crate::app) mod documents;
-use documents::DocumentsFeature;
+use documents::{ChangeQueue, DocumentsFeature};
 pub(in crate::app) mod shell;
 use shell::session::load_last_session;
 use shell::{ArtworkCache, LastOpenedWindowsPrompt, ShellFeature, WorkerMessage};
@@ -180,6 +176,9 @@ pub struct Baboon {
     /// Single UI-thread receiver. Messages are applied in arrival order and
     /// generation-tagged results are discarded when their source is stale.
     rx: Receiver<WorkerMessage>,
+    /// Taken from `rx` when the frame's time for messages was up, or because it
+    /// is applied alone: the first of the next frame.
+    next_message: Option<WorkerMessage>,
     /// The context every frame runs in, kept so a job can be started from
     /// code that has no frame's context to hand: it wakes the UI when the
     /// job answers.
@@ -197,9 +196,9 @@ pub struct Baboon {
     status_changed_at: f64,
     /// Sound-tag audition: FMOD bank playback (rodio output + bank cache).
     audio: audio::AudioState,
-    /// The bundled UE reflection mappings, parsed once on first use — needed to
-    /// decode a cooked `AkAudioEvent`.
-    ce_usmap: Option<Arc<blam_tags::iostore::object::usmap::Usmap>>,
+    /// The pictures of bitmaps and models, for the libraries, folder grids,
+    /// browser hovers, and reference and shader rows of every kit.
+    pub(in crate::app) thumbnails: Thumbnails,
     /// Memory poking: the record that undoes the last poke, and whether a
     /// poke or its undo is running.
     pub(in crate::app) poke: PokeFeature,
@@ -231,14 +230,14 @@ pub struct Baboon {
     /// being edited or removed, paths being typed, tool commands, dragging a
     /// tag to a tool, the terminal, and a tool import waiting to start.
     pub(in crate::app) kit_tools: KitsFeature,
-    /// The tag editor's windows and requests: the colour and function popups,
-    /// the reference picker, TSV paste, block confirmation and clipboard, a
-    /// deferred file action and a Campaign Evolved sound reference.
+    /// The tag editor beyond one page: edits that are one step in several
+    /// tags, the block clipboard and a deferred file action.
     pub(in crate::app) editor: EditorFeature,
     /// References: a reference jump waiting for its referrer, field
     /// navigation, and a referenced tag waiting to open.
     pub(in crate::app) references: ReferencesFeature,
-    /// Documents: the save-changes prompt.
+    /// Documents: the close in progress, and the changes nobody was told of
+    /// yet.
     pub(in crate::app) documents: DocumentsFeature,
     /// The shell: settings and first run, update checks, the session being
     /// restored, the operation notice, toolbar icons and game artwork, and when
@@ -264,10 +263,11 @@ impl Baboon {
     ) -> Self {
         let storage = crate::core::storage::initialize();
         Self::configure_context(&cc.egui_ctx);
-        // The scenario preview's renderer, when the app runs on wgpu (the
-        // default); under glow (`BABOON_RENDERER=glow`) there is no render
-        // state and nothing is installed.
-        crate::app::model_preview::next::host::install(&cc.egui_ctx, cc.wgpu_render_state.as_ref());
+        // The previews' renderer, on the device the window is drawn with.
+        let can_draw_previews = cc.wgpu_render_state.is_some();
+        if let Some(render_state) = &cc.wgpu_render_state {
+            crate::app::model_preview::next::host::install(&cc.egui_ctx, render_state);
+        }
         // macOS's own Quit (Cmd+Q, the Dock, logout) asks before losing work.
         crate::app::shell::macos_quit::install(&cc.egui_ctx);
         let StoredPrefs {
@@ -320,6 +320,10 @@ impl Baboon {
         app.shell.first_run_pending = first_run_pending;
         app.shell.prefs_writes_blocked = prefs_writes_blocked;
         app.shell.unrestored_session_kept = unrestored_session_kept;
+        if !can_draw_previews {
+            app.model.error("The window came without a graphics device: model and level previews cannot be drawn");
+            eprintln!("{}", app.model.status);
+        }
         if let Some(notice) = prefs_notice.or(theme_status) {
             app.model.warning(notice);
         }
@@ -428,13 +432,14 @@ impl Baboon {
             native_clock: None,
             tx,
             rx,
+            next_message: None,
             egui_ctx: ctx.clone(),
             windows: crate::app::shell::Windows::new(egui::ViewportId::ROOT),
             saved_prefs: prefs.clone(),
             status_shown: Status::default(),
             status_changed_at: 0.0,
             audio: audio::AudioState::default(),
-            ce_usmap: None,
+            thumbnails: Thumbnails::new(ctx),
             poke: PokeFeature {
                 last_poke: None,
                 earlier_pokes: Vec::new(),
@@ -446,6 +451,7 @@ impl Baboon {
                 find: FindDialogState::default(),
                 pending_find_jump: None,
                 field_value_searching: false,
+                value_passes: Vec::new(),
             },
             help: HelpFeature {
                 docs: Rc::new(HelpDocsState::load()),
@@ -496,9 +502,8 @@ impl Baboon {
                 pending_tool_import: None,
             },
             editor: EditorFeature {
-                string_row_links: Vec::new(),
+                linked_steps: Vec::new(),
                 deferred_file_action: None,
-                pending_ce_sound_ref: None,
                 block_clipboard: None,
             },
             references: ReferencesFeature {
@@ -509,6 +514,7 @@ impl Baboon {
             documents: DocumentsFeature {
                 allow_app_close_once: false,
                 window_focused: true,
+                changes: ChangeQueue::default(),
             },
             shell: ShellFeature {
                 cross_drag: None,

@@ -1,12 +1,12 @@
 //! What a draw is given, and how it asks for change.
 //!
 //! A feature's UI draws from a [`Ctx`] (the [`Model`] read-only, the egui
-//! context, and a [`CommandQueue`]) plus its own feature state held mutably.
-//! What it wants done to anything else it sends as a [`Command`]; the frame
-//! applies every queued command once drawing is over, in the order sent, in
-//! [`Baboon::apply_commands`]. So a draw cannot change the model under a
-//! sibling drawn after it, and what a click does is one value a test can
-//! read without a window.
+//! context, the thumbnails and a [`CommandQueue`]) plus its own feature state
+//! held mutably. What it wants done to anything else it sends as a
+//! [`Command`]; the frame applies every queued command once drawing is over, in
+//! the order sent, in [`Baboon::apply_commands`]. So a draw cannot change the
+//! model under a sibling drawn after it, and what a click does is one value a
+//! test can read without a window.
 
 use std::cell::RefCell;
 
@@ -25,7 +25,7 @@ use crate::app::chimp::ChimpCommand;
 use crate::app::runtime_poke::PokeCommand;
 use crate::app::editor::EditorCommand;
 use crate::app::export::ExportCommand;
-use crate::app::browser::BrowserCommand;
+use crate::app::browser::{BrowserCommand, Thumbnails};
 
 /// A draw's view of the application. Built from Baboon's fields with
 /// [`Ctx::new`] rather than from `&Baboon`, so the draw can hold its own
@@ -33,6 +33,9 @@ use crate::app::browser::BrowserCommand;
 pub(in crate::app) struct Ctx<'a> {
     pub(in crate::app) model: &'a Model,
     pub(in crate::app) egui: &'a egui::Context,
+    /// The pictures of bitmaps and models, for every list that shows some.
+    /// Asking for one starts its decode and changes nothing another draw reads.
+    pub(in crate::app) thumbnails: &'a Thumbnails,
     commands: &'a CommandQueue,
     jobs: &'a Sender<WorkerMessage>,
 }
@@ -43,10 +46,12 @@ impl<'a> Ctx<'a> {
         egui: &'a egui::Context,
         commands: &'a CommandQueue,
         jobs: &'a Sender<WorkerMessage>,
+        thumbnails: &'a Thumbnails,
     ) -> Self {
         Self {
             model,
             egui,
+            thumbnails,
             commands,
             jobs,
         }
@@ -101,7 +106,7 @@ impl<'a> Ctx<'a> {
 /// method because a method would borrow all of `app`.
 macro_rules! cx {
     ($app:expr, $egui:expr) => {
-        $crate::app::context::Ctx::new(&$app.model, $egui, &$app.commands, &$app.tx)
+        $crate::app::context::Ctx::new(&$app.model, $egui, &$app.commands, &$app.tx, &$app.thumbnails)
     };
 }
 pub(in crate::app) use cx;

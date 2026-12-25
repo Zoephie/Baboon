@@ -451,7 +451,7 @@ impl GitReviewView {
             let Some(bytes) = bytes else {
                 return Ok(None);
             };
-            crate::core::source::read_tag_from_bytes(&bytes, game, Some(definitions_root), group)
+            crate::core::source::read_tag_from_vec(bytes, game, Some(definitions_root), group)
                 .map(Some)
                 .map_err(|error| format!("Could not parse {path} at {revision}: {error}"))
         };
@@ -765,7 +765,7 @@ impl Baboon {
                 if let Some(source) = self.model.kits[kit].source.as_mut() {
                     source.upsert_entry(entry, &folder_seeds);
                 }
-                self.model.kits[kit].generation = self.model.kits[kit].generation.wrapping_add(1);
+                self.model.kits[kit].entries_changed();
             }
         }
         self.focus_kit(kit);

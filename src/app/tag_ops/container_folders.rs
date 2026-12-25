@@ -202,7 +202,7 @@ impl Baboon {
                     if let Some(source) = kit.source.as_mut() {
                         insert_loose_folder(&mut source.tree, Path::new(""), &parent, &relative, &leaf);
                     }
-                    kit.generation = kit.generation.wrapping_add(1);
+                    kit.entries_changed();
                     for pane in self.views[kit.id].browser.folder_browsers.values_mut() {
                         insert_loose_folder(&mut pane.tree, &pane.rel_path, &parent, &relative, &leaf);
                         pane.cached_generation = kit.generation;
@@ -312,7 +312,7 @@ impl Baboon {
         }
         // The browser memoises its filtered tree on the generation, so without
         // this a folder created while a filter is active would not appear.
-        self.model.kits[kit_index].generation = self.model.kits[kit_index].generation.wrapping_add(1);
+        self.model.kits[kit_index].entries_changed();
     }
 }
 

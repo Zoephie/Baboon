@@ -7,7 +7,6 @@
 //! way, beside its Model Preview.
 
 mod drag;
-mod gpu;
 mod panel;
 
 pub(in crate::app) use blam_sim::interface::chud::chud_definitions::{FieldsAt, PlacementWrite};

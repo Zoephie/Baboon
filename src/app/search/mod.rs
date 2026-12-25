@@ -1,12 +1,13 @@
-//! Searching tags: Find, the field-value index and search, and the source
-//! listings (map ids, sounds by class).
+//! Searching tags: Find, the search of field values and the pass that reads
+//! them, and the source listings (map ids, sounds by class).
 
 use super::*;
+use crate::app::documents::changes::ChangeBatch;
 use crate::app::shell::{FieldValueMatch, FieldValueSearch, WorkerMessage, spawn_worker};
 use crate::app::kits::{KitId, KitStamp};
 use crate::app::help::{DefDocs, DefEntry, build_def_docs};
 use crate::app::editor::{
-    clean_field_name, find_full_field_name, format_foundation_scalar_value, foundation_block_title,
+    clean_field_name, format_foundation_scalar_value, foundation_block_title,
     is_inherited_parent_name, is_previewable_geometry_group_for_game, jump_target_id,
     lost_focus_once, supports_field_search,
 };
@@ -22,14 +23,21 @@ pub(in crate::app) use find_state::*;
 mod string_find;
 mod replace;
 pub(in crate::app) use string_find::*;
-pub(in crate::app) mod field_index;
-pub(in crate::app) use field_index::*;
 pub(in crate::app) mod field_search;
 pub(in crate::app) use field_search::*;
 pub(in crate::app) mod result_windows;
 pub(in crate::app) use result_windows::{FieldValueSearchWindow, TagQueryResults, QueryResultAction, QueryResultsWindow, next_query_request};
 pub(in crate::app) mod listings;
 
+/// A search of field values that waits for its answer.
+pub(in crate::app) struct FieldValueQuery {
+    /// From [`next_query_request`]: which query of the results window it is.
+    pub(in crate::app) request: u64,
+    /// The text to find, as typed.
+    pub(in crate::app) query: String,
+    /// Search only tags of this group.
+    pub(in crate::app) group: Option<u32>,
+}
 
 /// Search: the Find dialog, tag query results, the field-value search and a
 /// Find hit waiting to be opened.
@@ -37,7 +45,11 @@ pub(in crate::app) struct SearchFeature {
     pub(in crate::app) replace_links: Vec<replace::ReplaceLink>,
     /// Modeless find-in-tag dialog and its exact occurrence list.
     pub(in crate::app) find: FindDialogState,
+    /// A search of field values has not answered yet.
     pub(in crate::app) field_value_searching: bool,
+    /// The running passes over kits' tags that read field values, for a
+    /// search, a listing or [`Kit::values`]. Dropping one stops it.
+    pub(in crate::app) value_passes: Vec<ValuePass>,
     /// Find result waiting for its target open tab to finish parsing, with
     /// the kit it was found in: a key only means something in its own kit.
     pub(in crate::app) pending_find_jump: Option<(KitId, FindOccurrence)>,
@@ -53,6 +65,8 @@ pub(in crate::app) enum SearchCommand {
     /// match.
     FindChanged(FindQuery),
     FindRunSelection,
+    /// Stop the All Tags search under way and keep what is shown.
+    FindStop,
     /// Show only what Find matches, or everything.
     FindFilter(bool),
     /// The Find window closed: stop finding.
@@ -66,8 +80,11 @@ pub(in crate::app) enum SearchCommand {
     },
     /// Search field values for `query`, in tags of `group` if it names one.
     RunFieldValueSearch { query: String, group: String },
-    /// Build the active kit's field-value index.
-    BuildFieldIndex,
+    /// Read the field values of the active kit's tags that no search has read
+    /// yet.
+    ReadFieldValues,
+    /// The Search Field Values window closed: stop reading for it.
+    FieldValueSearchClose,
     /// Open Find on the tag at `key` in `kit`, which becomes the active and
     /// selected tag.
     FindInTag { kit: KitId, key: String },
@@ -95,6 +112,7 @@ impl Baboon {
             self.search.find.filter_results = false;
             self.search.find.filter_run = None;
             self.search.find.all_request_id += 1;
+            self.search.find.all_signature = None;
             self.search.find.progress.stop();
             self.search.pending_find_jump = None;
         }
@@ -120,7 +138,7 @@ impl Baboon {
                 self.search.find.all_requested = false;
                 self.search.find.all_request_id += 1;
                 self.search.find.all_signature = None;
-                self.search.find.all_closed_occurrences.clear();
+                self.search.find.all_closed.clear();
                 self.search.find.progress.stop();
                 self.search.pending_find_jump = None;
                 self.search.find.occurrences.clear();
@@ -164,13 +182,15 @@ impl Baboon {
                     self.search.find.progress.jump_on_results = self.search.find.progress.run.is_some();
                 }
             }
+            SearchCommand::FindStop => self.stop_all_tag_find(),
             SearchCommand::FindClose => self.search.find.close(),
             SearchCommand::FindStep(delta) => self.step_find(ctx, delta),
             SearchCommand::QueryResult { kit, action } => self.apply_query_result_action(kit, action, ctx),
             SearchCommand::RunFieldValueSearch { query, group } => {
-                self.begin_field_value_search(&query, &group, &ctx.clone())
+                self.begin_field_value_search(&query, &group, ctx)
             }
-            SearchCommand::BuildFieldIndex => self.begin_build_field_index(&ctx.clone()),
+            SearchCommand::ReadFieldValues => self.begin_read_values(self.model.active, None, ctx),
+            SearchCommand::FieldValueSearchClose => self.stop_field_value_search(),
             SearchCommand::FindInTag { kit, key } => {
                 if let Some(index) = self.model.kit_index(kit) {
                     self.focus_kit(index);

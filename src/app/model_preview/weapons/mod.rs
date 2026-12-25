@@ -11,7 +11,7 @@ mod unit;
 pub(in crate::app::model_preview) use unit::list_unit_weapons;
 mod listed;
 pub(crate) use listed::ListedWeapons;
-pub(in crate::app::model_preview) use listed::list_weapons;
+pub(in crate::app::model_preview) use listed::{list_biped_weapons, list_weapons};
 #[cfg(test)]
 use blam_sim::units::{unit_animation::*, units::*};
 #[cfg(test)]

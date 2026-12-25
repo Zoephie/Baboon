@@ -2,7 +2,12 @@
 //! It owns the types every Chimp view reads and writes; decoding, saving and drawing belong elsewhere.
 
 use super::*;
+use blam_render::render::views::render_view::ViewportResources;
+use crate::app::model_preview::snapshot::{self, SnapshotPhase};
+use crate::app::model_preview::state::PreviewTab;
+use crate::app::status::Status;
 use crate::core::document::journal::EditJournal;
+use blam_render::main::preview_load::LoadedPreview;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) enum KitSurface {
@@ -201,6 +206,24 @@ pub(in crate::app) struct ChimpView {
     pub(super) recovery_notice: Option<String>,
 }
 
+impl ChimpView {
+    pub(in crate::app) fn has_snapshot_work(&self) -> bool {
+        self.documents.values().any(|pane| pane.snapshot_work())
+    }
+
+    pub(in crate::app) fn advance_snapshots(&mut self, ctx: &egui::Context, viewport: &mut ViewportResources) -> Option<Status> {
+        self.documents.iter_mut()
+            .filter(|(_, pane)| pane.snapshot_work())
+            .filter_map(|(package, pane)| {
+                let mesh = pane.mesh_preview.as_ref().and_then(|mesh| mesh.as_ref().ok());
+                snapshot::advance_with_mesh(ctx, &mut pane.mesh_preview_state, mesh, viewport);
+                pane.mesh_preview_state.asks.status.take().map(|status| (package, status))
+            })
+            .min_by(|(left, _), (right, _)| left.cmp(right))
+            .map(|(_, status)| status)
+    }
+}
+
 /// One open Unreal package's content: its bytes and decoded header, payloads
 /// and exports, and its save and recovery bookkeeping. What its pane shows
 /// and drafts is its [`ChimpDocumentUi`] in the kit's [`ChimpView`].
@@ -253,8 +276,8 @@ impl ChimpDocument {
 /// references it, and its texture and mesh previews.
 pub(in crate::app) struct ChimpDocumentUi {
     pub(super) texture_previews: Vec<ChimpTexturePreview>,
-    pub(super) mesh_preview: Option<Result<ModelPreviewData, String>>,
-    pub(super) mesh_preview_state: ModelPreviewState,
+    pub(super) mesh_preview: Option<Result<LoadedPreview, String>>,
+    pub(super) mesh_preview_state: PreviewTab,
     pub(super) selected_export: usize,
     /// The export the Texture view shows, once one is picked there. Kept apart
     /// from `selected_export` so opening the Texture view never moves the
@@ -293,6 +316,13 @@ pub(in crate::app) struct ChimpDocumentUi {
     /// sees itself lose focus and commits; switched at once, it was never
     /// drawn again and the typed name was lost.
     pub(super) pending_switch: Option<ChimpPaneSwitch>,
+}
+
+impl ChimpDocumentUi {
+    fn snapshot_work(&self) -> bool {
+        self.mesh_preview_state.asks.status.is_some()
+            || !matches!(self.mesh_preview_state.snapshot, SnapshotPhase::Idle | SnapshotPhase::Confirming(_))
+    }
 }
 
 /// What a deferred switch in a package pane goes to.

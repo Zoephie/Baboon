@@ -1,15 +1,16 @@
-//! A decoded sound and the summaries its waveform is drawn from.
-//! It owns the peak summaries; drawing them belongs to the sound player.
+//! A decoded clip and the summaries its waveform is drawn from.
+//! It owns the peak summaries; drawing them belongs to the sound player, and
+//! the samples to the media library's clip.
 //!
 //! The summaries follow Audacity's two levels: a min, max and mean square for
 //! every 256 frames and every 65,536 frames of each channel. A pixel column
 //! covering fewer than 256 frames reads the samples themselves, so a short
 //! sound or a close zoom is exact. For three minutes of 48 kHz stereo that is
-//! about 67,500 fine entries a channel, 1 MiB in all, built in one pass.
+//! about 67,500 fine entries total, 530 KiB with the coarse entries.
 
 use std::sync::Arc;
 
-use blam_tags::audio::DecodedPcm;
+use blam_audio::media::Clip;
 
 /// Frames per entry of the fine summary.
 pub(in crate::app) const FINE_BLOCK: u64 = 256;
@@ -73,7 +74,7 @@ impl Fold {
     }
 
     fn finish(self) -> Option<Peak> {
-        (self.frames > 0).then(|| Peak {
+        (self.frames > 0).then_some(Peak {
             min: self.min,
             max: self.max,
             mean_square: (self.square_sum / self.frames as f64) as f32,
@@ -81,10 +82,12 @@ impl Fold {
     }
 }
 
-/// A decoded sound with its summaries. The audio is shared, not copied: this
-/// is what the cache holds and what a voice plays.
+/// A decoded clip with its summaries. The audio is shared, not copied: it is
+/// the media library's own, which keeps it for as long as this holds it.
 pub(in crate::app) struct Waveform {
-    pcm: Arc<DecodedPcm>,
+    clip: Arc<Clip>,
+    /// The whole frames of `clip`.
+    frames: u64,
     /// `fine[channel][block]`, one per [`FINE_BLOCK`] frames.
     fine: Vec<Vec<Peak>>,
     /// `coarse[channel][block]`, one per [`COARSE_BLOCK`] frames.
@@ -92,21 +95,30 @@ pub(in crate::app) struct Waveform {
 }
 
 impl Waveform {
-    /// Summarise `pcm`: one strided pass over the samples per channel, then
-    /// one over the fine blocks. Run it off the UI thread for anything long.
-    pub(in crate::app) fn new(pcm: Arc<DecodedPcm>) -> Self {
-        let channels = pcm.channels as usize;
-        let frames = pcm.frame_count();
-        let mut fine = vec![Vec::with_capacity(frames.div_ceil(FINE_BLOCK as usize)); channels];
-        for (channel, blocks) in fine.iter_mut().enumerate() {
-            for block in 0..frames.div_ceil(FINE_BLOCK as usize) {
-                let start = block * FINE_BLOCK as usize;
-                let end = (start + FINE_BLOCK as usize).min(frames);
-                let mut fold = Fold::new();
-                for frame in start..end {
-                    fold.sample(pcm.samples[frame * channels + channel]);
+    /// Summarise `clip` in one pass over its interleaved samples, then one
+    /// over the fine blocks. Runs on the worker that waited for the clip,
+    /// since reading its samples can block.
+    pub(in crate::app) fn new(clip: Arc<Clip>) -> Self {
+        let channels = usize::from(clip.channels);
+        let held = clip.samples.len().checked_div(channels).unwrap_or(0);
+        let frames = usize::try_from(clip.frames).map_or(held, |frames| frames.min(held));
+        let block_count = frames.div_ceil(FINE_BLOCK as usize);
+        let mut fine: Vec<_> = (0..channels).map(|_| Vec::with_capacity(block_count)).collect();
+        // Align each read to complete fine blocks. Keep each channel's
+        // accumulator local for a whole block, including the final partial one.
+        let block = FINE_BLOCK as usize;
+        let chunk_frames = (65536 / channels.max(1) / block).max(1) * block;
+        for start in (0..frames).step_by(chunk_frames) {
+            let end = start + chunk_frames.min(frames - start);
+            let samples = clip.samples.read(start * channels..end * channels);
+            for chunk in samples.chunks(block * channels) {
+                for (channel, blocks) in fine.iter_mut().enumerate() {
+                    let mut fold = Fold::new();
+                    for &sample in chunk[channel..].iter().step_by(channels) {
+                        fold.sample(sample);
+                    }
+                    blocks.push(fold.finish().unwrap_or(Peak::EMPTY));
                 }
-                blocks.push(fold.finish().unwrap_or(Peak::EMPTY));
             }
         }
         let per_coarse = (COARSE_BLOCK / FINE_BLOCK) as usize;
@@ -128,29 +140,31 @@ impl Waveform {
                     .collect()
             })
             .collect();
-        Self { pcm, fine, coarse }
+        Self { frames: frames as u64, fine, coarse, clip }
     }
 
-    pub(in crate::app) fn pcm(&self) -> &Arc<DecodedPcm> {
-        &self.pcm
+    pub(in crate::app) fn clip(&self) -> &Arc<Clip> {
+        &self.clip
+    }
+
+    #[cfg(test)]
+    pub(super) fn summary_bytes(&self) -> usize {
+        self.fine.iter().chain(&self.coarse).map(|peaks| peaks.capacity() * size_of::<Peak>()).sum()
     }
 
     pub(in crate::app) fn channels(&self) -> u16 {
-        self.pcm.channels
+        self.clip.channels
     }
 
     pub(in crate::app) fn frames(&self) -> u64 {
-        self.pcm.frame_count() as u64
+        self.frames
     }
 
     pub(in crate::app) fn duration_secs(&self) -> f64 {
-        self.pcm.duration_secs() as f64
-    }
-
-    /// The memory it holds, for the cache's budget.
-    pub(in crate::app) fn bytes(&self) -> usize {
-        let peaks: usize = self.fine.iter().chain(&self.coarse).map(Vec::len).sum();
-        self.pcm.samples.len() * std::mem::size_of::<i16>() + peaks * std::mem::size_of::<Peak>()
+        match self.clip.sample_rate {
+            0 => 0.0,
+            rate => self.frames as f64 / f64::from(rate),
+        }
     }
 
     /// The peak of frames `start..end` of `channel`, from the samples when the
@@ -165,8 +179,14 @@ impl Waveform {
         let mut fold = Fold::new();
         if span < FINE_BLOCK * 2 {
             let channels = self.channels() as usize;
+            let mut window = self.clip.samples.window(start as usize * channels + channel);
             for frame in start..end {
-                fold.sample(self.pcm.samples[frame as usize * channels + channel]);
+                let i = frame as usize * channels + channel;
+                let value = window.sample(i).or_else(|| {
+                    window = self.clip.samples.window(i);
+                    window.sample(i)
+                })?;
+                fold.sample(value);
             }
         } else {
             let (level, block) = if span < COARSE_BLOCK * 2 {
@@ -208,6 +228,26 @@ pub(in crate::app) fn channel_labels(channels: u16) -> Vec<std::borrow::Cow<'sta
     }
 }
 
+/// A clip of `samples`, interleaved by channel, as the library would have
+/// decoded it.
+#[cfg(test)]
+pub(super) fn clip_of(samples: Vec<i16>, channels: u16, sample_rate: u32) -> Arc<Clip> {
+    Arc::new(Clip {
+        media: blam_sim::sound::sound_ids::MediaId::default(),
+        channels,
+        sample_rate,
+        frames: (samples.len() as u64).checked_div(u64::from(channels)).unwrap_or(0),
+        samples: Arc::new(blam_audio::media::Pcm::from(samples)),
+        loop_span: None,
+        seek_anchors: None,
+        markers: Vec::new(),
+        reach_chunks: Vec::new(),
+        vorbis_lap: None,
+        notes: Vec::new(),
+        bank: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,11 +257,7 @@ mod tests {
         left: impl Fn(usize) -> i16,
         right: impl Fn(usize) -> i16,
     ) -> Waveform {
-        Waveform::new(Arc::new(DecodedPcm {
-            samples: (0..frames).flat_map(|f| [left(f), right(f)]).collect(),
-            channels: 2,
-            sample_rate: 48_000,
-        }))
+        Waveform::new(clip_of((0..frames).flat_map(|f| [left(f), right(f)]).collect(), 2, 48_000))
     }
 
     /// Every level answers what the samples say: a run's extremes, and its
@@ -240,7 +276,7 @@ mod tests {
                 let mut min = i16::MAX;
                 let mut max = i16::MIN;
                 for f in start..end {
-                    let s = wave.pcm.samples[f * 2 + channel];
+                    let s = wave.clip.samples.sample(f * 2 + channel).unwrap();
                     min = min.min(s);
                     max = max.max(s);
                 }
@@ -261,7 +297,7 @@ mod tests {
         let exact = {
             let sum: f64 = (0..frames)
                 .map(|f| {
-                    let s = f64::from(wave.pcm.samples[f * 2]);
+                    let s = f64::from(wave.clip.samples.sample(f * 2).unwrap());
                     s * s
                 })
                 .sum();
@@ -269,6 +305,29 @@ mod tests {
         };
         let summarised = wave.peak(0, 0, frames as u64).unwrap().rms();
         assert!((exact - summarised).abs() < 1e-4, "{exact} vs {summarised}");
+    }
+
+    #[test]
+    fn fine_peaks_span_reads_and_include_the_partial_final_block() {
+        let channels = 3;
+        let frames = 50_005;
+        let samples: Vec<i16> = (0..frames * channels)
+            .map(|index| (index % 65_536) as i16)
+            .collect();
+        let wave = Waveform::new(clip_of(samples.clone(), channels as u16, 48_000));
+        for channel in 0..channels {
+            let expected: Vec<_> = samples
+                .chunks(FINE_BLOCK as usize * channels)
+                .map(|block| {
+                    let mut fold = Fold::new();
+                    for &sample in block[channel..].iter().step_by(channels) {
+                        fold.sample(sample);
+                    }
+                    fold.finish().unwrap()
+                })
+                .collect();
+            assert_eq!(wave.fine[channel], expected, "channel {channel}");
+        }
     }
 
     #[test]
@@ -291,6 +350,18 @@ mod tests {
         assert_eq!(wave.peak(2, 0, 10), None);
     }
 
+    /// A clip that says less, or more, than its samples hold is read no
+    /// further than both.
+    #[test]
+    fn a_clip_is_as_long_as_it_says_and_has_samples_for() {
+        let mut clip = (*clip_of(vec![5; 8], 2, 1000)).clone();
+        for (says, frames) in [(3, 3), (9, 4)] {
+            clip.frames = says;
+            assert_eq!(Waveform::new(Arc::new(clip.clone())).frames(), frames);
+        }
+        assert_eq!(Waveform::new(clip_of(Vec::new(), 0, 0)).duration_secs(), 0.0);
+    }
+
     #[test]
     fn channels_are_labelled_in_wave_order() {
         assert_eq!(channel_labels(1), ["M"]);
@@ -305,13 +376,9 @@ mod tests {
     #[ignore]
     fn waveform_cost() {
         let frames = 3 * 60 * 48_000;
-        let pcm = Arc::new(DecodedPcm {
-            samples: (0..frames * 2).map(|i| (i % 65_536) as i16).collect(),
-            channels: 2,
-            sample_rate: 48_000,
-        });
+        let clip = clip_of((0..frames * 2).map(|i| (i % 65_536) as i16).collect(), 2, 48_000);
         let start = std::time::Instant::now();
-        let wave = Waveform::new(pcm);
+        let wave = Waveform::new(clip);
         let built = start.elapsed();
         let columns = 2400; // a 1200-point timeline at 2x
         let start = std::time::Instant::now();
@@ -324,9 +391,10 @@ mod tests {
             }
         }
         let frame = start.elapsed();
+        let peaks: usize = wave.fine.iter().chain(&wave.coarse).map(Vec::len).sum();
         eprintln!(
             "built in {built:?}; one frame of {columns} columns x 2 lanes in {frame:?}; {} KiB of summaries ({sink})",
-            (wave.bytes() - frames * 4) / 1024
+            peaks * std::mem::size_of::<Peak>() / 1024
         );
     }
 }

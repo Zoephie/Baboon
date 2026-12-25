@@ -15,11 +15,9 @@
 //! pointer), and the length as a label at the middle.
 
 use blam_tags::math::real_math::distance;
-use eframe::egui;
 
 use super::{CARD_MEASURE, LabelRole, OverlayCx, OverlayKey, OverlayKind, OverlayOut};
-use crate::app::model_preview::next::host::sidebar::GameSet;
-use crate::app::model_preview::next::host::state::with_tab_state;
+use blam_tags::game::GameSet;
 use blam_render::render::render_debug::OverlayLines;
 
 pub const RULER: OverlayKey = OverlayKey("ruler");
@@ -41,7 +39,6 @@ pub const FINE_BELOW: f32 = 0.25;
 /// The tab's ruler: its points, for the level they were taken on.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RulerState {
-    pub level: u64,
     pub a: Option<[f32; 3]>,
     pub b: Option<[f32; 3]>,
 }
@@ -50,11 +47,8 @@ impl RulerState {
     /// A click on the level at `point` (`None`: the click hit nothing, and
     /// nothing changes). The first sets A, the second B, the third starts
     /// again at A. Whether it changed.
-    pub fn click(&mut self, level: u64, point: Option<[f32; 3]>) -> bool {
+    pub fn click(&mut self, point: Option<[f32; 3]>) -> bool {
         let Some(point) = point else { return false };
-        if self.level != level {
-            *self = RulerState { level, ..RulerState::default() };
-        }
         match (self.a, self.b) {
             (Some(_), None) => self.b = Some(point),
             _ => {
@@ -66,16 +60,13 @@ impl RulerState {
     }
 
     /// The two points, when both are set (for `level`).
-    pub fn segment(&self, level: u64) -> Option<([f32; 3], [f32; 3])> {
-        if self.level != level {
-            return None;
-        }
+    pub fn segment(&self) -> Option<([f32; 3], [f32; 3])> {
         self.a.zip(self.b)
     }
 
     /// The measured length, when both points are set.
-    pub fn length(&self, level: u64) -> Option<f32> {
-        self.segment(level).map(|(a, b)| distance(a, b))
+    pub fn length(&self) -> Option<f32> {
+        self.segment().map(|(a, b)| distance(a, b))
     }
 
     pub fn clear(&mut self) {
@@ -89,28 +80,10 @@ pub fn length_text(length: f32) -> String {
     if length < FINE_BELOW { format!("{length:.5}") } else { format!("{length:.2}") }
 }
 
-/// The tab's ruler.
-pub fn ruler(ctx: &egui::Context, tab_key: &str) -> RulerState {
-    with_tab_state::<RulerState, _>(ctx, tab_key, |state| *state)
-}
-
-/// A Ruler-mode click: the panel casts the ray and passes the point it hit.
-pub fn click(ctx: &egui::Context, tab_key: &str, level: u64, point: Option<[f32; 3]>) -> bool {
-    with_tab_state::<RulerState, _>(ctx, tab_key, |state| state.click(level, point))
-}
-
-/// Clear the tab's ruler.
-pub fn clear(ctx: &egui::Context, tab_key: &str) {
-    with_tab_state::<RulerState, _>(ctx, tab_key, RulerState::clear);
-}
-
 /// The ruler's lines: the segment and its end markers, or the first point
 /// and a faint line to `pointer` while the second is not set.
-pub fn lines_of(state: &RulerState, level: u64, pointer: Option<[f32; 3]>) -> OverlayLines {
+pub fn lines_of(state: &RulerState, pointer: Option<[f32; 3]>) -> OverlayLines {
     let mut lines = OverlayLines::default();
-    if state.level != level {
-        return lines;
-    }
     match (state.a, state.b) {
         (Some(a), Some(b)) => {
             lines.line(a, b, RULER_COLOUR);
@@ -129,17 +102,16 @@ pub fn lines_of(state: &RulerState, level: u64, pointer: Option<[f32; 3]>) -> Ov
 }
 
 /// The ruler's lines and its length label (at the segment's middle).
-pub fn draw_ruler(out: &mut OverlayOut, state: &RulerState, level: u64, pointer: Option<[f32; 3]>) {
-    out.lines.extend(&lines_of(state, level, pointer));
-    if let Some((a, b)) = state.segment(level) {
+pub fn draw_ruler(out: &mut OverlayOut, state: &RulerState, pointer: Option<[f32; 3]>) {
+    out.lines.extend(&lines_of(state, pointer));
+    if let Some((a, b)) = state.segment() {
         let middle = std::array::from_fn(|k| (a[k] + b[k]) * 0.5);
         out.label(middle, length_text(distance(a, b)), RULER_COLOUR, LabelRole::Name, None);
     }
 }
 
-fn build_ruler(cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    let state = with_tab_state::<RulerState, _>(cx.ctx, cx.tab_key, |state| *state);
-    draw_ruler(out, &state, cx.loaded.id, cx.pointer);
+fn build_ruler(tab: &super::OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    draw_ruler(out, &tab.ruler, cx.pointer);
 }
 
 #[cfg(test)]
@@ -147,25 +119,22 @@ mod tests {
     use super::*;
 
     /// Two clicks measure the distance between their points; a third starts
-    /// again; a click that hits nothing changes nothing (the control), and
-    /// another level's points do not show.
+    /// again; a click that hits nothing changes nothing.
     #[test]
     fn the_ruler_length_is_the_point_distance() {
         let mut ruler = RulerState::default();
-        assert!(ruler.click(7, Some([1.0, 2.0, 3.0])));
-        assert_eq!(ruler.length(7), None, "one point measures nothing");
-        assert!(!ruler.click(7, None), "a miss changes nothing");
-        assert!(ruler.click(7, Some([4.0, 6.0, 3.0])));
-        assert_eq!(ruler.length(7), Some(5.0));
-        assert_eq!(ruler.length(8), None, "another level's points are not this one's");
+        assert!(ruler.click(Some([1.0, 2.0, 3.0])));
+        assert_eq!(ruler.length(), None, "one point measures nothing");
+        assert!(!ruler.click(None), "a miss changes nothing");
+        assert!(ruler.click(Some([4.0, 6.0, 3.0])));
+        assert_eq!(ruler.length(), Some(5.0));
         // Control: other points, another length.
-        ruler.click(7, Some([0.0, 0.0, 0.0]));
+        ruler.click(Some([0.0, 0.0, 0.0]));
         assert_eq!(ruler.b, None, "a third click starts again");
-        ruler.click(7, Some([0.0, 0.0, 2.0]));
-        assert_eq!(ruler.length(7), Some(2.0));
-        // A click on a newly loaded level starts there.
-        ruler.click(9, Some([1.0, 1.0, 1.0]));
-        assert_eq!((ruler.level, ruler.a, ruler.b), (9, Some([1.0, 1.0, 1.0]), None));
+        ruler.click(Some([0.0, 0.0, 2.0]));
+        assert_eq!(ruler.length(), Some(2.0));
+        ruler.clear();
+        assert_eq!(ruler.segment(), None);
     }
 
     /// Sapien's two formats, either side of 0.25.
@@ -181,22 +150,22 @@ mod tests {
     #[test]
     fn the_ruler_draws_its_line_and_end_markers() {
         let mut ruler = RulerState::default();
-        assert!(lines_of(&ruler, 1, Some([0.0; 3])).is_empty());
-        ruler.click(1, Some([0.0; 3]));
-        let preview = lines_of(&ruler, 1, Some([3.0, 0.0, 0.0]));
+        assert!(lines_of(&ruler, Some([0.0; 3])).is_empty());
+        ruler.click(Some([0.0; 3]));
+        let preview = lines_of(&ruler, Some([3.0, 0.0, 0.0]));
         assert_eq!(preview.len(), 4);
         assert_eq!(preview.vertices.last().map(|v| v.position), Some([3.0, 0.0, 0.0]));
-        ruler.click(1, Some([0.0, 4.0, 0.0]));
-        let both = lines_of(&ruler, 1, None);
+        ruler.click(Some([0.0, 4.0, 0.0]));
+        let both = lines_of(&ruler, None);
         assert_eq!(both.len(), 7);
         assert_eq!((both.vertices[0].position, both.vertices[1].position), ([0.0; 3], [0.0, 4.0, 0.0]));
         // The length rides as a label at the middle.
         let mut out = OverlayOut::default();
-        draw_ruler(&mut out, &ruler, 1, None);
+        draw_ruler(&mut out, &ruler, None);
         assert_eq!(out.lines.len(), 7);
         assert_eq!((out.labels[0].text.as_str(), out.labels[0].at), ("4.00", [0.0, 2.0, 0.0]));
         let mut none = OverlayOut::default();
-        draw_ruler(&mut none, &RulerState::default(), 1, None);
+        draw_ruler(&mut none, &RulerState::default(), None);
         assert!(none.is_empty());
     }
 }

@@ -1035,7 +1035,7 @@ impl Baboon {
             }
             source.upsert_entry(entry, &folder_seeds);
         }
-        kit.generation = kit.generation.wrapping_add(1);
+        kit.entries_changed();
         Some(current_key)
     }
 
@@ -2004,6 +2004,7 @@ mod tests {
         let stale = format!("{head}{flipped}");
         assert_ne!(stale, current, "the saved key must differ for this to test anything");
 
+        let generation = app.model.kits[0].generation;
         let restored = app.restored_tag_entry_key(&LastSessionTag {
             key: stale,
             label: "objects/characters/brute.model - model".to_owned(),
@@ -2011,7 +2012,15 @@ mod tests {
             path: Some(path),
         });
 
-        assert_eq!(restored, Some(current));
+        assert_eq!(restored.as_deref(), Some(current.as_str()));
+        assert_eq!(app.model.kits[0].generation, generation, "restoring an existing entry changes no catalog");
+
+        app.select_entry_in(0, restored.unwrap(), &ctx());
+        pump_until(&mut app, "the restored document", |app| app.model.kits[0].parsed_tags.contains_key(&current));
+        let kit = &app.model.kits[0];
+        let entry = kit.entry_for_key(&current).unwrap();
+        let saved = read_entry_handle(&kit.source.as_ref().unwrap().source, entry).unwrap();
+        assert!(Arc::ptr_eq(&kit.parsed_tags[&current].share().0, &saved.tag));
     }
 
     #[test]

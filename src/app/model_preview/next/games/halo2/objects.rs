@@ -103,7 +103,7 @@ mod tests {
             let source = LevelSource { host: crate::app::model_preview::load::render_host::render_host(), tags_root: tags.clone(), game: GameId::Halo2, definitions_root: definitions, kit_root: None };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
-            let attachments = part.object_flare_sources.iter().filter(|f| f.attachment).count();
+            let attachments = part.object_flare_sources.iter().filter(|f| f.submitter == blam_sim::objects::lights_halo2::H2FlareSubmitter::Object).count();
             println!(
                 "{scenario}: {} objects, {} object flares ({attachments} attachments), {} reflections",
                 level.objects.len(),

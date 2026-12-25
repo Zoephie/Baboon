@@ -1110,18 +1110,36 @@ fn decoded_data_text(
     (shown, crlf)
 }
 
-/// Why the text in a text data field's box cannot be stored, by
-/// `stored_bytes`, or `None` when it can. The verdict is kept per text: an
-/// unchanged box holds the text decoded for this document revision, so that
-/// keys it; a changed one is keyed by a hash of its text, which is cheaper
-/// than encoding it again every frame. A context without a revision hashes
-/// either way.
+/// Check the code page and stored length without making a CRLF-adjusted copy
+/// or encoding bytes for a draft that may never be committed.
+fn validate_data_text(
+    text: &str, crlf: bool, definition: blam_tags::tag_files::tag_data_text::DataDefinitionInfo,
+) -> Result<(), String> {
+    use blam_tags::tag_files::tag_data_text::{DataTextTooLong, first_unstorable_char};
+
+    if let Some(c) = first_unstorable_char(text) {
+        return Err(format!("\u{201C}{c}\u{201D} cannot be stored in this field"));
+    }
+    // There is one Windows-1252 byte per supported character, an extra CR
+    // for each LF when restoring CRLF, and a terminating NUL.
+    let extra_crs = if crlf { text.matches('\n').count() } else { 0 };
+    let len = text.chars().count() + extra_crs + 1;
+    if (len as u64) > definition.max_size {
+        return Err(DataTextTooLong { len, max_size: definition.max_size }.to_string());
+    }
+    Ok(())
+}
+
+/// Why the text in a text data field's box cannot be stored, or `None` when
+/// it can. An unchanged box holds the text decoded for this document
+/// revision, so that keys the verdict. A changed box or a context without a
+/// revision uses a hash instead of scanning for unsupported characters again.
 fn data_text_refusal(
     ui: &Ui,
     id: egui::Id,
     document_revision: (u64, u64),
     draft: &crate::app::editor::state::EditDraft,
-    stored_bytes: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+    validate: impl FnOnce(&str) -> Result<(), String>,
 ) -> Option<std::sync::Arc<str>> {
     use std::hash::{Hash, Hasher};
     let text_hash = if draft.changed || document_revision == (0, 0) {
@@ -1139,7 +1157,7 @@ fn data_text_refusal(
     {
         return refused;
     }
-    let refused = stored_bytes(&draft.text).err().map(std::sync::Arc::<str>::from);
+    let refused = validate(&draft.text).err().map(std::sync::Arc::<str>::from);
     ui.data_mut(|data| data.insert_temp::<Verdict>(cache, (key, refused.clone())));
     refused
 }
@@ -1149,7 +1167,7 @@ fn data_text_refusal(
 /// the text in a box, editable when the field is. Text stored with CRLF line
 /// ends is shown with plain ones and written back with CRLF. Enter types a
 /// line break, so an edit commits when the box loses focus.
-fn draw_foundation_data_row(
+pub(super) fn draw_foundation_data_row(
     ui: &mut Ui,
     field: TagField<'_>,
     meta: &FieldDisplayMeta,
@@ -1171,24 +1189,20 @@ fn draw_foundation_data_row(
     let buffer_key = edit.buffers.row_key(tag_key, path);
     let id = edit.widget_id(("data_text", &buffer_key));
     let (shown, crlf) = decoded_data_text(ui, id, edit.document_revision, bytes, definition);
-    let draft = edit.buffers.draft_mut(&buffer_key, &shown);
-    // The bytes the box's text is stored as, with the line ends it was read
-    // with. A character the field's code page has no byte for is refused, as
-    // too long a text is: written, it would turn into `?` without a word.
-    let stored_bytes = move |text: &str| -> Result<Vec<u8>, String> {
-        if let Some(c) = blam_tags::tag_files::tag_data_text::first_unstorable_char(text) {
-            return Err(format!("\u{201C}{c}\u{201D} cannot be stored in this field"));
-        }
-        let text = if crlf { text.replace('\n', "\r\n") } else { text.to_owned() };
-        blam_tags::tag_files::tag_data_text::data_from_text(&text, definition).map_err(|too_long| too_long.to_string())
+    let draft = edit.buffers.draft_mut_exact(&buffer_key, &shown);
+    let validate = move |text: &str| validate_data_text(text, crlf, definition);
+    let data_edit = move |path: &str, text: &str| -> Result<PendingFieldEdit, String> {
+        validate(text)?;
+        let text = if crlf {
+            std::borrow::Cow::Owned(text.replace('\n', "\r\n"))
+        } else {
+            std::borrow::Cow::Borrowed(text)
+        };
+        let bytes = blam_tags::tag_files::tag_data_text::data_from_text(&text, definition)
+            .map_err(|too_long| too_long.to_string())?;
+        Ok(PendingFieldEdit { path: path.to_owned(), input: crate::core::document::value::encode_hex(&bytes) })
     };
-    let data_edit = |path: &str, bytes: Vec<u8>| {
-        field_edit_ops(path, &crate::core::document::value::encode_hex(&bytes))
-    };
-    // Whether the text can be stored colors it, gates the commit and names
-    // the error below. Each encoding copies the whole text, so its verdict
-    // is kept for the text it judged, and the bytes are made on commit.
-    let mut refused = data_text_refusal(ui, id, edit.document_revision, draft, &stored_bytes);
+    let mut refused = data_text_refusal(ui, id, edit.document_revision, draft, validate);
     ui.horizontal_top(|ui| {
         ui.add_space(if stacked_field_row(ui) { FOUNDATION_LABEL_INSET } else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x });
         // Foundation's box is at least 600 wide and grows to 200 tall; Halo 2
@@ -1200,8 +1214,9 @@ fn draw_foundation_data_row(
         let font = FontId::monospace(12.0);
         // The text's own extent, padded as the box pads it. The box is never
         // dragged past it: a box bigger than its text is only empty space.
-        let extent = findable_galley(ui, &draft.text, font.clone(), text_dark(), FindTargetKind::Value).size()
-            + 2.0 * DATA_TEXT_PADDING;
+        let text_color = if refused.is_some() { invalid_value_text() } else { text_dark() };
+        let galley = findable_galley(ui, &draft.text, font.clone(), text_color, FindTargetKind::Value);
+        let extent = galley.size() + 2.0 * DATA_TEXT_PADDING;
         let largest = egui::vec2(
             extent.x.max(DATA_TEXT_WIDTH).min(available),
             extent.y.max(DATA_TEXT_MIN_HEIGHT),
@@ -1219,16 +1234,18 @@ fn draw_foundation_data_row(
                     // text, the border once focus is known.
                     let frame_rect = ui.max_rect();
                     let background = ui.painter().add(egui::Shape::Noop);
-                    // Greyed when it can't be edited, as the value boxes are.
-                    let text_color = if refused.is_some() {
-                        invalid_value_text()
-                    } else { text_dark() };
                     let scroll = crate::app::ScrollArea::both()
                         .id_salt(id.with("scroll"))
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap_width: f32| {
-                                findable_galley(ui, text.as_str(), font.clone(), text_color, FindTargetKind::Value)
+                                // Use the same layout for measurement and display
+                                // unless egui is laying out an edit in this pass.
+                                if text.as_str() == galley.text() {
+                                    galley.clone()
+                                } else {
+                                    findable_galley(ui, text.as_str(), font.clone(), text_color, FindTargetKind::Value)
+                                }
                             };
                             let mut read_only = draft.text.as_str();
                             let buffer: &mut dyn egui::TextBuffer =
@@ -1252,14 +1269,14 @@ fn draw_foundation_data_row(
                             }
                             draft.note_response(&response);
                             if response.changed() {
-                                refused = data_text_refusal(ui, id, edit.document_revision, draft, &stored_bytes);
+                                refused = data_text_refusal(ui, id, edit.document_revision, draft, validate);
                             }
                             if draft.changed
                                 && lost_focus_once(&response)
                                 && refused.is_none()
-                                && let Ok(bytes) = stored_bytes(&draft.text)
+                                && let Ok(pending) = data_edit(path, &draft.text)
                             {
-                                edit.ops.pending.extend(data_edit(path, bytes).pending);
+                                edit.ops.pending.push(pending);
                                 draft.mark_committed();
                             }
                         });
@@ -1302,8 +1319,10 @@ fn draw_foundation_data_row(
     let owned_path = path.to_owned();
     draft.keep_commit(|| {
         DraftCommit::new(tag_key, vec![buffer_key.clone()], move |texts| {
-            let bytes = stored_bytes(texts[0])?;
-            Ok(data_edit(&owned_path, bytes))
+            Ok(DeferredOps {
+                pending: vec![data_edit(&owned_path, texts[0])?],
+                ..DeferredOps::default()
+            })
         })
     });
     edit.buffers.give_back_row_key(buffer_key);
@@ -2789,8 +2808,8 @@ mod tests {
         editable: bool,
         frames: &[(bool, Vec<egui::Event>)],
     ) -> (Vec<Vec<PendingFieldEdit>>, Vec<String>) {
-        let (edits, shapes) = data_row_shapes(stored, editable, frames);
-        let texts = shapes
+        let (edits, output) = data_row_output(stored, editable, frames);
+        let texts = output.shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
@@ -2800,12 +2819,12 @@ mod tests {
         (edits, texts)
     }
 
-    /// [`data_row_frames`], returning the last frame's shapes.
-    fn data_row_shapes(
+    /// [`data_row_frames`], returning the last frame's full output.
+    fn data_row_output(
         stored: &[u8],
         editable: bool,
         frames: &[(bool, Vec<egui::Event>)],
-    ) -> (Vec<Vec<PendingFieldEdit>>, Vec<egui::epaint::ClippedShape>) {
+    ) -> (Vec<Vec<PendingFieldEdit>>, egui::FullOutput) {
         let mut tag = TagFile::new(crate::app::test_definition_path("halo3_mcc/hlsl_include.json")).unwrap();
         tag.root_mut()
             .field_path_mut("include file")
@@ -2813,7 +2832,7 @@ mod tests {
             .set(TagFieldData::Data(stored.to_vec()))
             .unwrap();
         let ctx = egui::Context::default();
-        let (mut edits, mut shapes) = (Vec::new(), Vec::new());
+        let (mut edits, mut last_output) = (Vec::new(), None);
         with_test_edit_context(|edit| {
             edit.editable = editable;
             edit.group_tag = tag.group().tag;
@@ -2826,6 +2845,21 @@ mod tests {
                         memory.surrender_focus(box_id);
                     }
                 });
+                if events.iter().any(|event| matches!(event, egui::Event::Copy)) {
+                    let mut state = egui::TextEdit::load_state(&ctx, box_id).unwrap();
+                    let field = tag.root().field_path("include file").unwrap();
+                    let definition = data_definitions(edit.definitions_root, edit.game)
+                        .and_then(|definitions| definitions.of_field(edit.group_tag, &field))
+                        .unwrap();
+                    let text = blam_tags::tag_files::tag_data_text::text_from_data(stored, definition);
+                    let num_chars = text.chars().count()
+                        - if uses_crlf_throughout(&text) { text.matches("\r\n").count() } else { 0 };
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(num_chars),
+                    )));
+                    state.store(&ctx, box_id);
+                }
                 let input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
                     events: events.clone(),
@@ -2833,25 +2867,20 @@ mod tests {
                 };
                 let output = crate::app::run_ui_test(&ctx, input, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        let field = tag.root().field_path("include file").unwrap();
-                        let value = field.value().unwrap();
-                        let meta = field_display_meta(field.name());
-                        draw_foundation_value_row(
-                            ui,
-                            FieldValue { field, type_name: field.type_name(), value: &value },
-                            FieldRow { meta: &meta, depth: 0, path: "include file" },
-                            &TagNameIndex::default(),
-                            edit,
-                            None,
-                            300.0,
-                        );
+                        let root = tag.root();
+                        let field = root.field_path("include file").unwrap();
+                        draw_field(ui, field, "include file", root.raw(), FieldScope { depth: 0, path_prefix: "" }, edit, RowHints {
+                            meta_override: None,
+                            block_index: None,
+                            reference_value_width: 300.0,
+                        });
                     });
                 });
                 edits.push(std::mem::take(&mut edit.ops.pending));
-                shapes = output.shapes;
+                last_output = Some(output);
             }
         });
-        (edits, shapes)
+        (edits, last_output.unwrap())
     }
 
     fn hex_bytes(hex: &str) -> Vec<u8> {
@@ -2867,6 +2896,16 @@ mod tests {
         assert!(!uses_crlf_throughout("a\r\nb\nc"));
         assert!(!uses_crlf_throughout("a\nb"));
         assert!(!uses_crlf_throughout("ab"));
+    }
+
+    #[test]
+    fn text_data_validation_counts_encoded_bytes_and_restored_line_ends() {
+        let definition = blam_tags::tag_files::tag_data_text::DataDefinitionInfo { flags: 2, max_size: 4 };
+        assert!(validate_data_text("€\né", false, definition).is_ok());
+        assert_eq!(
+            validate_data_text("€\né", true, definition).unwrap_err(),
+            "the text needs 5 bytes; the field holds at most 4",
+        );
     }
 
     #[test]
@@ -2890,6 +2929,20 @@ mod tests {
         assert!(texts.iter().any(|t| t == "a\nb"), "the text, with plain line breaks: {texts:?}");
     }
 
+    #[test]
+    fn whitespace_only_text_data_edit_survives_an_idle_frame() {
+        let frames = [
+            (true, vec![]),
+            (true, vec![egui::Event::Text(" ".to_owned())]),
+            (true, vec![]),
+            (false, vec![]),
+        ];
+        let (edits, _) = data_row_frames(b"\0", true, &frames);
+        assert!(edits[..3].iter().all(Vec::is_empty));
+        assert_eq!(edits[3].len(), 1);
+        assert_eq!(hex_bytes(&edits[3][0].input), b" \0");
+    }
+
     /// Text data is laid out as the editors lay it out: a fixed-pitch face,
     /// one row per line however long, in a box that stops growing at
     /// Foundation's 200 and scrolls.
@@ -2897,8 +2950,8 @@ mod tests {
     fn text_data_is_monospaced_unwrapped_and_scrolls_past_its_height() {
         let line = "x".repeat(400);
         let text = vec![line.as_str(); 60].join("\r\n") + "\0";
-        let (_, shapes) = data_row_shapes(text.as_bytes(), true, &[(false, vec![])]);
-        let (galley, clip) = shapes
+        let (_, output) = data_row_output(text.as_bytes(), true, &[(false, vec![])]);
+        let (galley, clip) = output.shapes
             .iter()
             .find_map(|clipped| match &clipped.shape {
                 egui::Shape::Text(shape) if shape.galley.text().starts_with("xxx") => {
@@ -2919,6 +2972,18 @@ mod tests {
         let (edits, texts) = data_row_frames(b"a\0", false, &frames);
         assert!(edits.iter().all(Vec::is_empty));
         assert!(texts.iter().any(|t| t == "a"), "{texts:?}");
+    }
+
+    #[test]
+    fn read_only_text_data_can_copy_beyond_the_scroll_box() {
+        let shown = "include line\n".repeat(60);
+        let stored = shown.replace('\n', "\r\n") + "\0";
+        let (edits, output) = data_row_output(stored.as_bytes(), false, &[
+            (true, vec![]),
+            (true, vec![egui::Event::Copy]),
+        ]);
+        assert!(edits.iter().all(Vec::is_empty));
+        assert_eq!(crate::app::copied_text(&output.platform_output), shown);
     }
 
     /// Text past the field's maximum size is refused, and the row says why.

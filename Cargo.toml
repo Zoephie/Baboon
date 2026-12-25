@@ -22,7 +22,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
-blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "64444e5f6d4dae9d5b04b91eb0b560991068bd11", features = ["audio", "iostore", "halo5"] }
+blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "065c9ca854ddbb5095bd461e6fe4274ad640c26d", features = ["audio", "iostore", "halo5"] }
 directories = "6"
 display-info = "0.5"
 # 0.37 made the clipboard a feature; without it copy and paste do nothing.
@@ -53,16 +53,17 @@ uuid = { version = "1", features = ["v4"] }
 
 # The preview's renderer (docs/scenario-preview-build.md): wgpu, with naga's
 # GLSL and WGSL front ends, and the engine's level readers. No GL anywhere:
-# DX12 (with DXC linked in, as the Windows CI gates), Metal and Vulkan.
-blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "64444e5f6d4dae9d5b04b91eb0b560991068bd11", features = ["iostore"] }
-blam-shade = { git = "https://github.com/camden-smallwood/blam-tags", rev = "64444e5f6d4dae9d5b04b91eb0b560991068bd11" }
-blam-render = { git = "https://github.com/camden-smallwood/blam-tags", rev = "64444e5f6d4dae9d5b04b91eb0b560991068bd11" }
-blam-tags-definitions = { git = "https://github.com/camden-smallwood/blam-tags", rev = "64444e5f6d4dae9d5b04b91eb0b560991068bd11" }
+# DX12 (with DXC linked in), Metal and Vulkan. Hosted CI checks compilation;
+# adapter-specific rendering checks run on machines with a physical GPU.
+blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "065c9ca854ddbb5095bd461e6fe4274ad640c26d", features = ["iostore"] }
+blam-shade = { git = "https://github.com/camden-smallwood/blam-tags", rev = "065c9ca854ddbb5095bd461e6fe4274ad640c26d" }
+blam-render = { git = "https://github.com/camden-smallwood/blam-tags", rev = "065c9ca854ddbb5095bd461e6fe4274ad640c26d" }
+blam-tags-definitions = { git = "https://github.com/camden-smallwood/blam-tags", rev = "065c9ca854ddbb5095bd461e6fe4274ad640c26d" }
 # The unified sound engine's playback runtime (docs/unified-sound-engine.md
 # section 10): the session, its render thread and the ring the scene's one
 # rodio source reads.
-blam-audio = { git = "https://github.com/camden-smallwood/blam-tags", rev = "64444e5f6d4dae9d5b04b91eb0b560991068bd11" }
-wgpu = { version = "30", default-features = false, features = ["dx12", "glsl", "metal", "parking_lot", "static-dxc", "std", "vulkan", "wgsl"] }
+blam-audio = { git = "https://github.com/camden-smallwood/blam-tags", rev = "065c9ca854ddbb5095bd461e6fe4274ad640c26d" }
+wgpu = { version = "30.0.2", default-features = false, features = ["dx12", "glsl", "metal", "parking_lot", "static-dxc", "std", "vulkan", "wgsl"] }
 
 # The shader emitters' wgpu back end is validated in naga, as wgpu 30 would
 # read it, without a GPU (docs/scenario-preview-build.md section 3). naga
@@ -70,24 +71,29 @@ wgpu = { version = "30", default-features = false, features = ["dx12", "glsl", "
 [dev-dependencies]
 # The engine's shared test fixtures (`test_kits`, the Halo 2 function and shader
 # fixtures in `tag_function::editing_halo2::test_support`).
-blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "64444e5f6d4dae9d5b04b91eb0b560991068bd11", features = ["audio", "iostore", "halo5", "test-kits"] }
+blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "065c9ca854ddbb5095bd461e6fe4274ad640c26d", features = ["audio", "iostore", "halo5", "test-kits"] }
 # The moved preview code's test helpers (`cfg(feature = "test-support")`).
-blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "64444e5f6d4dae9d5b04b91eb0b560991068bd11", features = ["test-support"] }
-blam-shade = { git = "https://github.com/camden-smallwood/blam-tags", rev = "64444e5f6d4dae9d5b04b91eb0b560991068bd11", features = ["test-support"] }
-blam-render = { git = "https://github.com/camden-smallwood/blam-tags", rev = "64444e5f6d4dae9d5b04b91eb0b560991068bd11", features = ["test-support"] }
-naga = { version = "=30.0.0", features = ["glsl-in", "wgsl-in", "msl-out", "spv-out", "hlsl-out", "wgsl-out"] }
+blam-sim = { git = "https://github.com/camden-smallwood/blam-tags", rev = "065c9ca854ddbb5095bd461e6fe4274ad640c26d", features = ["test-support"] }
+blam-shade = { git = "https://github.com/camden-smallwood/blam-tags", rev = "065c9ca854ddbb5095bd461e6fe4274ad640c26d", features = ["test-support"] }
+blam-render = { git = "https://github.com/camden-smallwood/blam-tags", rev = "065c9ca854ddbb5095bd461e6fe4274ad640c26d", features = ["test-support"] }
+naga = { version = "=30.0.2", features = ["glsl-in", "wgsl-in", "msl-out", "spv-out", "hlsl-out", "wgsl-out"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 xcb = "1.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+memmap2 = "0.9"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSScreen", "NSWorkspace", "NSImage", "NSBitmapImageRep", "NSPasteboard"] }
 objc2-foundation = "0.3"
 
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_System_ProcessStatus"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
@@ -96,6 +102,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
@@ -130,13 +137,13 @@ debug = false
 # no second egui comes in through the git workspace or egui_tiles. Drop this
 # once an egui release recovers from a lost device.
 [patch.crates-io]
-ecolor = { git = "https://github.com/camden-smallwood/egui", rev = "1af1f462368125187a7194a97a020c174e66cde0" }
-eframe = { git = "https://github.com/camden-smallwood/egui", rev = "1af1f462368125187a7194a97a020c174e66cde0" }
-egui = { git = "https://github.com/camden-smallwood/egui", rev = "1af1f462368125187a7194a97a020c174e66cde0" }
-egui_extras = { git = "https://github.com/camden-smallwood/egui", rev = "1af1f462368125187a7194a97a020c174e66cde0" }
-egui_glow = { git = "https://github.com/camden-smallwood/egui", rev = "1af1f462368125187a7194a97a020c174e66cde0" }
-egui-wgpu = { git = "https://github.com/camden-smallwood/egui", rev = "1af1f462368125187a7194a97a020c174e66cde0" }
-egui-winit = { git = "https://github.com/camden-smallwood/egui", rev = "1af1f462368125187a7194a97a020c174e66cde0" }
-emath = { git = "https://github.com/camden-smallwood/egui", rev = "1af1f462368125187a7194a97a020c174e66cde0" }
-epaint = { git = "https://github.com/camden-smallwood/egui", rev = "1af1f462368125187a7194a97a020c174e66cde0" }
-epaint_default_fonts = { git = "https://github.com/camden-smallwood/egui", rev = "1af1f462368125187a7194a97a020c174e66cde0" }
+ecolor = { git = "https://github.com/camden-smallwood/egui", rev = "c0024327e33c683e90712861f7eb2e61e65b9ffa" }
+eframe = { git = "https://github.com/camden-smallwood/egui", rev = "c0024327e33c683e90712861f7eb2e61e65b9ffa" }
+egui = { git = "https://github.com/camden-smallwood/egui", rev = "c0024327e33c683e90712861f7eb2e61e65b9ffa" }
+egui_extras = { git = "https://github.com/camden-smallwood/egui", rev = "c0024327e33c683e90712861f7eb2e61e65b9ffa" }
+egui_glow = { git = "https://github.com/camden-smallwood/egui", rev = "c0024327e33c683e90712861f7eb2e61e65b9ffa" }
+egui-wgpu = { git = "https://github.com/camden-smallwood/egui", rev = "c0024327e33c683e90712861f7eb2e61e65b9ffa" }
+egui-winit = { git = "https://github.com/camden-smallwood/egui", rev = "c0024327e33c683e90712861f7eb2e61e65b9ffa" }
+emath = { git = "https://github.com/camden-smallwood/egui", rev = "c0024327e33c683e90712861f7eb2e61e65b9ffa" }
+epaint = { git = "https://github.com/camden-smallwood/egui", rev = "c0024327e33c683e90712861f7eb2e61e65b9ffa" }
+epaint_default_fonts = { git = "https://github.com/camden-smallwood/egui", rev = "c0024327e33c683e90712861f7eb2e61e65b9ffa" }

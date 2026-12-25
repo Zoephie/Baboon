@@ -603,7 +603,7 @@ fn constant(value: f32) -> Arc<TagFunction> {
 }
 
 fn halo3_exports(kind: halo3::Halo3Kind, powered_seats: usize) -> halo3::Halo3TypeExports {
-    halo3::Halo3TypeExports { game: GameFamily::Halo3, kind, has_body: true, has_shield: false, variants: 2, powered_seats, magazines: [Some((32, 32)), None] }
+    halo3::Halo3TypeExports { game: GameFamily::Halo3, kind, has_body: true, has_shield: false, variants: 2, powered_seats, magazines: [Some((32, 32)), None], mine_timeout: None, charge: None }
 }
 
 fn halo3_object(kind: halo3::Halo3Kind, powered_seats: usize, functions: Vec<ObjectFunction>) -> ObjectFunctions {

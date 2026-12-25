@@ -3,8 +3,10 @@
 
 use super::*;
 
+use blam_sim::tag_files::Tags;
 use blam_tags::game::Game;
 use blam_tags::jms_generation::Halo1Permutation;
+use crate::core::source::read_entry_shared;
 
 /// Write `jms` the way `target`'s tools import it.
 ///
@@ -173,7 +175,7 @@ pub(in crate::app) fn extract_geometry_for_entry(
         b"hlmt" => extract_model_geometry(source, entry, output, target),
         b"scnr" => extract_scenario_geometry(source, entry, output, target),
         b"sbsp" => {
-            let tag = read_entry(source, entry)?;
+            let tag = read_entry_shared(source, entry)?;
             let shaders = kit_shader_collections(source);
             let shaders: &dyn blam_tags::shader_collections::ShaderResolver = match &shaders {
                 Some(shaders) => shaders,
@@ -182,7 +184,7 @@ pub(in crate::app) fn extract_geometry_for_entry(
             extract_bsp_geometry(&tag, &tag_file_stem(entry), output, target, shaders)
         }
         b"mode" | b"mod2" => {
-            let tag = read_entry(source, entry)?;
+            let tag = read_entry_shared(source, entry)?;
             let stem = tag_file_stem(entry);
             let mut notes = Vec::new();
             let written = write_render_geometry(
@@ -205,7 +207,7 @@ pub(in crate::app) fn extract_geometry_for_entry(
         // owning model's skeleton to come out anywhere but the origin.
         group @ (b"coll" | b"phmo") => {
             let collision = group == b"coll";
-            let tag = read_entry(source, entry)?;
+            let tag = read_entry_shared(source, entry)?;
             fs::create_dir_all(output)?;
             let stem = tag_file_stem(entry);
             let skeleton = owning_model_skeleton(&skeleton_tags(source), source, entry);
@@ -258,7 +260,7 @@ pub(in crate::app) fn extract_geometry_for_entry(
         // unrelated tag of the same name, which additionally stores the
         // original object names.
         b"pmdf" | b"PRTM" => {
-            let tag = read_entry(source, entry)?;
+            let tag = read_entry_shared(source, entry)?;
             let stem = tag_file_stem(entry);
             let summary =
                 blam_tags::extract::particle_model::particle_model_to_dir(&tag, output, &stem)?;
@@ -295,29 +297,87 @@ pub(in crate::app) fn extract_geometry_for_entry(
     }
 }
 
-/// The engine's model skeleton (`models::model_definitions`): a `.model`'s
-/// rest pose for its collision and physics geometry.
-pub(in crate::app) use blam_sim::models::model_definitions::ModelSkeleton;
-
-/// What the skeleton reads through: the source, through the tag store's
-/// instance table (an open document answers first), as `read_entry` does.
-pub(in crate::app) fn skeleton_tags(source: &TagSource) -> blam_sim::tag_files::tag_loader::TagReread {
-    blam_sim::tag_files::tag_loader::TagReread::new(
-        std::sync::Arc::new(source.clone()),
-        Some(crate::core::source::store::instances().clone()),
-    )
+/// The rest pose a `.model` supplies to its collision and physics geometry,
+/// as JMS nodes in centimetres; and, on Campaign Evolved, the `skeleton
+/// model` it came from, which an extracted file is reoriented onto.
+struct ModelSkeleton {
+    nodes: Vec<blam_tags::JmsNode>,
+    campaign_evolved: Option<Arc<TagFile>>,
 }
 
-/// The skeleton of the model owning the collision or physics tag `entry`
-/// (`blam_sim::models::model_definitions::owning_model_skeleton`), found by
-/// the tag's own reference path.
-pub(in crate::app) fn owning_model_skeleton(
-    tags: &blam_sim::tag_files::tag_loader::TagReread,
-    source: &TagSource,
-    entry: &TagEntry,
-) -> Option<ModelSkeleton> {
+impl ModelSkeleton {
+    /// Its nodes, in world space.
+    fn nodes(&self) -> &[blam_tags::JmsNode] {
+        &self.nodes
+    }
+
+    /// Campaign Evolved's `skeleton model`, when the pose came from one.
+    fn campaign_evolved(&self) -> Option<&TagFile> {
+        self.campaign_evolved.as_deref()
+    }
+}
+
+/// What the skeleton reads through: the source's saved tags, as every other
+/// read of an extraction.
+fn skeleton_tags(source: &TagSource) -> Tags {
+    let definitions_root = source.definitions_root().map_or_else(locate_definitions_root, Path::to_path_buf);
+    crate::core::source::store::tag_kit(source, &definitions_root).saved_only().tags()
+}
+
+/// The skeleton of the model that owns the collision or physics tag `entry`.
+/// Collision and physics geometry is stored bone-local, and neither tag
+/// carries its own bone transforms — those live in the `render_model` (or, on
+/// Campaign Evolved, the `skeleton model`) that the owning `.model` names.
+/// Without them every bone comes out at the origin and every hull and shape
+/// piles up on top of it, which is what a rigged model looks like collapsed
+/// to 0,0,0.
+///
+/// A standalone tag names no skeleton, so the owner is found by the tag's own
+/// path: `objects\…\flood_tank.collision_model` belongs to
+/// `objects\…\flood_tank.model`. Measured across the 2,486 collision and physics
+/// tags in the Halo 3 tag set, that names a render_model one of the tag's real
+/// owners uses in 2,479 cases; the 7 remaining have no `.model` beside them and
+/// fall through to the render_model at the same path. Anything still unresolved
+/// returns `None` and the export degrades to unposed output rather than to a
+/// wrong pose.
+fn owning_model_skeleton(tags: &Tags, source: &TagSource, entry: &TagEntry) -> Option<ModelSkeleton> {
     let reference = entry_reference_path(source, entry)?;
-    blam_sim::models::model_definitions::owning_model_skeleton(tags, &reference)
+    if let Ok(model) = tags.raw((b"hlmt", reference.as_str()))
+        && let Some(skeleton) = model_skeleton(tags, &model)
+    {
+        return Some(skeleton);
+    }
+    // No `.model` beside the tag (or it named no usable skeleton) — a render
+    // tag at the same path is the next-best owner. Halo CE has no hlmt wrapper
+    // and calls that tag `gbxmodel`; later engines call it `render_model`,
+    // asked for by name because its code `mode` is another tag in Halo CE.
+    let render = tags
+        .raw(("render_model", reference.as_str()))
+        .or_else(|_| tags.raw((b"mod2", reference.as_str())))
+        .ok()?;
+    Some(ModelSkeleton {
+        nodes: blam_tags::jms::render_model_skeleton(&render).ok()?,
+        campaign_evolved: None,
+    })
+}
+
+/// The rest pose a `.model` supplies to its collision and physics geometry:
+/// the render_model's bind pose, or the `skeleton model` on Campaign Evolved,
+/// which ships no render_model at all.
+fn model_skeleton(tags: &Tags, model: &TagFile) -> Option<ModelSkeleton> {
+    let root = model.root();
+    if let Some(reference) = tag_ref_path(&root, "render model")
+        && let Ok(render) = tags.raw(("render_model", reference.as_str()))
+        && let Ok(nodes) = blam_tags::jms::render_model_skeleton(&render)
+    {
+        return Some(ModelSkeleton { nodes, campaign_evolved: None });
+    }
+    let reference = tag_ref_path(&root, "skeleton model")?;
+    let skeleton = tags.raw((b"skel", reference.as_str())).ok()?.tag;
+    // Deliberately the raw rest pose: an extracted file is reoriented after
+    // its geometry is placed (`JmsFile::reorient_for_campaign_evolved`).
+    let nodes = JmsFile::skeleton_rest_pose(&skeleton).ok()?;
+    Some(ModelSkeleton { nodes, campaign_evolved: Some(skeleton) })
 }
 
 /// A tag's own reference path, in the backslash form tag references use.
@@ -364,7 +424,7 @@ pub(in crate::app) fn extract_model_geometry(
     target: Game,
 ) -> anyhow::Result<String> {
     let mut notes = Vec::new();
-    let model = read_entry(source, entry)?;
+    let model = read_entry_shared(source, entry)?;
     let root = model.root();
     let render_ref = tag_ref_path(&root, "render model");
     let collision_ref = tag_ref_path(&root, "collision model");
@@ -597,31 +657,6 @@ fn record_part(
     }
 }
 
-/// [`load_referenced_tag_from_source`] for a reader that only looks: a loose
-/// tag comes from the tag store, shared with every other reader of it
-/// (`core::source::store`, TAG-LOAD step 2), rather than parsed again.
-pub(in crate::app) fn load_referenced_tag_shared(
-    source: &TagSource,
-    reference: &str,
-    extension: &str,
-    group_tag: [u8; 4],
-) -> anyhow::Result<std::sync::Arc<TagFile>> {
-    match source {
-        TagSource::LooseFolder { root, .. } => {
-            let path = resolve_tag_path(root, reference, extension);
-            let entry = TagEntry {
-                key: file_entry_key(&path),
-                display_path: format!("{reference}.{extension}"),
-                group_tag: u32::from_be_bytes(group_tag),
-                group_name: Some(crate::core::source::intern_group_name(extension)),
-                location: TagEntryLocation::LooseFile(path.clone()),
-            };
-            crate::core::source::read_entry_shared(source, &entry).map_err(|error| anyhow::anyhow!("{error:#}"))
-        }
-        _ => load_referenced_tag_from_source(source, reference, extension, group_tag).map(std::sync::Arc::new),
-    }
-}
-
 pub(in crate::app) fn load_referenced_tag_from_source(
     source: &TagSource,
     reference: &str,
@@ -698,6 +733,9 @@ pub(in crate::app) fn render_model_prefers_ass(tag: &TagFile) -> bool {
 /// cache- and classic-aware loader.
 struct SourceResolver<'a> {
     source: &'a TagSource,
+    // A graph already read by animation export. Resolving its owning model
+    // leads back here; for a cache tag that otherwise repeats hydration.
+    selected_graph: Option<(&'a TagEntry, &'a TagFile)>,
     /// The kit's shader collections, when the export writes structure BSPs
     /// (see [`kit_shader_collections`]).
     shaders: Option<blam_tags::shader_collections::ShaderCollections>,
@@ -705,7 +743,24 @@ struct SourceResolver<'a> {
 
 impl<'a> SourceResolver<'a> {
     fn new(source: &'a TagSource) -> Self {
-        Self { source, shaders: None }
+        Self { source, selected_graph: None, shaders: None }
+    }
+
+    fn mounted_graph(&self, group: u32, reference: &str) -> Option<&TagFile> {
+        let (entry, graph) = self.selected_graph?;
+        let (TagSource::MonolithicCache { cache, .. }, TagEntryLocation::Monolithic { name, group_tag }) =
+            (self.source, &entry.location)
+        else {
+            return None;
+        };
+        if group != *group_tag {
+            return None;
+        }
+        // Match what each read would find, including caches with two entries
+        // whose names differ only by case. Only the store normalizes slashes.
+        let selected = cache.find_tag(group, &name.replace('/', "\\"))?;
+        let requested = cache.find_tag(group, reference)?;
+        std::ptr::eq(selected, requested).then_some(graph)
     }
 }
 
@@ -716,6 +771,11 @@ impl blam_tags::extract::TagResolver for SourceResolver<'_> {
         group_ext: &str,
         group_tag: u32,
     ) -> Result<TagFile, blam_tags::extract::ExtractError> {
+        if let Some(graph) = self.mounted_graph(group_tag, reference) {
+            // The engine resolver takes ownership. A clone shares the tag's
+            // payloads and layout and needs no partition read.
+            return Ok(graph.clone());
+        }
         load_referenced_tag_from_source(self.source, reference, group_ext, group_tag.to_be_bytes())
             .map_err(|error| blam_tags::extract::ExtractError::resolve(error.to_string()))
     }
@@ -814,8 +874,7 @@ pub(in crate::app) fn extract_animations_for_entry(
     output: &Path,
     target: Game,
 ) -> anyhow::Result<String> {
-    let tag = read_entry(source, entry)?;
-    let resolver = SourceResolver::new(source);
+    let tag = read_entry_shared(source, entry)?;
     let stem = tag_file_stem(entry);
     // A graph extracted on its own names no render_model, so its rest pose can
     // only come from `additional node data` — the denormalised copy inside the
@@ -823,6 +882,10 @@ pub(in crate::app) fn extract_animations_for_entry(
     // with every bone at identity. Hand the extractor the owning `.model`
     // instead, exactly as if the model had been the selected tag.
     let owner = animation_graph_owner(source, entry, &tag);
+    let resolver = SourceResolver {
+        selected_graph: owner.as_ref().map(|_| (entry, tag.as_ref())),
+        ..SourceResolver::new(source)
+    };
     let input = owner.as_ref().unwrap_or(&tag);
     let summary =
         blam_tags::extract::animation::animations_to_dir(input, &resolver, output, &stem, target)?;
@@ -902,7 +965,7 @@ pub(in crate::app) fn extract_scenario_geometry(
     output: &Path,
     target: Game,
 ) -> anyhow::Result<String> {
-    let tag = read_entry(source, entry)?;
+    let tag = read_entry_shared(source, entry)?;
     let resolver = SourceResolver { shaders: kit_shader_collections(source), ..SourceResolver::new(source) };
     let stem = tag_file_stem(entry);
     let summary =
@@ -930,6 +993,33 @@ mod tests {
     use crate::app::export::{extract_animations_for_entry, extract_geometry_for_entry};
     use crate::core::document::apply::{add_block_element, apply_field_edit};
     use crate::core::game::GameId;
+
+    #[test]
+    fn a_mounted_animation_resolver_reuses_only_the_selected_graph() {
+        let Some(root) = std::env::var_os("BABOON_REACH_X360_CACHE").map(PathBuf::from) else {
+            return;
+        };
+        let index = root.join("blob_index.dat");
+        if !index.is_file() {
+            return;
+        }
+        let definitions = crate::core::test_kits::definitions();
+        let names = TagNameIndex::load_from_definitions(definitions);
+        let loaded = crate::core::source::load_monolithic_blob_index(&index, &names).unwrap();
+        let group = u32::from_be_bytes(*b"jmad");
+        let (entry, graph) = loaded.entries.iter().filter(|entry| entry.group_tag == group)
+            .find_map(|entry| read_entry_shared(&loaded.source, entry).ok().map(|graph| (entry, graph)))
+            .expect("the cache has a readable animation graph");
+        let TagEntryLocation::Monolithic { name, .. } = &entry.location else { unreachable!() };
+        let resolver = SourceResolver {
+            selected_graph: Some((entry, &graph)),
+            ..SourceResolver::new(&loaded.source)
+        };
+
+        assert!(std::ptr::eq(resolver.mounted_graph(group, name).unwrap(), graph.as_ref()));
+        assert!(resolver.mounted_graph(group, "not_the_selected_graph").is_none());
+        assert!(resolver.mounted_graph(u32::from_be_bytes(*b"hlmt"), name).is_none());
+    }
 
     /// A loose kit's export names a shader only a named collection reaches
     /// `<collection> <name>`, which is what tool re-imports to that shader;
@@ -1394,7 +1484,7 @@ mod tests {
             object_space,
         );
 
-        let posed = |set: &[blam_tags::NodeTransform]| {
+        let posed = |set: &[blam_tags::math::RealOrientation]| {
             set.iter()
                 .filter(|t| {
                     t.translation.x != 0.0 || t.translation.y != 0.0 || t.translation.z != 0.0

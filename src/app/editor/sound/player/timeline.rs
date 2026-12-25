@@ -15,7 +15,7 @@ pub(super) fn draw_timeline(
     selected: usize,
     loaded: Option<&PlaybackView>,
     preview: Option<&Preview>,
-    play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
+    play: &mut dyn FnMut(usize) -> Option<ClipStart>,
 ) {
     let previewed = match preview.map(|preview| &preview.state) {
         Some(PreviewState::Ready(waveform)) => Some(waveform),
@@ -49,12 +49,13 @@ pub(super) fn draw_timeline(
     // pages along with the playhead, unless panned or zoomed by hand.
     let clip_id = clips[selected].id.clone();
     let min_span = min_view_span(
-        waveform.map(|waveform| waveform.pcm().sample_rate),
+        waveform.map(|waveform| waveform.clip().sample_rate),
         track.width(),
     );
-    let mut view = load_view(ui, edit.tag_key, &clip_id, duration, min_span);
+    let key = player_key(edit);
+    let mut view = load_view(ui, key, &clip_id, duration, min_span);
     let playing = loaded.is_some_and(|playback| playback.playing);
-    let was_playing_id = was_playing_id(edit.tag_key);
+    let was_playing_id = was_playing_id(key);
     if playing
         && !ui
             .data(|data| data.get_temp::<bool>(was_playing_id))
@@ -124,8 +125,8 @@ pub(super) fn draw_timeline(
         }
     }
     // The region: a band over the lanes, its edges marked.
-    let region_id = clip_region_id(edit.tag_key);
-    let mut region = stored_region(ui, edit.tag_key, &clip_id);
+    let region_id = clip_region_id(key);
+    let mut region = stored_region(ui, key, &clip_id);
     if let Some((start, end)) = region {
         let band = egui::Rect::from_min_max(
             egui::pos2(x_of(start), track.top()),
@@ -202,7 +203,7 @@ pub(super) fn draw_timeline(
     // the playhead moves with every seek, so asking again each frame turned
     // a scrub of the head off a few points into the drag, and turned a
     // region drag into a scrub once the head passed under its start.
-    let gesture_id = scrub_gesture_id(edit.tag_key);
+    let gesture_id = scrub_gesture_id(key);
     if pressed
         && response.is_pointer_button_down_on()
         && let Some(origin) = origin
@@ -228,7 +229,7 @@ pub(super) fn draw_timeline(
 
     // Selecting: a drag across the lanes draws a region from where it began,
     // or moves the edge it began on.
-    let drag_id = drag_anchor_id(edit.tag_key);
+    let drag_id = drag_anchor_id(key);
     if response.drag_started()
         && let Some(origin) = origin.filter(|origin| !scrub_gesture(*origin))
         && duration > 0.0
@@ -244,7 +245,7 @@ pub(super) fn draw_timeline(
     // down) draws nothing until it has gone a few points across: one that
     // never does is a click, which keeps the region it lands in and seeks,
     // rather than a zero-width region that replaced it.
-    let widened_id = drag_widened_id(edit.tag_key);
+    let widened_id = drag_widened_id(key);
     let mut lanes_click = None;
     if let Some(anchor) = ui.data(|data| data.get_temp::<f64>(drag_id)) {
         let mut widened = ui.data(|data| data.get_temp::<bool>(widened_id)).unwrap_or(false);
@@ -302,17 +303,12 @@ pub(super) fn draw_timeline(
         if loaded.is_some() {
             edit.sound.requests
                 .push_back(SoundAction::Seek(seconds));
-        } else {
-            queue_play(edit, clips, selected, play);
-            // A previewed clip plays at once, so it can start where clicked.
-            // A referenced sound's play is resolved after every pane has
-            // drawn, so it carries the start itself: a seek queued now
-            // would reach the audio before the play and be lost.
+        } else if let Some(start) = play(selected) {
+            edit.sound.requests.play_clip(start.into_action(), clip_id.clone());
+            // A previewed clip shows where in it was clicked, so it starts
+            // there: the seek follows its play.
             if previewed.is_some() {
-                match edit.out.ce_sound_ref_request.as_mut().filter(|request| !request.preview) {
-                    Some(request) => request.start = Some(seconds),
-                    None => edit.sound.requests.push_back(SoundAction::Seek(seconds)),
-                }
+                edit.sound.requests.push_for_clip(SoundAction::Seek(seconds), clip_id.clone());
             }
         }
     } else if response.clicked() && loaded.is_none() {
@@ -350,13 +346,13 @@ pub(super) fn draw_timeline(
             view = view.clamped(duration, min_span);
         }
     }
-    store_view(ui, edit.tag_key, &clip_id, view, duration);
+    store_view(ui, key, &clip_id, view, duration);
     if let Some(waveform) = waveform.filter(|_| !view.whole(duration))
         && let Some(moved) = draw_overview(ui, waveform, duration, view)
     {
         store_view(
             ui,
-            edit.tag_key,
+            key,
             &clip_id,
             moved.clamped(duration, min_span),
             duration,

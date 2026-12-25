@@ -559,6 +559,20 @@ pub(in crate::app) struct RowHints {
     pub(in crate::app) reference_value_width: f32,
 }
 
+/// The ordinary row can read data directly from the tag. Scalar values still
+/// use their owned representation, including the legacy inline string ID.
+enum RowValue<'a> {
+    Data(&'a [u8]),
+    Scalar(TagFieldData),
+}
+
+fn row_value<'a>(field: TagField<'a>, parent_raw: &[u8]) -> Option<RowValue<'a>> {
+    if field.field_type() == TagFieldType::Data {
+        return field.as_data().map(RowValue::Data);
+    }
+    field_value_with_legacy_inline_old_string_id(field, parent_raw).map(RowValue::Scalar)
+}
+
 pub(in crate::app) fn draw_field(
     ui: &mut Ui,
     field: TagField<'_>,
@@ -662,34 +676,13 @@ pub(in crate::app) fn draw_field(
             return;
         }
     }
-    if let Some(value) = field_value_with_legacy_inline_old_string_id(field, parent_raw) {
-        if is_hidden_value(&value) {
+    if let Some(value) = row_value(field, parent_raw) {
+        if matches!(&value, RowValue::Scalar(value) if is_hidden_value(value)) {
             return;
         }
-        if glow || scroll_here {
-            let fill = if glow {
-                glow_fill
-            } else {
-                egui::Color32::TRANSPARENT
-            };
-            let framed = egui::Frame::NONE.fill(fill).show(ui, |ui| {
-                draw_foundation_value_row(
-                    ui,
-                    FieldValue { field, type_name: field.type_name(), value: &value },
-                    FieldRow { meta: &meta, depth, path: field_path },
-                    names,
-                    edit,
-                    block_index.as_ref(),
-                    tag_reference_value_width,
-                );
-            });
-            // The target was consumed above; now that the row's real height is
-            // known, re-centre on the framed row itself.
-            if scroll_here {
-                ui.scroll_to_rect(framed.response.rect, Some(egui::Align::Center));
-            }
-        } else {
-            draw_foundation_value_row(
+        let draw = |ui: &mut Ui| match value {
+            RowValue::Data(bytes) => draw_foundation_data_row(ui, field, &meta, bytes, field_path, edit),
+            RowValue::Scalar(value) => draw_foundation_value_row(
                 ui,
                 FieldValue { field, type_name: field.type_name(), value: &value },
                 FieldRow { meta: &meta, depth, path: field_path },
@@ -697,7 +690,22 @@ pub(in crate::app) fn draw_field(
                 edit,
                 block_index.as_ref(),
                 tag_reference_value_width,
-            );
+            ),
+        };
+        if glow || scroll_here {
+            let fill = if glow {
+                glow_fill
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            let framed = egui::Frame::NONE.fill(fill).show(ui, draw);
+            // The target was consumed above; now that the row's real height is
+            // known, re-centre on the framed row itself.
+            if scroll_here {
+                ui.scroll_to_rect(framed.response.rect, Some(egui::Align::Center));
+            }
+        } else {
+            draw(ui);
         }
         return;
     }

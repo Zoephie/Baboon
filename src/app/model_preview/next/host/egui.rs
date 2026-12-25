@@ -18,7 +18,10 @@ use eframe::epaint::PaintCallbackInfo;
 use blam_render::render::views::render_view::{ViewCallback, ViewportResources};
 
 /// A view's frame in egui's paint list.
-struct ViewPaint(ViewCallback);
+struct ViewPaint {
+    call: ViewCallback,
+    covered: bool,
+}
 
 impl CallbackTrait for ViewPaint {
     fn prepare(
@@ -30,7 +33,7 @@ impl CallbackTrait for ViewPaint {
         callback_resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if let Some(resources) = callback_resources.get_mut::<ViewportResources>() {
-            resources.prepare(&self.0, egui_encoder);
+            resources.prepare(&self.call, egui_encoder);
         }
         Vec::new()
     }
@@ -41,15 +44,44 @@ impl CallbackTrait for ViewPaint {
         render_pass: &mut wgpu::RenderPass<'static>,
         callback_resources: &CallbackResources,
     ) {
-        if let Some(resources) = callback_resources.get::<ViewportResources>() {
-            resources.paint(self.0.view, render_pass);
+        if !self.covered && let Some(resources) = callback_resources.get::<ViewportResources>() {
+            resources.paint(self.call.view, render_pass);
         }
     }
 }
 
 /// The callback for egui's painter: `view` drawn into `rect`.
-pub fn paint_callback(rect: eframe::egui::Rect, call: ViewCallback) -> eframe::egui::PaintCallback {
-    egui_wgpu::Callback::new_paint_callback(rect, ViewPaint(call))
+pub(super) fn paint_callback(rect: eframe::egui::Rect, call: ViewCallback, covered: bool) -> eframe::egui::PaintCallback {
+    egui_wgpu::Callback::new_paint_callback(rect, ViewPaint { call, covered })
+}
+
+/// A view kept for another frame without being drawn.
+struct KeepView {
+    view: u64,
+    frame_nr: u64,
+}
+
+impl CallbackTrait for KeepView {
+    fn prepare(
+        &self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        _screen_descriptor: &ScreenDescriptor,
+        _egui_encoder: &mut wgpu::CommandEncoder,
+        callback_resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if let Some(resources) = callback_resources.get_mut::<ViewportResources>() {
+            resources.keep_view(self.view, self.frame_nr);
+        }
+        Vec::new()
+    }
+
+    fn paint(&self, _info: PaintCallbackInfo, _render_pass: &mut wgpu::RenderPass<'static>, _callback_resources: &CallbackResources) {}
+}
+
+/// The callback that keeps `view` and its picture while something covers it.
+pub(super) fn keep_callback(rect: eframe::egui::Rect, view: u64, frame_nr: u64) -> eframe::egui::PaintCallback {
+    egui_wgpu::Callback::new_paint_callback(rect, KeepView { view, frame_nr })
 }
 
 /// The live level clock through the panel as the app runs it (F11-CLOCK; the
@@ -144,13 +176,13 @@ mod panel_clock {
                 focused: true,
                 ..Default::default()
             };
-            let output = self.ctx.run_ui(input, |ui| {
+            let mut output = self.ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| draw(ui));
             });
             let gpu = self.gpu;
-            for (id, deltas) in &output.textures_delta.set {
+            for (id, deltas) in output.textures_delta.set.drain() {
                 for delta in deltas {
-                    self.renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
+                    self.renderer.update_texture(&gpu.device, &gpu.queue, id, &delta);
                 }
             }
             let jobs = self.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -177,8 +209,8 @@ mod panel_clock {
             buffers.push(encoder.finish());
             gpu.queue.submit(buffers);
             gpu.wait_idle();
-            for id in &output.textures_delta.free {
-                self.renderer.free_texture(id);
+            for id in output.textures_delta.free.drain() {
+                self.renderer.free_texture(&id);
             }
         }
 
@@ -655,11 +687,12 @@ mod draw_panics {
         scene: Scene,
         panics: Panics,
         described: AtomicUsize,
+        desc: FrameDesc,
     }
 
     impl Panicky {
         fn new(panics: Panics) -> Arc<Self> {
-            Arc::new(Self { scene: Scene::default(), panics, described: AtomicUsize::new(0) })
+            Arc::new(Self { scene: Scene::default(), panics, described: AtomicUsize::new(0), desc: FrameDesc::default() })
         }
     }
 
@@ -680,7 +713,7 @@ mod draw_panics {
         fn frame_desc(&self, _frame: &ModelGpuFrame, _size: [u32; 2]) -> FrameDesc {
             self.described.fetch_add(1, Ordering::Relaxed);
             assert!(self.panics != Panics::InFrame, "a test draw's frame panicked");
-            FrameDesc { targets: Vec::new(), stages: Vec::new(), shaders: Vec::new() }
+            self.desc.clone()
         }
         fn notes(&self) -> &[String] {
             &[]
@@ -698,6 +731,73 @@ mod draw_panics {
         let data = model_preview_data("a.model".to_owned(), "a".to_owned(), LoadedRenderModel::default(), Vec::new());
         let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(32.0, 32.0));
         Arc::new(build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]))
+    }
+
+    #[test]
+    fn a_late_object_overlay_preserves_the_previous_complete_model() {
+        use blam_render::rasterizer::rasterizer_shader_definitions::{ShaderStage, StageSource};
+        use blam_render::render::render_stages::{ClearValues, StageDesc, StageKind, TargetRef, TargetSet};
+        let Some(gpu) = blam_render::harness::device::gpu_for("object overlay while compiling") else { return };
+        let size = [32, 32];
+        let mut resources = ViewportResources::new(gpu, wgpu::TextureFormat::Rgba8Unorm);
+        let draw = |kind, color, shaders| {
+            let mut draw = Panicky::new(Panics::Never);
+            Arc::get_mut(&mut draw).unwrap().desc = FrameDesc {
+                stages: vec![StageDesc {
+                    kind,
+                    targets: TargetSet { color: vec![TargetRef::Ldr], ..Default::default() },
+                    clear: Some(ClearValues { color: Some(color), ..Default::default() }),
+                    ..Default::default()
+                }],
+                shaders,
+                ..Default::default()
+            };
+            draw as Arc<dyn ObjectDraw>
+        };
+        let mut object = ObjectFrame {
+            draws: Arc::from([draw(StageKind::Clear, [1.0, 0.0, 0.0, 1.0], vec![])]),
+            draws_id: 1,
+            frame: test_frame(),
+            view: View { size, ..Default::default() },
+            report: Arc::default(), snapshot: None,
+        };
+        let mut paint = |object: &ObjectFrame, n| {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            resources.prepare_object(object, 1, size, n, None, &mut encoder);
+            gpu.queue.submit([encoder.finish()]);
+            let report = object.report.lock().unwrap();
+            assert!(report.shown && report.failure.is_none(), "{report:?}");
+            let stats = report.stats.as_ref().unwrap();
+            assert!(stats.errors.is_empty(), "{stats:?}");
+            let pixels = blam_render::rasterizer::read_back_rgba8(gpu, &resources.targets(1).unwrap().ldr);
+            (stats.picture_held, pixels[..4].to_vec())
+        };
+        let red = vec![255, 0, 0, 255];
+        assert_eq!(paint(&object, 1), (false, red.clone()));
+        let shader = ShaderStage {
+            label: "test overlay", entry: "fs".into(),
+            source: StageSource::Wgsl("@fragment fn fs() -> @location(0) vec4f { return vec4f(0.0, 0.0, 1.0, 1.0); }".into()),
+        };
+        // The green base is submitted before the blue overlay requests a
+        // fresh pipeline. Green alone must never reach the object viewport.
+        let green = [0.0, 1.0, 0.0, 1.0];
+        object.draws_id = 2;
+        object.draws = Arc::from([
+            draw(StageKind::Clear, green, vec![]),
+            draw(StageKind::FullScreen(shader.id()), green, vec![shader]),
+        ]);
+        assert_eq!(paint(&object, 2), (true, red.clone()));
+        for n in 3..1000 {
+            let (held, colour) = paint(&object, n);
+            if !held {
+                assert_eq!(colour, [0, 0, 255, 255]);
+                return;
+            }
+            assert_eq!(colour, red);
+            // The overlay's pipeline compiles on another thread.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("overlay pipeline never became ready");
     }
 
     /// GPU: a draw whose frame panics in the paint callback reports

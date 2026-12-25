@@ -34,6 +34,22 @@ mod tests {
     use blam_render::render::render_instance::DrawableTags;
     use blam_render::render::render_visibility::VisibleSet;
 
+    /// Aim at a real surface in the current gather. The slot itself now
+    /// shares the whole BSP vertex pool and has no static index range.
+    fn receiver_target(scene: &LevelScene, id: u32, light: [f32; 3], name: &str) -> Option<[f32; 3]> {
+        let ce = scene.ce.as_ref()?;
+        let camera = camera_at(light, [0.0, 0.0, 1.0], 1.5);
+        ce.view.set(None, &camera.view(SIZE));
+        let frame = ce.frame();
+        let StageKind::CeReceivers(receivers) = &frame.stages.iter().find(|s| s.name == name)?.kind else { return None };
+        let mesh = &scene.scene.meshes[scene.scene.instances[id as usize].mesh.0 as usize].desc;
+        let distance = |p: &[f32; 3]| dot(sub(*p, light), sub(*p, light));
+        receivers.triangles(id).map(|indices| {
+            let [a, b, c] = indices.map(|i| blam_render::render::render_structure::mesh_vertex_position(mesh, i as usize));
+            [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0)
+        }).min_by(|a, b| distance(a).total_cmp(&distance(b)).then_with(|| a[0].total_cmp(&b[0])))
+    }
+
     /// The mirrored view keeps what lies on the real camera's side of the
     /// mirror and clips what lies behind it (between the mirrored camera
     /// and the plane); the plain projection, the control, keeps both.
@@ -1327,7 +1343,7 @@ mod tests {
                     // Object lights have their own gate
                     // (`ce_object_light_flares_draw_and_walls_hide_them`).
                     FlarePlace::Light { .. } => None,
-                    FlarePlace::Sky { direction } => {
+                    FlarePlace::Sky { .. } | FlarePlace::SkyMarker { .. } => {
                         let sky = source.sky?;
                         let index = (0..ce.structure_instances as usize).find(|&i| {
                             let InstanceOrigin::Cluster { bsp, cluster } = scene.origins[i] else { return false };
@@ -1337,14 +1353,16 @@ mod tests {
                         let instance = &scene.scene.instances[index];
                         let bounds = scene.scene.meshes[instance.mesh.0 as usize].desc.bounds;
                         let centre = bounds.center();
-                        Some((ClusterReference { bsp, cluster }, [centre[0], centre[1], bounds.max[2] + 2.0], direction))
+                        let eye = [centre[0], centre[1], bounds.max[2] + 2.0];
+                        let (_, forward) = source.at(eye);
+                        Some((ClusterReference { bsp, cluster }, eye, forward.map(|c| -c)))
                     }
                 }
             };
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
             let targets = SceneTargets::new(gpu, SIZE);
             // Sky lights first, then up to 8 markers.
-            let mut order: Vec<&FlareSource> = table.sources.iter().filter(|s| matches!(s.place, FlarePlace::Sky { .. })).collect();
+            let mut order: Vec<&FlareSource> = table.sources.iter().filter(|s| matches!(s.place, FlarePlace::Sky { .. } | FlarePlace::SkyMarker { .. })).collect();
             order.extend(table.sources.iter().filter(|s| matches!(s.place, FlarePlace::Marker { .. })).take(8));
             for source in order {
                 let Some((cluster, eye, toward)) = pick(source) else { continue };
@@ -1723,17 +1741,15 @@ mod tests {
                 let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                 assert!(distance <= 4.0 * r + 1.0, "{name}: light of object {} is {distance} from its sphere (r {r})", light.object);
             }
-            let lit = ce.objects.values.iter().filter(|v| v.points.iter().any(|row| row != &[0.0; 4])).count();
+            let lit = ce.objects.values.iter().filter(|v| v.point_rows().iter().any(|row| row != &[0.0; 4])).count();
             for caster in &ce.shadows.casters {
                 assert!(ce.view.assembly.object_lights[caster.object].casts_shadow, "{name}: caster {} does not cast", caster.object);
             }
             eprintln!(
-                "NOTE {name}: {with_functions} objects with functions, {with_radius} with a bounding radius, {} modified, {} dynamic lights ({:?} triangles), {lit} objects lit by them, {} casters ({:?} triangles)",
+                "NOTE {name}: {with_functions} objects with functions, {with_radius} with a bounding radius, {} modified, {} dynamic lights, {lit} objects lit by them, {} casters",
                 ce.objects.modified,
                 ce.objects.lights.len(),
-                ce.lights.triangles,
                 ce.shadows.casters.len(),
-                ce.shadows.casters.iter().map(|c| c.triangles).collect::<Vec<_>>()
             );
         }
         if levels == 0 {
@@ -1785,7 +1801,11 @@ mod tests {
                 bare.stages.retain(|s| !shadow_stages.contains(&s.name));
                 let (without, _) = settled_frame(gpu, &mut caches, &targets, &scene, &bare, &view);
                 let changed = differing_pixels(&with, &without);
-                eprintln!("NOTE {name}: caster {} ({} receiver triangles): {changed} pixels, sum {} → {}", caster.object, caster.triangles, sum(&without), sum(&with));
+                let triangles: usize = frame.stages.iter().filter_map(|s| match &s.kind {
+                    StageKind::CeReceivers(r) => Some(r.triangles(caster.receivers[0]).count()),
+                    _ => None,
+                }).sum();
+                eprintln!("NOTE {name}: caster {} ({triangles} receiver triangles): {changed} pixels, sum {} → {}", caster.object, sum(&without), sum(&with));
                 if changed <= 30 {
                     continue;
                 }
@@ -1911,8 +1931,7 @@ mod tests {
                     break;
                 }
                 tried += 1;
-                let bounds = scene.scene.meshes[scene.scene.instances[receiver as usize].mesh.0 as usize].desc.bounds;
-                let centre = bounds.center();
+                let Some(centre) = receiver_target(&scene, receiver, light.position, "dynamic lights") else { continue };
                 let toward = sub(light.position, centre);
                 let distance = dot(toward, toward).sqrt();
                 let from = if distance > 1e-3 { normalize(toward) } else { [0.0, 0.0, 1.0] };
@@ -1941,7 +1960,7 @@ mod tests {
                 turned.stages.retain(|s| s.name != "objects" && s.name != "object decals");
                 for stage in &mut turned.stages {
                     if stage.name == "dynamic lights" {
-                        *stage = ce_light_stage(away_view, &[receiver]);
+                        stage.view = ce_light_stage(away_view, &[receiver]).view;
                     }
                 }
                 let (lit, _) = settled_frame(gpu, &mut caches, &targets, &scene, &turned, &away_view);
@@ -2021,8 +2040,7 @@ mod tests {
                 }
                 for &receiver in receivers.iter().take(2) {
                     tried += 1;
-                    let bounds = scene.scene.meshes[scene.scene.instances[receiver as usize].mesh.0 as usize].desc.bounds;
-                    let centre = bounds.center();
+                    let Some(centre) = receiver_target(&scene, receiver, light.position, "specular lights") else { continue };
                     let toward = sub(light.position, centre);
                     let distance = dot(toward, toward).sqrt();
                     let from = if distance > 1e-3 { normalize(toward) } else { [0.0, 0.0, 1.0] };
@@ -2054,7 +2072,7 @@ mod tests {
                     turned.stages.retain(|s| s.name != "objects" && s.name != "object decals");
                     for stage in &mut turned.stages {
                         if stage.name == "specular lights" {
-                            *stage = ce_specular_stage(away_view, &[receiver]);
+                            stage.view = ce_specular_stage(away_view, &[receiver]).view;
                         }
                     }
                     let (lit, _) = settled_frame(gpu, &mut caches, &targets, &scene, &turned, &away_view);

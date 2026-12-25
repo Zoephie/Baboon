@@ -1,6 +1,6 @@
 //! Camera bookmarks: views the user saved in a scenario tab, to jump back
-//! to. A Baboon extra (plan §1.4): Sapien's own saved views are the
-//! scenario's camera points, which are tag data (C10). Owned by P1-B.
+//! to. A Baboon extra: Sapien's own saved views are the scenario's camera
+//! points, which are tag data.
 //!
 //! Kept per tab in the viewport's state, so a zone-set switch (a reload of
 //! the same tab) keeps them; they are not written to the tag.
@@ -73,10 +73,10 @@ mod tests {
     #[test]
     fn a_bookmark_restores_the_view_and_keeps_the_speed() {
         let mut bookmarks = Bookmarks::default();
-        let saved = FlyingCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.5, pitch: -0.2, fov_y: 1.0, speed: 4.0 };
+        let saved = FlyingCamera { position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 }, yaw: 0.5, pitch: -0.2, field_of_view: 70.0, speed: 4.0 };
         let index = bookmarks.add(&saved);
         assert_eq!(bookmarks.items[index].name, "View 1");
-        let mut camera = FlyingCamera { position: RealPoint3d::default(), yaw: 2.0, pitch: 0.3, fov_y: 1.0, speed: 9.0 };
+        let mut camera = FlyingCamera { position: RealPoint3d::default(), yaw: 2.0, pitch: 0.3, field_of_view: 70.0, speed: 9.0 };
         assert!(bookmarks.apply(index, &mut camera));
         assert_eq!((camera.position, camera.yaw, camera.pitch, camera.speed), (saved.position, 0.5, -0.2, 9.0));
         // Control: an index past the end changes nothing.

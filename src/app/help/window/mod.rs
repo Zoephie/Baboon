@@ -131,6 +131,9 @@ impl Dialog for HelpWindow {
 fn draw_about_tab(ui: &mut Ui) {
     ui.heading(RichText::new("Baboon").color(text_dark()));
     ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(subtle_dark()));
+    if let Some(adapter) = crate::app::model_preview::next::host::state::graphics_adapter(ui.ctx()) {
+        ui.add(egui::Label::new(RichText::new(format!("Graphics: {adapter}")).color(subtle_dark())).wrap().selectable(true));
+    }
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(8.0);

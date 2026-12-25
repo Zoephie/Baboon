@@ -192,7 +192,7 @@ mod tests {
     /// would leave the preview drawing a colour OK never writes.
     #[test]
     fn a_replaced_pickers_tentative_colour_goes() {
-        use crate::app::editor::{ColorPopupWindow, LivePreviewTarget, MaterialColorPopup};
+        use crate::app::editor::{ColorPopupWindow, MaterialColorPopup, next_draft_session};
         let mut function = TagFunction::parse(&decode_hex(&constant_function_hex(0.0)).unwrap())
             .expect("constant function should parse");
         let blob = function.as_blob_mut().unwrap();
@@ -218,27 +218,27 @@ mod tests {
             popup: Some(popup),
             kit,
             opened_at: None,
-            live: Some(LivePreviewTarget::new("preview")),
+            live: Some(next_draft_session()),
         });
         let ctx = egui::Context::default();
-        let first = LivePreviewTarget::new("preview");
+        let first = next_draft_session();
         app.commands.send(EditorCommand::FunctionDraftColorPreview {
             target: FunctionDraftColorTarget::Logical(1),
             argb: Some(0x00AA_BBCC),
-            draft_id: first.draft_id,
+            session: first,
         });
         app.apply_commands(&ctx);
         let popup = |app: &Baboon| app.dialogs.get::<FunctionPopupWindow>().and_then(|w| w.popup.as_ref()).map(|p| (p.batch(true).is_some(), p.tentative_from));
-        assert_eq!(popup(&app), Some((true, Some(first.draft_id))), "shown while its picker is open");
+        assert_eq!(popup(&app), Some((true, Some(first))), "shown while its picker is open");
 
         // Another picker takes the first one's place.
         app.dialogs.open(ColorPopupWindow {
             popup: Some(MaterialColorPopup::new("Other", 1.0, 1.0, 1.0, 1.0)),
             kit,
             opened_at: None,
-            live: Some(LivePreviewTarget::new("preview")),
+            live: Some(next_draft_session()),
         });
-        app.maybe_request_material_resolve(0, "preview", &ctx);
+        app.tell_drafts(0, &ctx);
         assert_eq!(popup(&app), Some((false, None)), "the preview's batch is OK's again");
     }
 

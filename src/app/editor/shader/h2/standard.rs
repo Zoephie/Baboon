@@ -16,22 +16,13 @@ pub(super) fn h2_push_section(sections: &mut Vec<ShaderEditorSection>, title: &s
 
 pub(super) fn h2_standard_parameter_rows(
     root: TagStruct<'_>,
-    template: Option<TagStruct<'_>>,
+    template: Option<&H2ShaderTemplate>,
     names: &TagNameIndex,
+    definitions: Option<&H2GridDefinitions>,
 ) -> Vec<ShaderGridRow> {
     let mut rows = Vec::new();
-    // A fresh Halo 2 shader's values are the defaults the rows show. The
-    // definitions don't change while the app runs, so it is built once per
-    // thread, not on every rebuild of the grid.
-    thread_local! {
-        static BASELINE: std::cell::OnceCell<Option<std::rc::Rc<TagFile>>> = const { std::cell::OnceCell::new() };
-    }
-    let baseline = BASELINE.with(|cell| {
-        cell.get_or_init(|| {
-            TagFile::new(locate_definitions_root().join("halo2_mcc/shader.json")).ok().map(std::rc::Rc::new)
-        })
-        .clone()
-    });
+    let baseline = definitions.and_then(|definitions| definitions.baseline.as_ref());
+    let baseline_value = |field_name: &str| baseline?.root().field(field_name)?.value();
     for field_name in [
         "material name",
         "flags",
@@ -49,27 +40,16 @@ pub(super) fn h2_standard_parameter_rows(
                 .as_ref()
                 .is_some_and(|edit| edit.path.as_deref() == Some(escape_field_path_segment(field_name).as_ref()))
         }) {
-            let default = if field_name == "material name" {
-                template
-                    .and_then(|template| template.field("default material name"))
-                    .and_then(|field| field.value())
-                    .or_else(|| {
-                        baseline
-                            .as_ref()
-                            .and_then(|tag| tag.root().field(field_name))
-                            .and_then(|field| field.value())
-                    })
-            } else {
-                baseline
-                    .as_ref()
-                    .and_then(|tag| tag.root().field(field_name))
-                    .and_then(|field| field.value())
+            let default = match template {
+                Some(template) if field_name == "material name" => {
+                    Some(TagFieldData::StringId(blam_tags::StringIdData { string: template.default_material_name.to_string() }))
+                }
+                Some(_) | None => baseline_value(field_name),
             };
             if let Some(value) = default {
                 let current = trim_formatted_value(&format_value(names, &value, false));
                 let text = match row.edit.as_ref().map(|edit| &edit.kind) {
                     Some(ShaderRowEditKind::Enum(options)) => baseline
-                        .as_ref()
                         .and_then(|tag| tag.root().read_int_any(field_name))
                         .and_then(|index| usize::try_from(index).ok())
                         .and_then(|index| options.get(index))
@@ -96,9 +76,8 @@ pub(super) fn h2_standard_parameter_rows(
             // so they show read-only, as the field panel shows them: a hand
             // edit would be overwritten by the next tool pass. A tag's layout
             // has lost the `*`, so it is read from the definition.
-            let docs = h2_shader_docs();
-            let read_only: std::collections::HashSet<&str> = docs
-                .entries_for_struct(&element)
+            let entries = definitions.map_or(&[][..], |definitions| definitions.docs.entries_for_struct(&element));
+            let read_only: std::collections::HashSet<&str> = entries
                 .iter()
                 .filter_map(|entry| match entry {
                     crate::app::help::DefEntry::Field { clean_name, read_only: true, .. } => Some(clean_name.as_str()),
@@ -111,7 +90,7 @@ pub(super) fn h2_standard_parameter_rows(
                     escape_field_path_segment(field.name())
                 );
                 if let Some(mut row) = h2_shader_row_from_field(element, field, &path, "", names) {
-                    if read_only.contains(field.name()) {
+                    if definitions.is_none() || read_only.contains(field.name()) {
                         row.edit = None;
                     }
                     rows.push(row);
@@ -119,21 +98,6 @@ pub(super) fn h2_standard_parameter_rows(
             }
         }
     rows
-}
-
-/// The Halo 2 shader definition's documentation, which keeps the field
-/// markup a tag's layout drops. The definitions don't change while the app
-/// runs, so it is built once per thread.
-pub(super) fn h2_shader_docs() -> std::sync::Arc<crate::app::help::DefDocs> {
-    thread_local! {
-        static DOCS: std::cell::OnceCell<std::sync::Arc<crate::app::help::DefDocs>> = const { std::cell::OnceCell::new() };
-    }
-    DOCS.with(|cell| {
-        cell.get_or_init(|| {
-            std::sync::Arc::new(crate::app::help::build_def_docs(&locate_definitions_root(), GameId::Halo2, "shader"))
-        })
-        .clone()
-    })
 }
 
 pub(super) fn h2_push_direct_field_row(
@@ -236,18 +200,11 @@ pub(super) fn h2_fallback_parameter_section_title(fields: H2ShaderFields, root: 
 pub(super) fn h2_parameter_sections(
     fields: H2ShaderFields,
     root: TagStruct<'_>,
-    template: Option<TagStruct<'_>>,
+    template: Option<&H2ShaderTemplate>,
     names: &TagNameIndex,
 ) -> Vec<ShaderEditorSection> {
     if let Some(template) = template {
-        let sections = h2_template_parameter_sections(fields, root, template, names);
-        if template
-            .field("categories")
-            .and_then(|field| field.as_block())
-            .is_some()
-        {
-            return sections;
-        }
+        return h2_template_parameter_sections(fields, root, template, names);
     }
     let mut sections = Vec::new();
     h2_push_section(

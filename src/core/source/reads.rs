@@ -18,7 +18,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use blam_tags::tag_files::tag_files_sync::{TagFileCheck, TagFileStamp};
-use blam_tags::tag_files::tag_groups::observers::TagGroupsObserver;
 use blam_tags::tag_files::tag_groups::tag_group_loading_interceptor::{LoadTagFlags, LoadedInstance, TagInstanceLoader};
 use blam_tags::tag_files::{TagFileName, TagFilesBackend, TagFilesError};
 
@@ -110,10 +109,6 @@ pub(crate) fn record_reads(files: &ReadFiles) -> Recording {
     Recording(RECORDING.with(|recording| recording.borrow_mut().replace(files.clone())))
 }
 
-/// The name Baboon's open documents answer loads under, as the observers
-/// are told.
-const OPEN_DOCUMENTS: &str = "open documents";
-
 /// The open document the recording on this thread carries for `path`, to
 /// read instead of the file, shared: its unsaved edits, or a clean document
 /// whose file still looks as it did when the document last matched it.
@@ -142,26 +137,34 @@ fn record_read(path: &Path, from_document: bool) {
         };
         let key = file_key(path);
         let open = files.edits.get(&key).map(|open| open.state);
-        let Ok(mut read) = files.read.lock() else {
+        // The UI also consults this list. Never keep it locked across a
+        // filesystem operation: Tool can have this bitmap open for writing.
+        if files.read.lock().is_ok_and(|read| read.contains_key(&key)) {
             return;
-        };
-        read.entry(key).or_insert_with(|| match (from_document, open) {
+        }
+        let how = match (from_document, open) {
             (true, Some(OpenTagState::Clean(disk))) => ReadAs::Disk(Some(disk)),
             // Edits read, or whose tag has been let go, are still the document's.
             (_, Some(OpenTagState::Edits(stamp))) => ReadAs::Edits(stamp),
             _ => ReadAs::Disk(TagFileStamp::of_file(path).ok()),
-        });
+        };
+        if let Ok(mut read) = files.read.lock() {
+            read.entry(key).or_insert(how);
+        }
     });
 }
 
 /// Baboon's open documents as a loader of tag instances (the engine's
 /// `TagInstanceLoader`), above every other: work drawing from open tags reads
-/// the document instead of its file.
+/// the document instead of its file. Record the read here, before another
+/// loader or the instance table reads the file. If Tool finishes replacing
+/// the file during a read, stamping afterwards would record the replacement
+/// even if the read used the previous bytes or failed on a partial write.
 pub(crate) struct OpenDocuments;
 
 impl TagInstanceLoader for OpenDocuments {
     fn name(&self) -> &'static str {
-        OPEN_DOCUMENTS
+        "open documents"
     }
 
     fn load_tag_instance(
@@ -171,27 +174,13 @@ impl TagInstanceLoader for OpenDocuments {
         path: Option<&Path>,
         _flags: LoadTagFlags,
     ) -> Option<Result<LoadedInstance, TagFilesError>> {
-        let tag = open_document(path?)?;
+        let tag = note_read(path?)?;
         Some(Ok(LoadedInstance { tag, read_only: false, stamp: None }))
     }
 }
 
-/// The read recording as an observer of tag loads (the engine's
-/// `TagGroupsObserver`): every loose tag file a recording thread asks for is
-/// noted, with how it was read.
-pub(crate) struct ReadRecorder;
-
-impl TagGroupsObserver for ReadRecorder {
-    fn on_tag_get(&self, _backend: &dyn TagFilesBackend, _tag: &TagFileName, path: Option<&Path>, answered_by: Option<&str>) {
-        if let Some(path) = path {
-            record_read(path, answered_by == Some(OPEN_DOCUMENTS));
-        }
-    }
-}
-
-/// The two halves of a load as one, for a reader that opens a file itself:
-/// the open document to read instead, if the recording carries one, and the
-/// read noted.
+/// Note a read before loading a file and return the open document to use
+/// instead, if the recording carries one.
 pub(crate) fn note_read(path: &Path) -> Option<Arc<blam_tags::TagFile>> {
     let taken = open_document(path);
     record_read(path, taken.is_some());
@@ -280,12 +269,19 @@ impl ReadFiles {
     /// The work no longer keeps `path` up to date: it is noted as the file
     /// is now, so a later change makes the work stale again.
     pub(crate) fn unmark_live(&self, path: &Path) {
+        let stamp = TagFileStamp::of_file(path).ok();
         if let Ok(mut read) = self.read.lock()
             && let Some(read_as) = read.get_mut(&file_key(path))
             && *read_as == ReadAs::Live
         {
-            *read_as = ReadAs::Disk(TagFileStamp::of_file(path).ok());
+            *read_as = ReadAs::Disk(stamp);
         }
+    }
+
+    /// The preview installs a fresh recording on every load, even when
+    /// reopening the same tag. An earlier check belongs to that load alone.
+    pub(crate) fn same_recording(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.read, &other.read)
     }
 
     /// How many files have been read so far.
@@ -303,20 +299,13 @@ impl ReadFiles {
     /// from unsaved edits are [`Self::edits_out_of_date`]'s to judge, and
     /// `skip` (by [`file_key`]) is left out.
     pub(crate) fn any_changed(&self, changed: &Changed, skip: Option<&str>) -> bool {
-        let Ok(read) = self.read.lock() else {
-            return false;
-        };
-        let differs = |path: &Path, read_as: &ReadAs| match read_as {
-            ReadAs::Edits(_) | ReadAs::Live => false,
-            ReadAs::Disk(None) => path.is_file(),
-            ReadAs::Disk(Some(stamp)) => !matches!(stamp.check(path), TagFileCheck::Same | TagFileCheck::Unreadable(_)),
-        };
         let named: Option<HashSet<String>> = match changed {
             Changed::Files(paths) => Some(paths.iter().map(|path| file_key(path)).collect()),
             Changed::Anything => None,
         };
-        read.iter()
-            .filter(|(key, _)| Some(key.as_str()) != skip)
+        let Ok(read) = self.read.lock() else { return false };
+        let candidates: Vec<_> = read.iter()
+            .filter(|(key, how)| matches!(how, ReadAs::Disk(_)) && Some(key.as_str()) != skip)
             // A folder renamed or deleted whole is named alone, not the
             // files in it: a file read under it counts as named too.
             .filter(|(key, _)| {
@@ -324,7 +313,19 @@ impl ReadFiles {
                     Path::new(key.as_str()).ancestors().any(|path| path.to_str().is_some_and(|path| named.contains(path)))
                 })
             })
-            .any(|(key, read_as)| differs(Path::new(key.as_str()), read_as))
+            .map(|(key, how)| (key.clone(), *how))
+            .collect();
+        drop(read);
+        candidates.into_iter().any(|(key, how)| {
+            let path = Path::new(&key);
+            let changed = match how {
+                ReadAs::Disk(None) => path.is_file(),
+                ReadAs::Disk(Some(stamp)) => !matches!(stamp.check(path), TagFileCheck::Same | TagFileCheck::Unreadable(_)),
+                ReadAs::Edits(_) | ReadAs::Live => false,
+            };
+            // A material could have gone live while the disk was checked.
+            changed && self.read.lock().is_ok_and(|read| read.get(&key) == Some(&how))
+        })
     }
 
     /// Whether the open documents, by [`file_key`], now differ from what was
@@ -368,6 +369,12 @@ impl ReadFiles {
     #[cfg(test)]
     pub(crate) fn contains(&self, path: &Path) -> bool {
         self.read.lock().is_ok_and(|read| read.contains_key(&file_key(path)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn while_recording_is_busy(&self, run: impl FnOnce()) {
+        let _held = self.read.lock().unwrap();
+        run();
     }
 
     /// How `path` was read, if it was.
@@ -433,6 +440,48 @@ mod tests {
         std::fs::write(&missing, b"bitmap").unwrap();
         assert!(files.any_changed(&Changed::Files(&[&missing]), None), "a file that was missing appeared");
         assert!(files.any_changed(&Changed::Anything, None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_replaced_during_a_failed_load_still_invalidates_the_read() {
+        use blam_tags::tag_files::tag_groups::tag_instances::TagInstances;
+
+        struct FinishWrite;
+
+        impl TagInstanceLoader for FinishWrite {
+            fn name(&self) -> &'static str {
+                "finish write"
+            }
+
+            fn load_tag_instance(
+                &self,
+                _backend: &dyn TagFilesBackend,
+                _tag: &TagFileName,
+                path: Option<&Path>,
+                _flags: LoadTagFlags,
+            ) -> Option<Result<LoadedInstance, TagFilesError>> {
+                std::fs::write(path.unwrap(), b"replacement bytes").unwrap();
+                Some(Err(TagFilesError::Unreadable("short bitmap read".into())))
+            }
+        }
+
+        let dir = temp("changed-during-read");
+        let path = dir.join("rock.bitmap");
+        std::fs::write(&path, b"partial").unwrap();
+        let source = crate::core::source::TagSource::LooseFolder {
+            root: dir.clone(),
+            game: None,
+            definitions_root: dir.clone(),
+        };
+        let instances = TagInstances::default();
+        instances.register_instance_loader(100, Arc::new(OpenDocuments));
+        instances.register_instance_loader(0, Arc::new(FinishWrite));
+        let files = ReadFiles::default();
+        let _recording = record_reads(&files);
+        let tag = TagFileName::new(u32::from_be_bytes(*b"bitm"), "bitmap", "rock");
+        assert!(matches!(instances.tag_load(&source, &tag, LoadTagFlags::NONE, None), Err(TagFilesError::Unreadable(_))));
+        assert!(files.any_changed(&Changed::Files(&[&path]), None));
         let _ = std::fs::remove_dir_all(dir);
     }
 

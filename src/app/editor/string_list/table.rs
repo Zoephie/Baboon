@@ -358,7 +358,7 @@ fn string_find_rows(
         })
     };
     let rows = marks.occurrences.iter().filter_map(&place).collect();
-    let active = marks.active.and_then(|index| marks.occurrences.get(index)).and_then(&place);
+    let active = marks.active.and_then(|index| marks.occurrences.get(index)).and_then(place);
     (rows, active)
 }
 

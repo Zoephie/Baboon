@@ -1,6 +1,8 @@
 //! Classic Halo 2 shader and template model construction.
 
 use super::*;
+use crate::core::format::TagNameIndexExt as _;
+use blam_sim::render_methods::render_method_definitions_halo2::{H2ShaderTemplate, H2TemplateParameter, ParameterKind};
 mod standard;
 use standard::*;
 mod template;
@@ -24,20 +26,39 @@ impl H2ShaderFields {
     pub(in crate::app) const PARTICLE: Self = Self { template: "shader template", parameters: "shader parameters" };
 }
 
-pub(in crate::app) fn build_h2ek_shader_editor_model(
+pub(super) struct H2GridDefinitions {
+    names: TagNameIndex,
+    baseline: Option<TagFile>,
+    docs: DefDocs,
+}
+
+/// Read what a Halo 2 grid takes from the bundled definitions, so that the
+/// first one drawn does not have to. The bundled definition is fixed for the
+/// run, so the forms share it. Worker only.
+pub(super) fn h2_read_definitions() -> &'static H2GridDefinitions {
+    static DEFINITIONS: std::sync::LazyLock<H2GridDefinitions> = std::sync::LazyLock::new(|| {
+        let root = crate::core::bundled::definitions_root();
+        H2GridDefinitions {
+            names: TagNameIndex::load_game(root, GameId::Halo2).unwrap_or_default(),
+            baseline: TagFile::new(root.join("halo2_mcc/shader.json")).ok(),
+            docs: build_def_docs(root, GameId::Halo2, "shader"),
+        }
+    });
+    &DEFINITIONS
+}
+
+pub(in crate::app) fn build_h2_shader_editor_model(
     tag: &TagFile,
-    entry: &TagEntry,
-    names: &TagNameIndex,
-    source: Option<&TagSource>,
-    templates: &mut H2TemplateCache,
+    group_tag: u32,
+    forms: &GridForms,
 ) -> Option<ShaderEditorModel> {
     if tag.classic_engine()? != blam_tags::tag_files::tag_files_dx9::ClassicEngine::Halo2V4 {
         return None;
     }
-    if !is_h2ek_shader_family_group(entry.group_tag) {
+    if !is_h2ek_shader_family_group(group_tag) {
         return None;
     }
-    build_h2_shader_grid(tag.root(), H2ShaderFields::SHADER, names, source, templates)
+    build_h2_shader_grid(tag.root(), H2ShaderFields::SHADER, forms)
 }
 
 /// The grid of the Halo 2 shader whose template and parameters `fields` names on `root`:
@@ -46,23 +67,27 @@ pub(in crate::app) fn build_h2ek_shader_editor_model(
 pub(in crate::app) fn build_h2_shader_grid(
     root: TagStruct<'_>,
     fields: H2ShaderFields,
-    names: &TagNameIndex,
-    source: Option<&TagSource>,
-    templates: &mut H2TemplateCache,
+    forms: &GridForms,
 ) -> Option<ShaderEditorModel> {
-    let template_tag = h2_load_shader_template(fields, source, root, templates);
-    let template_root = template_tag.as_ref().map(|template| template.root());
+    let empty_names = TagNameIndex::default();
+    let definitions = forms.h2_definitions();
+    let names = definitions.map_or(&empty_names, |definitions| &definitions.names);
+    let loaded = h2_shader_template_reference(fields, root).and_then(|path| forms.h2_template(&path));
+    let template = loaded.and_then(Result::ok).map(|template| &**template);
     let mut top_rows = Vec::new();
     h2_push_direct_field_row(root, fields.template, "", names, &mut top_rows);
+    if let Some(Err(why)) = loaded {
+        top_rows.push(missing_form_note("shader template", why));
+    }
     let mut sections = Vec::new();
     if fields.template == H2ShaderFields::SHADER.template {
         h2_push_section(
             &mut sections,
             "STANDARD_PARAMETERS",
-            h2_standard_parameter_rows(root, template_root, names),
+            h2_standard_parameter_rows(root, template, names, definitions),
         );
     }
-    sections.extend(h2_parameter_sections(fields, root, template_root, names));
+    sections.extend(h2_parameter_sections(fields, root, template, names));
     h2_push_section(&mut sections, "RAW PARAMETERS", h2_raw_parameter_rows(fields, root));
 
     if sections.is_empty() {
@@ -81,7 +106,7 @@ pub(in crate::app) fn build_h2_shader_grid(
         template_note: None,
         shader_template_path: None,
         categories: Vec::new(),
-        unused_parameters: template_root
+        unused_parameters: template
             .map(|template| h2_unused_parameters(fields, root, template, names))
             .unwrap_or_default(),
         top_rows,
@@ -101,95 +126,9 @@ pub(in crate::app) fn build_h2_shader_grid(
     .with_template_marks())
 }
 
-fn h2_load_shader_template(
-    fields: H2ShaderFields,
-    source: Option<&TagSource>,
-    root: TagStruct<'_>,
-    templates: &mut H2TemplateCache,
-) -> Option<Arc<TagFile>> {
-    let source = source?;
-    let reference = h2_shader_template_reference(fields, root)?;
-    templates.get(source, &reference)
-}
-
-/// The `.shader_template`s the H2 shader grid has read, and the
-/// `.material_shader`s the Halo 4 material grid has, by reference.
-///
-/// The grid model is kept per shader document revision, and each rebuild used
-/// to read and parse the template off disk. An entry is reused while the
-/// file's size and modified time are unchanged, so a template saved elsewhere
-/// is picked up by the next rebuild (the next edit of the shader, or its
-/// reopening), not on the next frame; sources that cannot change underneath
-/// (caches, paks) keep theirs for the session. A failed read is cached the
-/// same way, so a missing template is not retried by every rebuild, but is as
-/// soon as it appears.
-#[derive(Default)]
-pub(in crate::app) struct H2TemplateCache {
-    entries: HashMap<String, CachedTemplate>,
-    #[cfg(test)]
-    pub(in crate::app) loads: usize,
-}
-
-struct CachedTemplate {
-    stamp: Option<(u64, std::time::SystemTime)>,
-    tag: Option<Arc<TagFile>>,
-}
-
-impl H2TemplateCache {
-    fn get(&mut self, source: &TagSource, reference: &str) -> Option<Arc<TagFile>> {
-        self.get_tag(source, reference, "shader_template", *b"stem")
-    }
-
-    /// A tag the grid reads beside the one it edits: a Halo 2 shader's
-    /// `.shader_template`, or a Halo 4 material's `.material_shader`, by
-    /// reference and extension.
-    pub(in crate::app) fn get_tag(
-        &mut self,
-        source: &TagSource,
-        reference: &str,
-        extension: &str,
-        group: [u8; 4],
-    ) -> Option<Arc<TagFile>> {
-        let key = format!("{extension}|{reference}");
-        let stamp = template_stamp(source, reference, extension);
-        if let Some(cached) = self.entries.get(&key)
-            && cached.stamp == stamp
-        {
-            return cached.tag.clone();
-        }
-        #[cfg(test)]
-        {
-            self.loads += 1;
-        }
-        let tag = load_referenced_tag_from_source(source, reference, extension, group)
-            .ok()
-            .map(Arc::new);
-        self.entries.insert(
-            key,
-            CachedTemplate {
-                stamp,
-                tag: tag.clone(),
-            },
-        );
-        tag
-    }
-}
-
-/// Size and modified time of a loose template, the one kind of source whose
-/// files can change during a session. `None` for everything else, and for a
-/// loose file that is not there.
-fn template_stamp(source: &TagSource, reference: &str, extension: &str) -> Option<(u64, std::time::SystemTime)> {
-    let root = match source {
-        TagSource::LooseFolder { root, .. } => root.clone(),
-        TagSource::SingleFile { path } => blam_tags::paths::derive_tags_root(path)
-            .or_else(|| path.parent().map(Path::to_path_buf))?,
-        TagSource::MonolithicCache { .. } | TagSource::IoStoreContainerSet { .. } => return None,
-    };
-    let metadata = std::fs::metadata(resolve_tag_path(&root, reference, extension)).ok()?;
-    Some((metadata.len(), metadata.modified().ok()?))
-}
-
-fn h2_shader_template_reference(fields: H2ShaderFields, root: TagStruct<'_>) -> Option<String> {
+/// The template the shader on `root` names; `None` for none, or a reference
+/// that is not a shader template.
+pub(super) fn h2_shader_template_reference(fields: H2ShaderFields, root: TagStruct<'_>) -> Option<String> {
     let value = root.field(fields.template)?.value()?;
     let TagFieldData::TagReference(reference) = value else {
         return None;

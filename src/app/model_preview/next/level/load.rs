@@ -6,21 +6,104 @@
 //! on a worker. The panel polls the job each frame; the worker asks for a
 //! repaint when it is done, so nothing polls an idle panel.
 
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
-use blam_render::main::main_game::{LevelLoadResult, LevelRequest, load_level_through_refresh};
+use blam_render::main::main_game::{LevelLoadResult, LevelRequest, LoadedLevel, load_level_through_refresh};
 use blam_sim::objects::object_placement::CreationOptions;
 use blam_sim::scenario::scenario_edit_sync::OdstPlacementRefresh;
 use blam_sim::scenario::scenario_resources::{RESOURCE_TYPES, resource_references};
 use blam_sim::scenario::scenario_zone_sets::BspSelection;
-use blam_sim::tag_files::{normalize_tag_path, reference_group_name};
+use blam_sim::tag_files::{BackendTags, normalize_tag_path, reference_group_name};
 use blam_tags::TagFile;
 use blam_tags::game::GameId;
 use eframe::egui;
 
 use crate::app::editor::shader::{OpenDocument, OpenTags};
+use crate::core::document::{ContentStamp, TagDocument};
+
+/// The groups `game`'s level reads its lighting, sky, fog and weather from,
+/// beside the scenario and its resources.
+fn lighting_groups(game: GameId) -> &'static [&'static str] {
+    match game {
+        GameId::HaloCe => &["sky", "fog", "light", "lens_flare", "weather_particle_system", "wind"],
+        GameId::Halo2 => &["sky", "patchy_fog", "planar_fog", "light", "lens_flare", "weather_system", "wind"],
+        GameId::Halo3 => {
+            &["sky_atm_parameters", "camera_fx_settings", "performance_throttles", "chocolate_mountain_new", "light", "lens_flare", "wind"]
+        }
+        GameId::Halo3Odst => &[
+            "sky_atm_parameters", "camera_fx_settings", "performance_throttles", "chocolate_mountain_new", "vision_mode", "light",
+            "lens_flare", "wind",
+        ],
+        GameId::HaloReach => &[
+            "atmosphere_globals", "atmosphere_fog", "camera_fx_settings", "performance_throttles", "chocolate_mountain_new",
+            "ssao_definition", "rain_definition", "light", "lens_flare", "wind",
+        ],
+        GameId::Halo4 | GameId::Halo2Amp => &[
+            "performance_throttles", "atmosphere_globals", "atmosphere_fog", "camera_fx_settings", "authored_light_probe", "light",
+            "lens_flare", "wind",
+        ],
+        GameId::CampaignEvolved | GameId::Halo5 => &[],
+    }
+}
+
+pub(in crate::app::model_preview::next) fn uses_scenario_lighting(game: GameId) -> bool {
+    !lighting_groups(game).is_empty()
+}
+
+pub(in crate::app::model_preview::next) struct LightingDocument {
+    pub key: String,
+    pub stamp: ContentStamp,
+    group: &'static str,
+    path: String,
+    tag: Arc<TagFile>,
+}
+
+/// Offer the worker dirty copies in the game's lighting groups only. The
+/// provider consults them by exact reference; this also covers references
+/// introduced by a child scenario during a first load or retargeted edit.
+/// The tags the worker never asked for do not become preview dependencies.
+pub(in crate::app::model_preview::next) fn lighting_documents(
+    game: GameId, root: &Path, documents: Option<&HashMap<String, TagDocument>>,
+) -> Vec<LightingDocument> {
+    let groups = lighting_groups(game);
+    documents.into_iter().flatten().filter_map(|(key, document)| {
+        if !document.dirty.is_set() {
+            return None;
+        }
+        let file = Path::new(key.strip_prefix("file:")?).strip_prefix(root).ok()?;
+        let extension = file.extension()?.to_str()?;
+        let group = groups.iter().copied().find(|group| extension.eq_ignore_ascii_case(group))?;
+        let path = normalize_tag_path(file.with_extension("").to_str()?);
+        let (tag, stamp) = document.share();
+        Some(LightingDocument { key: key.clone(), stamp, group, path, tag })
+    }).collect()
+}
+
+pub(in crate::app::model_preview::next) fn with_lighting_documents(
+    provider: BackendTags, documents: Vec<LightingDocument>,
+) -> BackendTags {
+    documents.into_iter().fold(provider, |provider, doc| provider.with_shared_document(doc.group, &doc.path, doc.tag))
+}
+
+/// Only the lighting inputs the engine actually requested, including disk
+/// inputs that may later be opened and edited. Compute once at adoption.
+pub(in crate::app::model_preview::next) fn lighting_read_keys(loaded: &LoadedLevel) -> Vec<String> {
+    let groups = lighting_groups(loaded.level.scenario.game);
+    let reads: BTreeSet<_> = loaded.reads.iter().filter_map(|read| {
+        let (group, path) = read.split_once(':')?;
+        groups.contains(&group).then(|| (group, normalize_tag_path(path)))
+    }).collect();
+    let root = &loaded.source.tags_root;
+    reads.into_iter().map(|(group, path)| {
+        let file = blam_tags::paths::resolve_tag_path(root, &path, group);
+        let file = crate::core::source::path_spelled_on_disk(root, &file);
+        crate::core::tag_key::file_entry_key(&file)
+    }).collect()
+}
 
 /// Snapshot the open resource tags named by the authored scenario before
 /// there is a loaded level (and thus no merge log). Unopened tags still
@@ -100,6 +183,7 @@ fn level_reflection_only() -> bool {
 /// editor's copies of other tags, `(group, path, tag)` (the scenario's open
 /// resource tags, unsaved edits and all), read instead of their files.
 /// Stops with `LOAD_CANCELLED` at the next step after `cancel` is set.
+#[cfg(test)]
 pub fn load_level_cancellable_with(
     request: LevelRequest,
     creation: &CreationOptions,
@@ -107,11 +191,23 @@ pub fn load_level_cancellable_with(
     documents: Vec<(String, String, TagFile)>,
     refresh: Option<&OdstPlacementRefresh>,
 ) -> LevelLoadResult {
+    load_with_documents(request, creation, cancel, documents, Vec::new(), refresh)
+}
+
+fn load_with_documents(
+    request: LevelRequest,
+    creation: &CreationOptions,
+    cancel: &std::sync::atomic::AtomicBool,
+    documents: Vec<(String, String, TagFile)>,
+    lighting: Vec<LightingDocument>,
+    refresh: Option<&OdstPlacementRefresh>,
+) -> LevelLoadResult {
     crate::core::source::store::scope(|| {
         let mut provider = crate::core::source::store::loose_tags(&request.tags_root, request.game, &request.definitions_root);
         for (group, path, tag) in documents {
             provider = provider.with_document(&group, &path, tag);
         }
+        let provider = with_lighting_documents(provider, lighting);
         load_level_through_refresh(request, creation, cancel, provider, level_reflection_only(), refresh)
     })
 }
@@ -123,13 +219,13 @@ pub fn load_level_in_store(request: LevelRequest) -> LevelLoadResult {
     load_level_cancellable_with(request, &CreationOptions::default(), &std::sync::atomic::AtomicBool::new(false), Vec::new(), None)
 }
 
-/// [`load_level_job_with`], reading the editor's copies of other tags
-/// ([`load_level_cancellable_with`]).
-pub fn load_level_job_with_documents(
+/// Start a load with the editor's copies of other tags.
+pub(in crate::app::model_preview::next) fn load_level_job_with_documents(
     ctx: &egui::Context,
     request: LevelRequest,
     creation: CreationOptions,
     documents: Vec<(String, String, TagFile)>,
+    lighting: Vec<LightingDocument>,
     refresh: Option<OdstPlacementRefresh>,
 ) -> LevelJob {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -139,7 +235,7 @@ pub fn load_level_job_with_documents(
     crate::app::shell::spawn_worker(
         &tx,
         ctx,
-        move || load_level_cancellable_with(request, &creation, &stop, documents, refresh.as_ref()),
+        move || load_with_documents(request, &creation, &stop, documents, lighting, refresh.as_ref()),
         |panic| Err(format!("the level load panicked: {panic}")),
     );
     LevelJob { rx: Mutex::new(rx), selection, cancel }
@@ -176,11 +272,296 @@ mod tests {
     }
 
     fn set_reference(tag: &mut TagFile, field: &str, group: &str, path: &str) {
+        set_reference_for(ODST, tag, field, group, path);
+    }
+
+    fn set_reference_for(game: &str, tag: &mut TagFile, field: &str, group: &str, path: &str) {
         tag.root_mut().field_path_mut(field).unwrap()
             .set(TagFieldData::TagReference(TagReferenceData {
-                group_tag_and_name: Some((group_tag(ODST, group), path.to_owned())),
+                group_tag_and_name: Some((group_tag(game, group), path.to_owned())),
             }))
             .unwrap();
+    }
+
+    #[test]
+    fn halo4_and_h2amp_watch_the_lighting_the_scenario_consumed() {
+        use blam_sim::render::camera_fx_settings_halo4::H4_FILMIC_CURVE;
+        use crate::app::model_preview::next::editor::sync::LiveSync;
+
+        for layout in ["halo4_mcc", "halo2amp_mcc"] {
+            let kit = LooseKit::new("scenario-lighting-reads", layout);
+            let game = kit.game_id();
+            let mut scenario = TagFile::new(definition(layout, "scenario")).unwrap();
+            let mut set = |field, group, path| set_reference_for(layout, &mut scenario, field, group, path);
+            set("performance throttles", "performance_throttles", r"lighting\level");
+            set("atmosphere globals", "atmosphere_globals", r"lighting\level");
+            set("camera effects", "camera_fx_settings", r"lighting\level");
+            add_row(&mut scenario, "structure bsps");
+            set_reference_for(layout, &mut scenario, "structure bsps[0]/authored light probe", "authored_light_probe", r"lighting\level");
+            set_reference_for(layout, &mut scenario, "structure bsps[0]/vehicle authored light probe", "authored_light_probe", r"lighting\vehicle");
+            add_row(&mut scenario, "child scenarios");
+            set_reference_for(layout, &mut scenario, "child scenarios[0]/tag", "scenario", r"layers\lighting");
+            kit.write_mcc("layers/lighting", "scenario", |child| {
+                add_row(child, "atmosphere");
+                set_reference_for(layout, child, "atmosphere[0]/atmosphere", "atmosphere_fog", r"lighting\level");
+                add_row(child, "camera fx palette");
+                set_reference_for(layout, child, "camera fx palette[0]/cluster camera_fx tag", "camera_fx_settings", r"lighting\cluster");
+            });
+
+            let groups = ["performance_throttles", "atmosphere_globals", "atmosphere_fog", "camera_fx_settings", "authored_light_probe"];
+            let mut documents: HashMap<_, _> = groups.into_iter().map(|group| {
+                let mut tag = TagFile::new(definition(layout, group)).unwrap();
+                let file = format!("lighting/level.{group}");
+                kit.write_tag(&file, &tag);
+                if group == "camera_fx_settings" {
+                    tag.root_mut().field_path_mut("filmic_tone_curve/flags").unwrap()
+                        .flag_mut("enabled").unwrap().set(true).unwrap();
+                    let fields = ["shoulder strength", "linear strength", "linear angle", "toe strength", "toe numerator", "toe denominator", "linear white point"];
+                    for (field, value) in fields.into_iter().zip(H4_FILMIC_CURVE) {
+                        let path = format!("filmic_tone_curve/{field}");
+                        tag.root_mut().field_path_mut(&path).unwrap().set(TagFieldData::Real(value)).unwrap();
+                    }
+                }
+                (kit.key(&file), TagDocument::modified(tag))
+            }).collect();
+            for (path, group) in [("vehicle", "authored_light_probe"), ("cluster", "camera_fx_settings"), ("unrelated", "atmosphere_fog")] {
+                let tag = TagFile::new(definition(layout, group)).unwrap();
+                let file = format!("lighting/{path}.{group}");
+                kit.write_tag(&file, &tag);
+                documents.insert(kit.key(&file), TagDocument::modified(tag));
+            }
+            let mut live = LiveSync::default();
+            let stamp = (1, 0);
+            live.load_started(Some(stamp));
+            let lighting = lighting_documents(game, &kit.root, Some(&documents));
+            live.lighting_load_started(game, &scenario, &lighting);
+            let request = LevelRequest {
+                host: crate::app::model_preview::load::render_host::render_host(),
+                tags_root: kit.root.clone(), kit_root: None, game,
+                definitions_root: crate::core::bundled::locate_definitions_root(),
+                scenario: "scene".to_owned(), document: Some(scenario.clone()), selection: None,
+            };
+            let creation = CreationOptions::default();
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let disk = load_with_documents(request.clone(), &creation, &cancel, Vec::new(), Vec::new(), None).unwrap();
+            assert!(!disk.scene.halo4.as_ref().unwrap().stats.filmic, "{layout}: the disk camera FX has no filmic curve");
+            let loaded = load_with_documents(request, &creation, &cancel, Vec::new(), lighting, None).unwrap();
+            assert!(loaded.scene.halo4.as_ref().unwrap().stats.filmic, "{layout}: composition uses the open camera FX");
+            let expected: BTreeSet<_> = documents.keys().filter(|key| !key.contains("unrelated")).cloned().collect();
+            assert_eq!(lighting_read_keys(&loaded).into_iter().collect::<BTreeSet<_>>(), expected, "{layout}");
+            live.adopt_loaded(&loaded);
+            assert_eq!(live.lighting_change(&loaded, stamp, &scenario, Some(&documents)), None);
+            documents.get_mut(&kit.key("lighting/unrelated.atmosphere_fog")).unwrap().dirty.touch();
+            assert_eq!(live.lighting_change(&loaded, stamp, &scenario, Some(&documents)), None);
+            documents.get_mut(&kit.key("lighting/level.atmosphere_fog")).unwrap().dirty.touch();
+            assert_eq!(live.lighting_change(&loaded, stamp, &scenario, Some(&documents)), Some("open scenario lighting inputs changed"));
+            assert_eq!(live.lighting_change(&loaded, stamp, &scenario, Some(&documents)), None);
+
+            set_reference_for(layout, &mut scenario, "structure bsps[0]/vehicle authored light probe", "authored_light_probe", r"lighting\level");
+            let (inputs, references) = (Some("open scenario lighting inputs changed"), Some("authored scenario lighting references changed"));
+            assert_eq!(live.lighting_change(&loaded, (1, 1), &scenario, Some(&documents)), references);
+
+            // Two zone sets picked instead, the second read with the new
+            // probe, then the switch is cancelled: the level still held has
+            // neither edit.
+            for _ in 0..2 {
+                live.load_started(Some((1, 1)));
+                live.lighting_load_started(game, &scenario, &[]);
+            }
+            live.load_failed(Some(loaded.id));
+            assert_eq!(live.lighting_change(&loaded, (1, 1), &scenario, Some(&documents)), inputs, "{layout}");
+            assert_eq!(live.lighting_change(&loaded, (1, 1), &scenario, Some(&documents)), references, "{layout}");
+
+            // A reload for them that fails is not asked for every frame.
+            live.begin_reload(loaded.id, (1, 1), None, Default::default());
+            live.lighting_load_started(game, &scenario, &[]);
+            live.load_failed(Some(loaded.id));
+            assert_eq!(live.lighting_change(&loaded, (1, 1), &scenario, Some(&documents)), None, "{layout}");
+        }
+    }
+
+    /// Every group a game lists is one of its own, and only unsaved tags of
+    /// those groups are handed to its level's load.
+    #[test]
+    fn a_level_load_is_offered_its_games_unsaved_lighting_tags() {
+        for layout in ["haloce_mcc", "halo2_mcc", "halo3_mcc", "halo3odst_mcc", "haloreach_mcc", "halo4_mcc", "halo2amp_mcc"] {
+            let kit = LooseKit::new("offered-lighting", layout);
+            let game = kit.game_id();
+            let key = |file: &str| crate::core::tag_key::file_entry_key(&kit.path(file));
+            let tag = |group: &str| TagDocument::modified(TagFile::new(definition(layout, group)).unwrap_or_else(|error| panic!("{layout} {group}: {error}")));
+            let groups = lighting_groups(game);
+            let mut documents: HashMap<_, _> = groups.iter().map(|group| (key(&format!(r"lighting\level.{group}")), tag(group))).collect();
+            documents.insert(key(r"lighting\level.bitmap"), tag("bitmap"));
+            let mut saved = tag(groups[0]);
+            saved.dirty.clear();
+            documents.insert(key(&format!(r"lighting\saved.{}", groups[0])), saved);
+
+            let offered: BTreeSet<_> = lighting_documents(game, &kit.root, Some(&documents)).into_iter()
+                .map(|document| { assert_eq!(document.path, r"lighting\level"); document.group })
+                .collect();
+            assert_eq!(offered, groups.iter().copied().collect::<BTreeSet<_>>(), "{layout}");
+        }
+        assert!(!uses_scenario_lighting(GameId::Halo5) && !uses_scenario_lighting(GameId::CampaignEvolved));
+    }
+
+    /// The games before Halo 4 (the test above has Halo 4 and Halo 2
+    /// Anniversary): the level is read with the unsaved copy of the tag its
+    /// scenario names, and loads again when that copy is edited, not when
+    /// another of the same group is.
+    #[test]
+    fn an_unsaved_lighting_edit_reloads_the_level_that_read_it() {
+        use crate::app::model_preview::next::editor::sync::LiveSync;
+
+        for (layout, field, group) in [
+            ("haloce_mcc", "skies[0]/sky", "sky"),
+            ("halo2_mcc", "skies[0]/sky", "sky"),
+            ("halo2_mcc", "planar fog palette[0]/planar fog", "planar_fog"),
+            ("halo3_mcc", "camera effects", "camera_fx_settings"),
+            ("halo3odst_mcc", "camera effects", "camera_fx_settings"),
+            ("haloreach_mcc", "camera effects", "camera_fx_settings"),
+        ] {
+            let kit = LooseKit::new("unsaved-lighting", layout);
+            let game = kit.game_id();
+            let mut scenario = TagFile::new(definition(layout, "scenario")).unwrap();
+            if let Some((block, _)) = field.split_once("[0]") {
+                add_row(&mut scenario, block);
+            }
+            set_reference_for(layout, &mut scenario, field, group, r"Lighting\level");
+            let key = |name: &str| crate::core::tag_key::file_entry_key(&kit.path(&format!(r"lighting\{name}.{group}")));
+            let tag = || TagDocument::modified(TagFile::new(definition(layout, group)).unwrap());
+            // Neither has a file: only the open copy can be what was read.
+            let mut documents = HashMap::from([(key("level"), tag()), (key("other"), tag())]);
+
+            let stamp = (1, 0);
+            let mut live = LiveSync::default();
+            live.load_started(Some(stamp));
+            let lighting = lighting_documents(game, &kit.root, Some(&documents));
+            live.lighting_load_started(game, &scenario, &lighting);
+            let request = LevelRequest {
+                host: crate::app::model_preview::load::render_host::render_host(),
+                tags_root: kit.root.clone(), kit_root: None, game,
+                definitions_root: crate::core::bundled::locate_definitions_root(),
+                scenario: "scene".to_owned(), document: Some(scenario.clone()), selection: None,
+            };
+            let loaded = load_with_documents(request, &CreationOptions::default(), &Default::default(), Vec::new(), lighting, None).unwrap();
+            let read = lighting_read_keys(&loaded);
+            assert!(read.contains(&key("level")) && !read.contains(&key("other")), "{layout} {group}: {read:?}");
+
+            live.adopt_loaded(&loaded);
+            assert_eq!(live.lighting_change(&loaded, stamp, &scenario, Some(&documents)), None, "{layout} {group}: adopted");
+            documents.get_mut(&key("other")).unwrap().dirty.touch();
+            assert_eq!(live.lighting_change(&loaded, stamp, &scenario, Some(&documents)), None, "{layout} {group}: another tag");
+            documents.get_mut(&key("level")).unwrap().dirty.touch();
+            let changed = Some("open scenario lighting inputs changed");
+            assert_eq!(live.lighting_change(&loaded, stamp, &scenario, Some(&documents)), changed, "{layout} {group}");
+            // The scenario's own edits are the document's to compare.
+            assert_eq!(live.lighting_change(&loaded, (1, 1), &scenario, Some(&documents)), None, "{layout} {group}: a scenario edit");
+        }
+    }
+
+    #[test]
+    fn halo4_and_h2amp_reload_one_open_throttle_revision_at_a_time() {
+        use crate::app::model_preview::next::editor::sync::LiveSync;
+
+        for layout in ["halo4_mcc", "halo2amp_mcc"] {
+            let kit = LooseKit::new("scenario-open-throttles", layout);
+            let game = kit.game_id();
+            let mut scenario = TagFile::new(definition(layout, "scenario")).unwrap();
+            set_reference_for(layout, &mut scenario, "performance throttles", "performance_throttles", r"lighting\disk");
+            kit.write_tag("scene.scenario", &scenario);
+            set_reference_for(layout, &mut scenario, "performance throttles", "performance_throttles", r"lighting\linked");
+            let set_disabled = |tag: &mut TagFile, disabled| {
+                tag.root_mut().field_path_mut("Performance Throttles[0]/flags").unwrap()
+                    .flag_mut("disable anti aliasing").unwrap().set(disabled).unwrap();
+            };
+            let mut throttle = TagFile::new(definition(layout, "performance_throttles")).unwrap();
+            add_row(&mut throttle, "Performance Throttles");
+            set_disabled(&mut throttle, false);
+            kit.write_tag("lighting/disk.performance_throttles", &throttle);
+            kit.write_tag("lighting/linked.performance_throttles", &throttle);
+            set_disabled(&mut throttle, true);
+            let key = kit.key("lighting/linked.performance_throttles");
+            let mut documents = HashMap::from([(key.clone(), TagDocument::modified(throttle))]);
+            let request = LevelRequest {
+                host: crate::app::model_preview::load::render_host::render_host(),
+                tags_root: kit.root.clone(), kit_root: None, game,
+                definitions_root: crate::core::bundled::locate_definitions_root(),
+                scenario: "scene".to_owned(), document: Some(scenario.clone()), selection: None,
+            };
+            let stamp = (1, 0);
+            let load = |live: &mut LiveSync, docs: Option<&HashMap<String, TagDocument>>, fxaa| {
+                let lighting = lighting_documents(game, &kit.root, docs);
+                live.lighting_load_started(game, &scenario, &lighting);
+                let loaded = load_with_documents(request.clone(), &CreationOptions::default(), &Default::default(), Vec::new(), lighting, None).unwrap();
+                assert_eq!(lighting_read_keys(&loaded).as_slice(), std::slice::from_ref(&key), "{layout}: the open scenario chose the throttle");
+                let frame = &loaded.scene.halo4.as_ref().unwrap().frame;
+                assert_eq!(frame.stages.iter().any(|stage| stage.name == "halo4 fxaa"), fxaa, "{layout}");
+                live.adopt_loaded(&loaded);
+                assert_eq!(live.lighting_change(&loaded, stamp, &scenario, docs), None, "{layout}: adoption settled");
+                loaded
+            };
+            let mut live = LiveSync::default();
+            live.load_started(Some(stamp));
+            let disk = load(&mut live, None, true);
+            let changed = Some("open scenario lighting inputs changed");
+            assert_eq!(live.lighting_change(&disk, stamp, &scenario, Some(&documents)), changed);
+            live.begin_reload(disk.id, stamp, None, Default::default());
+            let dirty = load(&mut live, Some(&documents), false);
+
+            let doc = documents.get_mut(&key).unwrap();
+            set_disabled(doc.tag_mut(), false);
+            doc.dirty.touch();
+            assert_eq!(live.lighting_change(&dirty, stamp, &scenario, Some(&documents)), changed);
+            live.begin_reload(dirty.id, stamp, None, Default::default());
+            let edited = load(&mut live, Some(&documents), true);
+
+            let doc = documents.get_mut(&key).unwrap();
+            set_disabled(doc.tag_mut(), true);
+            doc.dirty.touch();
+            assert_eq!(live.lighting_change(&edited, stamp, &scenario, Some(&documents)), changed);
+            live.begin_reload(edited.id, stamp, None, Default::default());
+            let before_close = load(&mut live, Some(&documents), false);
+
+            documents.remove(&key);
+            assert_eq!(live.lighting_change(&before_close, stamp, &scenario, Some(&documents)), changed);
+            live.begin_reload(before_close.id, stamp, None, Default::default());
+            load(&mut live, Some(&documents), true);
+
+            // A first load with Show Unsaved Edits already on draws the
+            // same dirty input, with no corrective load after adoption.
+            let mut first = LiveSync::default();
+            first.load_started(Some(stamp));
+            let mut throttle = TagFile::new(definition(layout, "performance_throttles")).unwrap();
+            add_row(&mut throttle, "Performance Throttles");
+            set_disabled(&mut throttle, true);
+            documents.insert(key.clone(), TagDocument::modified(throttle));
+            let shown = load(&mut first, Some(&documents), false);
+
+            // Undone to what the file holds, it is not what the level shows.
+            let dirty = &mut documents.get_mut(&key).unwrap().dirty;
+            dirty.touch();
+            dirty.clear();
+            assert_eq!(first.lighting_change(&shown, stamp, &scenario, Some(&documents)), changed, "{layout}: undone");
+            documents.get_mut(&key).unwrap().dirty.touch();
+            first.begin_reload(shown.id, stamp, None, Default::default());
+            let shown = load(&mut first, Some(&documents), false);
+
+            // Let go of without saving, it is until the tag closes.
+            documents.get_mut(&key).unwrap().dirty.clear();
+            assert_eq!(first.lighting_change(&shown, stamp, &scenario, Some(&documents)), None, "{layout}: discarded");
+            let doc = documents.remove(&key).unwrap();
+            assert_eq!(first.lighting_change(&shown, stamp, &scenario, Some(&documents)), changed, "{layout}: discarded and closed");
+            documents.insert(key.clone(), doc);
+            documents.get_mut(&key).unwrap().dirty.touch();
+            first.begin_reload(shown.id, stamp, None, Default::default());
+            let shown = load(&mut first, Some(&documents), false);
+
+            // Saved, the file holds what the level shows, the tag open or not.
+            documents.get_mut(&key).unwrap().mark_saved();
+            assert_eq!(first.lighting_change(&shown, stamp, &scenario, Some(&documents)), None, "{layout}: saved");
+            documents.remove(&key);
+            assert_eq!(first.lighting_change(&shown, stamp, &scenario, Some(&documents)), None, "{layout}: saved and closed");
+        }
     }
 
     fn odst_effect_scenario(path: &str) -> TagFile {
@@ -428,6 +809,7 @@ mod tests {
             uniforms: OrbitCamera::default().uniforms(1.6),
             frame_nr,
             level: Some(LevelFrame {
+                instance_queries: false,
                 scene: Arc::clone(&loaded.scene),
                 frame: loaded.scene.frame(colour),
                 visible: visible.clone(),
@@ -665,6 +1047,7 @@ mod tests {
                 uniforms: OrbitCamera::default().uniforms(SIZE[0] as f32 / SIZE[1] as f32),
                 frame_nr,
                 level: Some(LevelFrame {
+                    instance_queries: false,
                     scene: Arc::clone(&loaded.scene),
                     frame: frame.clone(),
                     visible: visible.clone(),

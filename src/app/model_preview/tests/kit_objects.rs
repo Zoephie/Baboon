@@ -514,7 +514,7 @@ fn a_lights_own_lens_flare_comes_with_it() {
             .gen3
             .flares
             .iter()
-            .filter(|at| at.light().is_some())
+            .filter(|at| at.light.is_some())
             .count();
         assert_eq!(from_lights, 1, "{game:?}: the light's flare");
     }
@@ -537,8 +537,7 @@ fn a_halo_3_light_alone_counts_as_an_effect() {
 /// gives it, the one its vertices weigh most: tags on disk say node 0 for
 /// every part. Halo 3's render model parts sort from their positioning
 /// point on their region's first node, a tenth farther per region
-/// (WP16a-S2-04), and so do Reach's (the kit's game tells Reach's tags from
-/// Halo 4's); Halo 4's carry no sort position.
+/// (WP16a-S2-04), and so do Reach's and Halo 4's.
 #[test]
 fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
     // Each game's half runs with its own kit, so one kit set still tests it.
@@ -572,30 +571,22 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
             "the chief has parts past his first region"
         );
     }
-    if let Some(reach) = kit_root(GameId::HaloReach) {
-        let warthog = "objects\\vehicles\\human\\warthog\\warthog";
-        let data = kit_preview(&reach, GameId::HaloReach, warthog, "vehicle", *b"vehi");
+    for (game, warthog) in [
+        (GameId::HaloReach, "objects\\vehicles\\human\\warthog\\warthog"),
+        (GameId::Halo4, "objects\\vehicles\\human\\storm_warthog\\storm_warthog"),
+    ] {
+        let Some(root) = kit_root(game) else { continue };
+        let data = kit_preview(&root, game, warthog, "vehicle", *b"vehi");
         let render: Vec<_> = data
             .model
             .batches
             .iter()
             .filter(|batch| batch.layer == RenderModelLayer::Render)
             .collect();
-        assert!(!render.is_empty());
+        assert!(!render.is_empty(), "{game:?}");
         assert!(
             render.iter().all(|batch| batch.sort_position.is_some()),
-            "Reach sorts as Halo 3 does: every render part knows where it sorts"
-        );
-    }
-    if let Some(h4) = kit_root(GameId::Halo4) {
-        let warthog = "objects\\vehicles\\human\\storm_warthog\\storm_warthog";
-        let data = kit_preview(&h4, GameId::Halo4, warthog, "vehicle", *b"vehi");
-        assert!(
-            data.model
-                .batches
-                .iter()
-                .all(|batch| batch.sort_position.is_none()),
-            "Halo 4's own rule is not carried"
+            "{game:?} sorts as Halo 3 does: every render part knows where it sorts"
         );
     }
 }
@@ -951,14 +942,15 @@ fn a_reach_object_whose_screen_effect_adds_noise_reads_the_composite_noise_map()
     );
 }
 
-/// Without Game Shaders an object reads no effect and no function: of its
-/// features only what the plain draw shows stays (Halo 2's and later cloth,
-/// Halo CE's flags), with its geometry, held weapons and IK as they were.
+/// Without Game Shaders an object reads no effect, and no function but a
+/// vehicle's own, which its engine's sound runs on: of its features only what
+/// the plain draw shows stays (Halo 2's and later cloth, Halo CE's flags),
+/// with its geometry, held weapons and IK as they were.
 /// Each kit that is set checks an object whose features and functions do
 /// read with Game Shaders on, so the check cannot pass by reading nothing
 /// either way, and each kept feature reads both ways.
 #[test]
-fn without_game_shaders_an_object_reads_no_effects_or_functions() {
+fn without_game_shaders_an_object_reads_no_effects_and_only_a_vehicles_functions() {
     // Each object as its game, path, extension and group, and the feature the
     // plain draw keeps of it, if any.
     type Case = (GameId, &'static str, &'static str, &'static [u8; 4], Option<&'static str>);
@@ -1040,7 +1032,11 @@ fn without_game_shaders_an_object_reads_no_effects_or_functions() {
             kept.into_iter().collect::<Vec<_>>(),
             "{what}: what reads without Game Shaders"
         );
-        assert!(off.object_functions.is_none() && off.ce.functions.is_none(), "{what}");
+        assert_eq!(
+            off.object_functions.is_some() || off.ce.functions.is_some(),
+            group == b"vehi",
+            "{what}: its own functions"
+        );
         assert!(
             off.attached.iter().all(|held| held.functions.is_empty()),
             "{what}: a held object's functions"

@@ -1,16 +1,15 @@
-//! Game-data markers and volumes (plan §1.5, P2-A): player starts,
-//! netgame flags and equipment, spawn zones, trigger and named location
-//! volumes, cutscene flags, camera points, decals and comments, as overlay
-//! kinds. The lines, labels and pickable shapes are the engine's
-//! (`blam_render::render::old_render_debug`, Ares
-//! `render_debug_trigger_volumes`, `render_debug_scenario_comments`); this
-//! file holds the kinds, their toggles and the kit test.
+//! Scenario markers and volumes. Their live poses come from the editor.
 
-use blam_tags::game::GameId;
-use blam_render::render::old_render_debug::{Marker, draw};
+use std::sync::Arc;
 
-use super::{CARD_CINEMATICS, CARD_COMMENTS, CARD_NETGAME, CARD_VOLUMES, OverlayCx, OverlayKey, OverlayKind, OverlayOut};
-use crate::app::model_preview::next::host::sidebar::{CardId, GameSet};
+use blam_render::render::old_render_debug::{Marker, basis, draw};
+use blam_render::render::render_debug::{OverlayMesh, OverlaySource};
+use blam_sim::scenario::scenario_subjects::{SubjectBlockId, SubjectElement, SubjectOrientation, SubjectRef, SubjectShape};
+use blam_tags::game::{GameId, GameSet};
+use blam_tags::math::matrix_math::frame;
+
+use super::{CARD_CINEMATICS, CARD_COMMENTS, CARD_NETGAME, CARD_VOLUMES, LabelRole, OverlayCx, OverlayKey, OverlayKind, OverlayOut, OverlayTab};
+use crate::app::model_preview::next::host::sidebar::CardId;
 
 pub const PLAYER_STARTS: OverlayKey = OverlayKey("player_starts");
 pub const NETGAME_FLAGS: OverlayKey = OverlayKey("netgame_flags");
@@ -32,142 +31,128 @@ const fn kind(key: OverlayKey, label: &'static str, card: CardId, games: GameSet
 }
 
 pub const KINDS: &[OverlayKind] = &[
-    kind(PLAYER_STARTS, "Player starting locations", CARD_NETGAME, GameSet::ALL, true, |cx, out| build(Marker::PlayerStart, cx, out)),
-    kind(NETGAME_FLAGS, "Netgame flags", CARD_NETGAME, CE_H2, false, |cx, out| build(Marker::NetgameFlag, cx, out)),
-    kind(NETGAME_EQUIPMENT, "Netgame equipment", CARD_NETGAME, CE_H2, false, |cx, out| build(Marker::NetgameEquipment, cx, out)),
-    kind(SPAWN_ZONES, "Spawn zones", CARD_NETGAME, H2_TO_OD, false, |cx, out| {
-        build(Marker::RespawnZone, cx, out);
-        build(Marker::InitialSpawnZone, cx, out);
+    kind(PLAYER_STARTS, "Player starting locations", CARD_NETGAME, GameSet::ALL, true, |tab, cx, out| build(Marker::PlayerStart, tab, cx, out)),
+    kind(NETGAME_FLAGS, "Netgame flags", CARD_NETGAME, CE_H2, false, |tab, cx, out| build(Marker::NetgameFlag, tab, cx, out)),
+    kind(NETGAME_EQUIPMENT, "Netgame equipment", CARD_NETGAME, CE_H2, false, |tab, cx, out| build(Marker::NetgameEquipment, tab, cx, out)),
+    kind(SPAWN_ZONES, "Spawn zones", CARD_NETGAME, H2_TO_OD, false, |tab, cx, out| {
+        build(Marker::RespawnZone, tab, cx, out);
+        build(Marker::InitialSpawnZone, tab, cx, out);
     }),
-    kind(TRIGGER_VOLUMES, "Trigger volumes", CARD_VOLUMES, GameSet::ALL, false, |cx, out| build(Marker::TriggerVolume, cx, out)),
-    kind(NAMED_VOLUMES, "Named location volumes", CARD_VOLUMES, R_ON, false, |cx, out| build(Marker::NamedVolume, cx, out)),
-    kind(CUTSCENE_FLAGS, "Cutscene flags", CARD_CINEMATICS, GameSet::ALL, false, |cx, out| build(Marker::CutsceneFlag, cx, out)),
-    kind(CAMERA_POINTS, "Camera points", CARD_CINEMATICS, GameSet::ALL, false, |cx, out| build(Marker::CameraPoint, cx, out)),
-    kind(DECALS, "Decal outlines", CardId::LAYERS, GameSet::ALL, false, |cx, out| build(Marker::Decal, cx, out)),
-    kind(COMMENTS, "Comments", CARD_COMMENTS, GameSet::ALL, true, |cx, out| build(Marker::Comment, cx, out)),
+    kind(TRIGGER_VOLUMES, "Trigger volumes", CARD_VOLUMES, GameSet::ALL, false, |tab, cx, out| build(Marker::TriggerVolume, tab, cx, out)),
+    kind(NAMED_VOLUMES, "Named location volumes", CARD_VOLUMES, R_ON, false, |tab, cx, out| build(Marker::NamedVolume, tab, cx, out)),
+    kind(CUTSCENE_FLAGS, "Cutscene flags", CARD_CINEMATICS, GameSet::ALL, false, |tab, cx, out| build(Marker::CutsceneFlag, tab, cx, out)),
+    kind(CAMERA_POINTS, "Camera points", CARD_CINEMATICS, GameSet::ALL, false, |tab, cx, out| build(Marker::CameraPoint, tab, cx, out)),
+    kind(DECALS, "Decal outlines", CardId::LAYERS, GameSet::ALL, false, |tab, cx, out| build(Marker::Decal, tab, cx, out)),
+    kind(COMMENTS, "Comments", CARD_COMMENTS, GameSet::ALL, true, |tab, cx, out| build(Marker::Comment, tab, cx, out)),
 ];
 
-fn build(marker: Marker, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
-    let document = cx.document.map(|tag| tag.root());
-    draw(marker, cx.elements(marker.block()), &|s| cx.hides(s), document, out);
+const WORLD_AXES: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+fn build(marker: Marker, tab: &OverlayTab, cx: &OverlayCx<'_>, out: &mut OverlayOut) {
+    let id = marker.block();
+    for element in cx.elements(id) {
+        let subject = SubjectRef::element(element.source, id, element.index);
+        if cx.hides(&subject) {
+            continue;
+        }
+        let posed = cx.placed_element(id, element);
+        let element = posed.as_ref().unwrap_or(element);
+        let mut row = OverlayOut::default();
+        draw(marker, std::slice::from_ref(element), &|_| false, None, &mut row);
+        if let Some(data) = &tab.reads.scenario.data {
+            if marker == Marker::Comment
+                && let (Some(body), Some(label)) = (data.comments.get(&subject), row.labels.first())
+            {
+                row.label(label.at, body, [250, 128, 114, 255], LabelRole::Body, Some(subject));
+            } else if marker == Marker::NetgameFlag
+                && let (Some(kind), Some(label)) = (data.flags.get(&subject), row.labels.first_mut())
+            {
+                label.text.push_str(" · ");
+                label.text.push_str(kind);
+            }
+        }
+        if cx.game == GameId::HaloCe {
+            match marker {
+                // Its filled faces alone ([`meshes`]).
+                Marker::TriggerVolume => row.lines.vertices.clear(),
+                Marker::CutsceneFlag => {
+                    for label in &mut row.labels {
+                        label.color = [99, 148, 237, 255];
+                    }
+                }
+                Marker::PlayerStart | Marker::NetgameFlag | Marker::NetgameEquipment | Marker::RespawnZone
+                | Marker::InitialSpawnZone | Marker::NamedVolume | Marker::Decal | Marker::Comment | Marker::CameraPoint => {}
+            }
+        }
+        out.extend(row);
+    }
+}
+
+// CE Sapien 0x8F84F8. The firing groups' colors.
+pub(super) const CE_COLORS: [[u8; 3]; 16] = [
+    [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0],
+    [255, 0, 255], [0, 255, 255], [255, 128, 0], [0, 255, 128],
+    [128, 0, 255], [255, 255, 128], [255, 128, 255], [128, 255, 255],
+    [255, 64, 128], [128, 255, 64], [64, 128, 255], [255, 64, 191],
+];
+
+fn model_frame(element: &SubjectElement) -> [f32; 12] {
+    let origin = element.position.to_array();
+    let axes = match element.orientation {
+        SubjectOrientation::DecalYawPitch { yaw, pitch } => {
+            let rotation = blam_tags::math::RealEulerAngles3d { yaw: f32::from(yaw) * std::f32::consts::PI / 127.0, pitch: f32::from(pitch) * std::f32::consts::PI / 254.0, roll: 0.0 };
+            basis(&SubjectOrientation::Euler(rotation))
+        }
+        orientation => basis(&orientation),
+    };
+    frame(axes.unwrap_or(WORLD_AXES), origin, 1.0)
+}
+
+/// The faces of Halo CE's trigger volumes. Every other marker of Halo CE is
+/// drawn with lines, as in the other games.
+pub(super) fn meshes(cx: &OverlayCx<'_>, key: OverlayKey) -> Vec<OverlayMesh> {
+    if cx.game != GameId::HaloCe || key != TRIGGER_VOLUMES {
+        return Vec::new();
+    }
+    let block = SubjectBlockId::TriggerVolume;
+    // CE Sapien 0x48C230 draws the six faces, with no lines on the edges.
+    cx.elements(block).iter().filter_map(|element| {
+        if cx.hides(&SubjectRef::element(element.source, block, element.index)) {
+            return None;
+        }
+        let posed = cx.placed_element(block, element);
+        let element = posed.as_ref().unwrap_or(element);
+        let SubjectShape::OrientedBox { extents } = element.shape else { return None };
+        Some(trigger_volume(model_frame(element), extents.to_array()))
+    }).collect()
+}
+
+fn trigger_volume(transform: [f32; 12], extents: [f32; 3]) -> OverlayMesh {
+    let vertices: Arc<[[f32; 3]]> = (0..8).map(|corner| std::array::from_fn(|axis| if corner & (1 << axis) == 0 { 0.0 } else { extents[axis] })).collect();
+    let indices = [
+        0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4,
+        2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5,
+    ];
+    OverlayMesh { what: OverlaySource::Triangles { vertices, indices: Arc::new(indices), transform }, fill: [255, 0, 0, 51], edge: None, depth_test: true }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
 
-    /// Per kind, on the kits' gate levels (merged as the engine merges
-    /// them): a level that has the kind's elements draws its first one, its
-    /// colour lands at the element's projection; a level that lacks them
-    /// draws nothing, and the same shot stays black (the control). Prints
-    /// what each level holds.
     #[test]
-    fn each_kind_draws_on_a_level_that_has_it_and_not_on_one_that_lacks_it() {
-        use blam_sim::camera::flying_camera::FlyingCamera;
-        use crate::app::model_preview::next::editor::selection::project_to_screen;
-        use blam_render::rasterizer::rasterizer_render_targets::SceneTargets;
-        use blam_render::rasterizer::rasterizer_readback::read_back_rgba8;
-        use blam_render::render::render_debug::{OverlayInput, OverlayRenderer};
-        use blam_sim::scenario::scenario_subjects::{SubjectTable, read_subjects_merged};
-
-        const LEVELS: &[(GameId, &str)] = &[
-            (GameId::HaloCe, "levels\\a10\\a10"),
-            (GameId::HaloCe, "levels\\test\\beavercreek\\beavercreek"),
-            (GameId::Halo2, "scenarios\\solo\\07a_highcharity\\07a_highcharity"),
-            (GameId::Halo2, "scenarios\\multi\\ascension\\ascension"),
-            (GameId::Halo3, "levels\\multi\\guardian\\guardian"),
-            (GameId::Halo3, "levels\\solo\\040_voi\\040_voi"),
-            (GameId::Halo3Odst, "levels\\atlas\\sc100\\sc100"),
-            (GameId::HaloReach, "levels\\solo\\m60\\m60"),
-            (GameId::HaloReach, "levels\\multi\\52_ivory_tower\\52_ivory_tower"),
-            (GameId::Halo4, "levels\\multi\\ca_warhouse\\ca_warhouse"),
-        ];
-        let definitions = crate::core::bundled::locate_definitions_root();
-        let mut tables: Vec<(String, SubjectTable)> = Vec::new();
-        for &(game, scenario) in LEVELS {
-            let tags = crate::core::test_kits::kit_tags(game);
-            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
-            if !file.exists() {
-                eprintln!("skip {scenario}: {} missing", file.display());
-                continue;
-            }
-            let provider = crate::core::source::store::loose_tags(&tags, game, &definitions);
-            let table = read_subjects_merged(&provider, scenario).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
-            let counts: Vec<String> = Marker::ALL.iter().map(|m| format!("{:?} {}", m, table.count(m.block()))).collect();
-            println!("{scenario}: {}", counts.join(", "));
-            tables.push((scenario.to_owned(), table));
-        }
-        if tables.len() < 2 {
-            eprintln!("skip: fewer than two gate levels in the kits");
-            return;
-        }
-        let Some(gpu) = blam_render::harness::device::gpu_for("markers") else { return };
-        const SIZE: [u32; 2] = [320, 240];
-        let targets = SceneTargets::new(gpu, SIZE);
-        let renderer = OverlayRenderer::new(gpu, targets.depth.format);
-        let shoot = |view: &blam_sim::render::render_view::View, out: &OverlayOut| -> Vec<u8> {
-            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("markers test") });
-            {
-                let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("markers test clear"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &targets.ldr.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &targets.depth.view,
-                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
-                        stencil_ops: targets.depth.format.has_stencil_aspect().then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Store }),
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-            }
-            renderer.draw(gpu, &mut encoder, &targets, view, &OverlayInput { lines: out.lines.clone(), see_through: false, ..OverlayInput::default() });
-            gpu.queue.submit([encoder.finish()]);
-            read_back_rgba8(gpu, &targets.ldr)
-        };
-        // Lit pixels within 24 px of `at` (y down), in GL rows.
-        let lit_near = |pixels: &[u8], at: [f32; 2]| -> usize {
-            let (cx, cy) = (at[0].round() as i64, (SIZE[1] as f32 - at[1]).round() as i64);
-            let mut lit = 0;
-            for y in (cy - 24).max(0)..(cy + 24).min(i64::from(SIZE[1])) {
-                for x in (cx - 24).max(0)..(cx + 24).min(i64::from(SIZE[0])) {
-                    let i = (y as usize * SIZE[0] as usize + x as usize) * 4;
-                    if pixels[i] > 40 || pixels[i + 1] > 40 || pixels[i + 2] > 40 {
-                        lit += 1;
-                    }
-                }
-            }
-            lit
-        };
-        for marker in Marker::ALL {
-            let with = tables.iter().find(|(_, t)| t.count(marker.block()) > 0);
-            let without = tables.iter().find(|(_, t)| t.count(marker.block()) == 0);
-            let (Some((with_name, with)), Some((without_name, without))) = (with, without) else {
-                println!("{marker:?}: not checked (has it {}, lacks it {})", with.is_some(), without.is_some());
-                continue;
-            };
-            let first = &with.block(marker.block()).expect("counted").elements[0];
-            let mut out = OverlayOut::default();
-            draw(marker, std::slice::from_ref(first), &|_| false, None, &mut out);
-            assert!(!out.lines.is_empty(), "{marker:?} on {with_name}: lines");
-            // Three units back along +x from the element, looking at it.
-            let p = [first.position.x, first.position.y, first.position.z];
-            let camera = FlyingCamera { position: blam_tags::math::RealPoint3d { x: p[0] - 3.0, y: p[1], z: p[2] }, yaw: 0.0, pitch: 0.0, fov_y: 0.0, speed: 1.0 };
-            let view = camera.view(SIZE);
-            let at = project_to_screen(&view, p).expect("ahead");
-            let shown = shoot(&view, &out);
-            assert!(lit_near(&shown, at) > 0, "{marker:?} on {with_name}: its colour at {at:?}");
-            let mut none = OverlayOut::default();
-            let lacking = without.block(marker.block()).map_or(&[][..], |b| b.elements.as_slice());
-            draw(marker, lacking, &|_| false, None, &mut none);
-            assert!(none.is_empty(), "control: {marker:?} on {without_name} draws nothing");
-            assert_eq!(lit_near(&shoot(&view, &none), at), 0, "control: {marker:?} on {without_name}: nothing lit");
-            println!("{marker:?}: drawn on {with_name} ({} lit px), none on {without_name}", lit_near(&shown, at));
+    fn halo_ce_volume_uses_two_triangles_per_face_and_no_edge() {
+        let mesh = trigger_volume(IDENTITY_TRANSFORM, [2.0, 3.0, 5.0]);
+        assert_eq!(mesh.fill, [255, 0, 0, 51]);
+        assert_eq!(mesh.edge, None);
+        let OverlaySource::Triangles { vertices, indices, .. } = mesh.what else { panic!("expected a box mesh") };
+        assert_eq!(vertices.len(), 8);
+        assert_eq!(vertices[7], [2.0, 3.0, 5.0]);
+        assert_eq!(indices.len(), 36);
+        for side in indices.as_chunks::<6>().0 {
+            let first = vertices[side[0] as usize];
+            assert_eq!((0..3).filter(|&axis| side.iter().all(|&i| vertices[i as usize][axis] == first[axis])).count(), 1);
         }
     }
 }

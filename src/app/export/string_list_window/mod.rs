@@ -1,14 +1,23 @@
 //! String-list import/export options, validation, and document-aware application.
 
 use super::*;
+use super::extract::OnceOpened;
 use super::string_lists::*;
+use blam_tags::{ChangeCause, TagHandle};
 use blam_tags::string_list::{self as strings, Storage, StringList};
+use crate::app::documents::selection::RewrittenTag;
 use crate::app::editor::UndoStep;
+use crate::core::document::ContentStamp;
 use crate::core::document::apply::DeferredOps;
 use crate::app::search::string_find_context;
 use super::string_transfer::*;
 
 mod transfer_ui;
+
+/// Who holds the tag of the transfer window open: it needs no tab until
+/// something is imported into it. Let go when an import or export is done, or
+/// when the window opens on another tag.
+const TRANSFER_HOLDER: &str = "string transfer";
 
 pub(in crate::app) struct StringToolReload {
     run_id: u64,
@@ -31,6 +40,19 @@ impl StringToolReload {
     ) -> Self {
         Self { run_id, kit, source_session, documents, what }
     }
+}
+
+/// The files of the open documents a finished tool run may have rewritten, as
+/// a worker read them again.
+pub(in crate::app) struct ToolReloadRead {
+    kit: KitId,
+    source_session: u64,
+    what: &'static str,
+    /// Documents left out of the read: edited since the tool was started.
+    skipped: usize,
+    /// Each document's key, its state when the read was asked for, and its
+    /// file or why that did not read.
+    read: Vec<(String, ContentStamp, Result<TagHandle, String>)>,
 }
 
 pub(in crate::app) struct StringTransferWindow {
@@ -74,39 +96,66 @@ pub(in crate::app) struct TransferPathsKey {
     pub(in crate::app) options: StringTransferOptions,
 }
 
-impl Baboon {
-    pub(in crate::app) fn open_string_transfer(&mut self, key: &str, import: bool, ctx: &egui::Context) {
-        if import && self.refuse_read_only_edit(self.model.active) { return; }
-        let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.warning("That string list is no longer available"); return;
-        };
-        if !crate::app::editor::string_list::supports_group(entry.group_tag) {
-            self.model.warning("String import/export requires a supported string tag"); return;
-        }
-        let kit = self.model.active;
-        if !self.model.kits[kit].parsed_tags.contains_key(key) {
-            let Some(source) = self.model.source() else { return; };
-            match read_entry(&source.source, &entry) {
-                Ok(tag) => self.insert_read_document(kit, key, tag),
-                Err(error) => { self.model.error(format!("Could not read strings: {error:#}")); return; }
-            }
-        }
-        let Some(list) = strings::read_string_list(self.model.kits[kit].parsed_tags[key].tag()) else { return; };
-        let stamp = self.model.kit_stamp();
-        let language = string_find_context(ctx, stamp.kit, key)
+impl StringTransferWindow {
+    /// The window for the open tag at `key` of the kit at `index`, on the
+    /// language its editor shows. `None` when the tag is not open or holds no
+    /// strings.
+    fn of_document(model: &Model, index: usize, key: &str, import: bool, ctx: &egui::Context) -> Option<Self> {
+        let kit = &model.kits[index];
+        let entry = kit.entry_for_key(key)?;
+        let list = strings::read_string_list(kit.parsed_tags.get(key)?.tag())?;
+        let language = string_find_context(ctx, kit.id, key)
             .map_or(0, |context| context.language).min(list.languages.len().saturating_sub(1));
-        let directory = self.model.kit_layout_for(kit).map(|layout| layout.data);
-        self.dialogs.open(StringTransferWindow {
-            source_session: self.model.kits[kit].source_session,
+        let directory = model.kit_layout_for(index).map(|layout| layout.data);
+        Some(Self {
+            source_session: kit.source_session,
             relative: PathBuf::from(entry.display_path.replace('\\', "/")).with_extension(""),
             method: StringMethod::Baboon, format: StringFormat::Text, mode: None,
             destination: if directory.is_some() { StringDestination::Kit } else { StringDestination::Custom },
-            stamp, key: key.to_owned(), import, language: Some(language), stem: tag_file_stem(&entry),
+            stamp: KitStamp { kit: kit.id, generation: kit.generation },
+            key: key.to_owned(), import, language: Some(language), stem: tag_file_stem(entry),
             // Spelt for this system once, not on every frame the band draws.
             display_path: crate::app::browser::native_display_path(&entry.display_path),
             directory, path: None, revision: None, list: None, preview: None, error: None,
             syntax: None, paths: None,
-        });
+        })
+    }
+}
+
+impl Baboon {
+    /// Open the transfer window for the tag at `key`: at once when the tag is
+    /// open, else as soon as a worker has read it.
+    pub(in crate::app) fn open_string_transfer(&mut self, key: &str, import: bool, ctx: &egui::Context) {
+        let index = self.model.active;
+        if import && self.refuse_read_only_edit(index) { return; }
+        let Some(group_tag) = self.model.entry_for_key(key).map(|entry| entry.group_tag) else {
+            self.model.warning("That string list is no longer available"); return;
+        };
+        if !crate::app::editor::string_list::supports_group(group_tag) {
+            self.model.warning("String import/export requires a supported string tag"); return;
+        }
+        let kit = &self.model.kits[index];
+        let (kit_id, source_session) = (kit.id, kit.source_session);
+        if kit.parsed_tags.contains_key(key) {
+            if let Some(window) = StringTransferWindow::of_document(&self.model, index, key, import, ctx) {
+                self.dialogs.open(window);
+            }
+            return;
+        }
+        // The window that is open has its tag taken from it here, and gives way
+        // to the one asked for.
+        self.dialogs.close::<StringTransferWindow>();
+        self.kit_and_view(index).release_clean_documents_held_by(TRANSFER_HOLDER, &[key]);
+        self.model.kits[index].hold_document(key, TRANSFER_HOLDER);
+        if !self.load_campaign_overlay_for_key(index, key) {
+            let _ = self.load_tag_in(index, key.to_owned(), ctx, false);
+        }
+        let read = key.to_owned();
+        self.dialogs.open(OnceOpened::new(kit_id, source_session, key.to_owned(), "string transfer", move |cx, index| {
+            if let Some(window) = StringTransferWindow::of_document(cx.model, index, &read, import, cx.egui) {
+                cx.open_dialog(window);
+            }
+        }));
     }
 
     pub(in crate::app) fn finish_string_transfer_options(&mut self, stamp: KitStamp, key: &str, import: bool, language: Option<usize>, path: &Path, options: StringTransferOptions) {
@@ -115,6 +164,11 @@ impl Baboon {
             Ok(message) => {
                 self.model.info(message);
                 self.dialogs.close::<StringTransferWindow>();
+                // What was imported is unsaved and has a tab by now; a tag that
+                // was only read goes with the window.
+                if let Some(index) = self.model.resolve_kit(stamp.kit) {
+                    self.kit_and_view(index).release_clean_documents_held_by(TRANSFER_HOLDER, &[]);
+                }
             }
             Err(error) => {
                 self.model.error(format!("Could not {} strings: {error}", if import { "import" } else { "export" }));
@@ -219,6 +273,10 @@ impl Baboon {
                 });
             }
             self.dialogs.close::<StringTransferWindow>();
+            // The tag an import rewrites is read again when the tool is done.
+            if !import {
+                self.kit_and_view(index).release_clean_documents_held_by(TRANSFER_HOLDER, &[]);
+            }
             Ok(())
         })();
         if let Err(error) = result {
@@ -227,16 +285,17 @@ impl Baboon {
         }
     }
 
+    /// The terminal run `run_id` ended: if a tool was waited for that rewrites
+    /// open tags, read those again on a worker. The documents edited since the
+    /// tool was started are left alone.
     pub(in crate::app) fn finish_tool_string_reload(&mut self, run_id: u64) {
         if !self.export.pending_string_tool_reload.as_ref().is_some_and(|pending| pending.run_id == run_id) { return; }
         let pending = self.export.pending_string_tool_reload.take().unwrap();
         let Some(index) = self.model.resolve_kit(pending.kit) else { return; };
         if self.model.kits[index].source_session != pending.source_session { return; }
-        let mut reloaded = 0;
+        let Some(source) = self.model.kits[index].source.as_ref() else { return; };
         let mut skipped = 0;
-        // One unreadable document does not stop the rest from reloading: they
-        // would keep the bytes from before the tool while disk moved on.
-        let mut unreadable = Vec::new();
+        let mut wanted = Vec::new();
         for (key, id, revision) in pending.documents {
             let Some(document) = self.model.kits[index].parsed_tags.get(&key) else { continue; };
             if document.id != id || document.dirty.revision() != revision || document.dirty.is_set()
@@ -244,22 +303,70 @@ impl Baboon {
                 skipped += 1;
                 continue;
             }
-            let Some(source) = self.model.kits[index].source.as_ref() else { continue; };
-            let Some(entry) = source.full_entry_set().iter().find(|entry| entry.key == key) else { continue; };
-            match read_entry(&source.source, entry) {
-                Ok(tag) => {
-                    if tag.write_to_bytes().ok() != document.tag().write_to_bytes().ok() {
-                        // As any clean document the file changed under: stamped
-                        // anew, its banner cleared, its previews dropped.
-                        self.adopt_rewritten_tag(index, &key, tag);
-                        self.views[pending.kit].edit_buffers.retain(|draft, _| !draft.starts_with(&format!("{key}|")));
-                        reloaded += 1;
+            let Some(entry) = source.full_entry_set().iter().find(|entry| entry.key == key).cloned() else { continue; };
+            wanted.push((key, document.content_stamp(), entry));
+        }
+        let source = source.source.clone();
+        let (kit, source_session, what) = (pending.kit, pending.source_session, pending.what);
+        self.spawn_job(
+            move || {
+                let read = wanted.into_iter().map(|(key, made_from, entry)| {
+                    // The tool wrote the file behind the tag table's back.
+                    if let TagEntryLocation::LooseFile(path) = &entry.location {
+                        crate::core::source::store::instances().mark_changed(&source, &[path.as_path()]);
                     }
+                    let read = read_entry_handle(&source, &entry).map_err(|error| error.to_string());
+                    (key, made_from, read)
+                }).collect();
+                WorkerMessage::ToolReloadRead(Ok(ToolReloadRead { kit, source_session, what, skipped, read }))
+            },
+            |panic| WorkerMessage::ToolReloadRead(Err(panic)),
+        );
+    }
+
+    /// Applies `WorkerMessage::ToolReloadRead`: each document whose file the
+    /// tool changed takes the file in, unless it was edited since the read was
+    /// asked for.
+    pub(in crate::app) fn handle_tool_reload_read(&mut self, result: Result<ToolReloadRead, String>) {
+        let ToolReloadRead { kit, source_session, what, mut skipped, read } = match result {
+            Ok(read) => read,
+            Err(error) => {
+                self.model.warning(format!("Tool finished; could not reload the open tags: {error}"));
+                return;
+            }
+        };
+        let Some(index) = self.model.resolve_kit(kit) else { return; };
+        if self.model.kits[index].source_session != source_session { return; }
+        let mut reloaded = 0;
+        // One unreadable document does not stop the rest from reloading: they
+        // would keep the bytes from before the tool while disk moved on.
+        let mut unreadable = Vec::new();
+        for (key, made_from, read) in read {
+            let Some(document) = self.model.kits[index].parsed_tags.get(&key) else { continue; };
+            let read = match read {
+                Ok(read) => read,
+                Err(error) => { unreadable.push(format!("{key}: {error}")); continue; }
+            };
+            if document.stored().same(&read.version) {
+                // As the tool left it: unchanged, or taken in already by the
+                // folder watch, which gave it a new document.
+                if document.id != made_from.document { reloaded += 1; }
+                continue;
+            }
+            let drafts = format!("{key}|");
+            if self.views[kit].edit_buffers.has_changed_prefix(&drafts) {
+                skipped += 1;
+                continue;
+            }
+            match self.reload_document(index, &key, Some(made_from), read, ChangeCause::Disk) {
+                RewrittenTag::Reloaded => {
+                    self.views[kit].edit_buffers.retain(|draft, _| !draft.starts_with(&drafts));
+                    reloaded += 1;
                 }
-                Err(error) => unreadable.push(format!("{key}: {error}")),
+                RewrittenTag::LeftAlone => skipped += 1,
+                RewrittenTag::NotOpen => {}
             }
         }
-        let what = pending.what;
         let mut status = format!("Tool finished; reloaded {reloaded} changed {what}; preserved {skipped} documents with newer edits");
         if !unreadable.is_empty() {
             let _ = write!(status, "; could not reload {}", unreadable.join("; "));
@@ -291,6 +398,37 @@ mod tests {
         kit.install(&mut app);
         let key = kit.open(&mut app, "ui\\messages.multilingual_unicode_string_list");
         (app, kit, key)
+    }
+
+    /// Undo the last step and give the bytes the tag has then.
+    fn undone(document: &mut TagDocument) -> Vec<u8> {
+        let _ = document.step(false, |bytes| TagFile::read_from_bytes(bytes).map_err(|error| error.to_string())).unwrap().unwrap();
+        document.tag().write_to_bytes().unwrap()
+    }
+
+    /// A tag that is not open is read on a worker, and the window opens once
+    /// it is there; the tag needs no tab, and goes when the window is done.
+    #[test]
+    fn the_window_opens_when_an_unopened_tag_has_been_read() {
+        let (mut app, _kit, key) = fixture();
+        app.close_tab(&key);
+        assert!(!app.model.kits[0].parsed_tags.contains_key(&key));
+        let ctx = egui::Context::default();
+        app.open_string_transfer(&key, false, &ctx);
+        assert!(app.dialogs.get::<StringTransferWindow>().is_none(), "nothing to show yet");
+        crate::app::loose_fixture::pump_until(&mut app, "the strings to be read", |app| app.model.kits[0].parsed_tags.contains_key(&key));
+        draw_dialog(&mut app, &ctx);
+        app.apply_commands(&ctx);
+        assert!(app.dialogs.get::<StringTransferWindow>().is_some());
+        assert!(!app.model.kits[0].open_tabs.contains(&key), "an export opens no tab");
+
+        let folder = crate::core::test_kits::unique_temp_dir("string-transfer-unopened");
+        fs::create_dir_all(&folder).unwrap();
+        let options = StringTransferOptions { format: StringFormat::Text, mode: None, destination: StringDestination::Custom };
+        app.finish_string_transfer_options(app.model.kit_stamp(), &key, false, Some(0), &folder.join("strings.txt"), options);
+        assert!(app.dialogs.get::<StringTransferWindow>().is_none(), "{}", app.model.status);
+        assert!(!app.model.kits[0].parsed_tags.contains_key(&key), "a tag that was only read goes with the window");
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -364,7 +502,7 @@ mod tests {
         assert_eq!(list.entries[0].texts[0].as_deref(), Some("Unsaved text"));
         assert_eq!(list.entries[0].texts[1].as_deref(), Some("Edited translation"));
         assert_eq!(fs::read(&disk_path).unwrap(), disk_before, "import never saves the tag behind the user's back");
-        assert_eq!(doc.journal_undo().unwrap().0.test_bytes(), before);
+        assert_eq!(undone(doc), before);
         fs::remove_dir_all(directory).unwrap();
         // Opening options requires no native picker and preserves the selected language.
         crate::app::search::publish_string_find_context(&ctx, &key, crate::app::search::StringFindContext {
@@ -468,7 +606,7 @@ mod tests {
         draw_dialog(&mut app, &ctx);
         let revision = app.dialogs.get::<StringTransferWindow>().unwrap().revision;
         let entries = app.model.kits[0].source.as_ref().unwrap().full_entry_set().to_vec();
-        app.install_complete_entry_set(0, entries);
+        app.install_catalog(0, crate::app::kits::loading::PreparedCatalog::new(entries, &[]));
         draw_dialog(&mut app, &ctx);
         let window = app.dialogs.get::<StringTransferWindow>().unwrap();
         assert_eq!(window.mode, Some(ImportMode::Replace));
@@ -501,7 +639,7 @@ mod tests {
         let list = strings::read_string_list(doc.tag()).unwrap();
         assert_eq!(list.entries[0].id.as_deref(), Some("new_id"));
         assert_eq!(list.entries[1].texts[1].as_deref(), Some("日本語"));
-        assert_eq!(doc.journal_undo().unwrap().0.test_bytes(), before);
+        assert_eq!(undone(doc), before);
         assert!(!doc.journal.can_undo());
         assert_eq!(fs::read(kit.path("ui\\messages.multilingual_unicode_string_list")).unwrap(), disk_before);
         fs::remove_file(path).unwrap();
@@ -523,14 +661,16 @@ mod tests {
         let mut tag = TagFile::read_from_bytes(&bytes).unwrap();
         strings::apply_string_list_edits(&mut tag, Some(GameId::Halo3), &[StringListEdit::SetText { index: 0, language: 0, text: "From tool".to_owned() }]).unwrap();
         tag.write_atomic(kit.path("ui\\messages.multilingual_unicode_string_list")).unwrap();
-        app.model.kits[0].generation += 1;
+        app.model.kits[0].entries_changed();
         app.finish_tool_string_reload(1);
+        assert!(crate::app::shell::apply_next_worker_message(&mut app), "the file was read again");
         assert_eq!(strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap().entries[0].texts[0].as_deref(), Some("From tool"));
         queue_reload(&mut app, 2);
         app.apply_doc_ops(0, &key, "Edit", DeferredOps {
             string_list_ops: vec![StringListOp { game: Some(GameId::Halo3), edit: StringListEdit::SetText { index: 0, language: 0, text: "Newer edit".to_owned() } }], ..Default::default()
         }, UndoStep::Own);
         app.finish_tool_string_reload(2);
+        assert!(crate::app::shell::apply_next_worker_message(&mut app));
         assert_eq!(strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap().entries[0].texts[0].as_deref(), Some("Newer edit"));
     }
 }

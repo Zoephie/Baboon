@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::app::editor::{
-    DrawRevision, EmbeddedShader, GRID_SEGMENT, GridBuild, H2ShaderFields, OpenDocuments, OpenTags, ShaderEditorModel,
+    DrawRevision, EmbeddedShader, GRID_SEGMENT, GridBuild, H2ShaderFields, ShaderEditorModel,
     embedded_grid_model, embedded_shader_in, page_grid_model, row_value_text, shader_grid_find_root,
     shader_grid_row_at, shader_row_replace_ops, visit_shader_grid_texts,
 };
@@ -105,7 +105,8 @@ impl Baboon {
 
     /// The grid the open tag `tag_key` in the active kit draws `which` way at `path`, and
     /// the path its texts are found under (see [`shader_grid_find_root`]); `None` where
-    /// the page shows fields there instead. Built once for drawing and Find both.
+    /// the page shows fields there instead. Built once for drawing and Find both, from
+    /// what the page keeps of the tags the shader refers to.
     fn find_grid_model<'p>(
         &mut self,
         tag_key: &str,
@@ -114,28 +115,25 @@ impl Baboon {
     ) -> Option<(std::sync::Arc<ShaderEditorModel>, &'p str)> {
         let kit_index = self.model.active;
         let entry = self.model.entry_for_key(tag_key).cloned()?;
-        let docs = self.def_docs_for_entry(kit_index, &entry);
         let kit = &self.model.kits[kit_index];
         let doc = kit.parsed_tags.get(tag_key)?;
         let tag = doc.tag();
-        let source = kit.source.as_ref();
-        let game = source.and_then(|source| source.game);
+        let game = kit.source.as_ref().and_then(|source| source.game);
         let caches = &mut self.views[kit.id].caches;
-        let revision = DrawRevision::of(kit, caches.render_method_epoch, doc);
-        let open_documents = source.and_then(|source| match &source.source {
-            TagSource::LooseFolder { root, .. } => Some(OpenDocuments { documents: &kit.parsed_tags, root: root.as_path() }),
-            _ => None,
-        });
+        let Some(grid) = caches.grids.get(tag_key) else {
+            // It comes with the tag, but for a document that was not read from a
+            // file: until it is there, the fields are searched. It is part of the
+            // results' key, so they are looked for again then.
+            let ctx = self.egui_ctx.clone();
+            self.ensure_grid_forms(kit_index, tag_key, &ctx);
+            return None;
+        };
         let build = GridBuild {
             models: &mut caches.shader_models,
-            render_methods: &mut caches.render_methods,
+            forms: &grid.forms,
             tag_key,
-            revision,
+            revision: DrawRevision { document: doc.id, edit: doc.dirty.revision(), inputs: grid.number },
             tag,
-            source: source.map(|source| &source.source),
-            names: &kit.names,
-            open_tags: open_documents.as_ref().map(|open| open as &dyn OpenTags),
-            docs: docs.as_deref(),
         };
         match which {
             GridAt::Page => page_grid_model(build, &entry).0.map(|model| (model, "")),

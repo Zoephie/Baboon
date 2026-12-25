@@ -1331,16 +1331,17 @@ pub(in crate::app::model_preview) mod reach_sprite_gate {
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         built.register(&mut caches.shaders);
         let composite = caches.shaders.register(features.composite_stage(&ReachCompositeSettings::from_screen(&screen)));
+        let mut shown = frame.clone();
+        if ours.turned {
+            shown.camera.yaw += 0.3;
+        }
+        // Before the frame, which holds only the copies the bake calls for.
+        features.bake(&built, &shown, SHOT_SIZE, &screen);
         let mut desc = features.frame(composite, frame.background);
         if let Some(sprites) = &sprites {
             sprites.insert_stages(&mut desc);
         }
         let flare_cut = flares.as_ref().map(|flares| flares.insert_stages(&mut desc));
-        let mut shown = frame.clone();
-        if ours.turned {
-            shown.camera.yaw += 0.3;
-        }
-        features.bake(&built, &shown, SHOT_SIZE, &screen);
         let mut visible = features.visible();
         let before = visible.instances.len();
         if let Some(sprites) = &sprites {
@@ -1631,8 +1632,6 @@ pub(in crate::app::model_preview) mod h4_particle_gate {
     use blam_render::gpu_particle::particle_emitter_gpu_halo4::*;
     use std::collections::HashMap;
     use std::sync::Arc;
-    use std::sync::Mutex;
-    use std::sync::PoisonError;
     use blam_render::effects::effects::EffectsLayer;
     use blam_render::effects::particle_system::ParticleSet;
     use blam_sim::bitmaps::bitmap_images::Image;
@@ -2010,19 +2009,7 @@ pub(in crate::app::model_preview) mod h4_particle_gate {
                 let mesh = swapped.instances[instance as usize].mesh;
                 let id = swapped.meshes[mesh.0 as usize].desc.parts[0].material;
                 let old = &parts.materials()[at];
-                let flipped = H4ParticleMaterial {
-                    shared: Arc::clone(&old.shared),
-                    feed: Arc::clone(&old.feed),
-                    system: old.system,
-                    slot: old.slot,
-                    object: old.object,
-                    sort_layer: old.sort_layer,
-                    sort_offset: offsets[offsets.len() - 1 - at],
-                    far_fade: old.far_fade,
-                    values: Mutex::new(old.values.lock().unwrap_or_else(PoisonError::into_inner).clone()),
-                    level: Mutex::new(None),
-                    lighting: Mutex::new(DEFAULT_LIGHTING),
-                };
+                let flipped = old.with_sort_offset(offsets[offsets.len() - 1 - at]);
                 swapped.materials[id.0 as usize] = MaterialEntry { passes: Arc::new(flipped) };
             }
             let (reordered, _) = draw_scene(gpu, &mut caches, &desc, &swapped, &visible, &view);

@@ -399,11 +399,12 @@ impl Harness {
 
     /// Shows the Model Preview sidebar's `tab` on every preview, as its tab
     /// strip does, and lets the frames after it settle.
-    pub(super) fn pick_setup_tab(&mut self, tab: crate::app::model_preview::state::SetupTab) {
+    /// `tab` is a card's id (or a tab group's) of a Halo 3 page.
+    pub(super) fn pick_setup_tab(&mut self, tab: &'static str) {
         let ids: Vec<_> = self.app.model.kits.iter().map(|kit| kit.id).collect();
         for id in ids {
             for state in self.app.views[id].caches.model_previews.values_mut() {
-                crate::app::model_preview::show_setup_tab(state, tab);
+                crate::app::model_preview::show_setup_tab(&mut state.object, Some(crate::core::game::GameId::Halo3), tab);
             }
         }
         self.idle(4);

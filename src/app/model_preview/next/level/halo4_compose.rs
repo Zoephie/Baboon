@@ -807,9 +807,9 @@ mod tests {
         let control = dress_halo4(&level, &mut bare, &source, Some(&assembly), &BaboonH4Host);
         assert_eq!(control.stats.decorator_blocks, 0);
         assert!(!control.frame.stages.iter().any(|s| s.name == "decorators"), "the control has no decorator stage");
-        // The stipple pattern stays only for the object imposters' hand-over.
-        let object_imposters = control.object_imposters.is_some();
-        assert!(object_imposters || !control.frame.stages.iter().any(|s| s.name == "stipple"), "the control's stipple serves only the object imposters");
+        // The stipple pattern does not go with the decorators: the level's
+        // objects dissolve over it.
+        assert!(control.frame.stages.iter().any(|s| s.name == "stipple"), "the control keeps the pattern");
         // The composite stays only for what the imposters stamp (stage 12 is
         // added for them when the decorators did not).
         println!("control: {} imposters, composite {}", control.stats.imposters, control.stats.single_pass_composite);

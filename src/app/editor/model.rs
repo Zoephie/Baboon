@@ -15,7 +15,6 @@ pub(in crate::app) fn is_object_family_group(group_tag: u32, game: Option<GameId
     }
 }
 
-pub(in crate::app) use blam_sim::tag_files::tag_fields::{object_default_variant, object_reference};
 
 pub(in crate::app) fn is_model_group(group_tag: u32, names: &TagNameIndex) -> bool {
     // By FOURCC and the kit's game's name for it: Halo CE names its legacy
@@ -54,10 +53,8 @@ pub(in crate::app) fn is_previewable_geometry_group(group_tag: u32, names: &TagN
         // not: an hlmt's own `render model` field must not read as an object's
         // model link.
         || group_in(group_tag, name, RENDER_GEOMETRY_GROUPS)
-        // Derived previews: collision BSPs walked into triangles, physics
-        // primitives tessellated, structure BSPs and scenario composites
-        // through the ASS/JMS scene builders. Same tab pair, different
-        // geometry source (`model_preview::derived`).
+        // Same tab pair, geometry of another kind: collision and physics
+        // shapes, a level or one of its structures, imposters, decorators.
         || group_in(group_tag, name, COLLISION_GROUPS)
         || group_in(
             group_tag,

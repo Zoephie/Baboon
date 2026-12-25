@@ -40,6 +40,10 @@ pub(super) fn load_object(
         model,
     };
     super::games::read_object_features(&object, &mut data, &mut notes);
+    if reader.game() == Some(crate::core::game::GameId::Halo2) {
+        data.halo2_jeep = blam_sim::objects::function_exports_halo2::Halo2JeepEngine::read(model_tag);
+    }
+    data.gen3_jeep = reader.game().and_then(|game| blam_sim::units::vehicle_type_human_jeep::JeepEngine::read(game, model_tag));
     if reader.rules().unit_weapons {
         let held = HeldWeapons {
             primary: settings.weapon.as_deref(),

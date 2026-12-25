@@ -78,7 +78,7 @@ const GROUP_ICONS: &[(TagIcon, &[IconGroup])] = &[
     (tag_icon!("imposter_model"), &[(b"impo", "imposter_model")]),
     (tag_icon!("liquid"), &[(b"tdtl", "liquid")]),
     (
-        tag_icon!("material_effects"),
+        MATERIAL_EFFECTS_ICON,
         &[(b"foot", "material_effects")],
     ),
     (

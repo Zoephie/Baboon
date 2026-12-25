@@ -6,7 +6,8 @@
 #[cfg(test)]
 mod tests {
     use blam_sim::devices::devices::{DeviceAnimation, DeviceFunctions};
-    use blam_sim::objects::object_lights_halo4::{h4_attached_lights, h4_effect_cheap_lights, h4_effect_marker_lights, read_h4_lights, turning_light};
+    use blam_sim::objects::object_functions::live::{LiveObject, NamedFunctions, Shown};
+    use blam_sim::objects::object_lights_halo4::{H4LitLight, h4_attached_lights, h4_effect_cheap_lights, h4_effect_marker_lights, light_shown, read_h4_lights};
     use crate::app::model_preview::load::TagReader;
     use blam_render::render::render_objects::Halo3LevelObjects;
     use blam_render::render::render_lights_reach::tests::kit_objects;
@@ -51,16 +52,34 @@ mod tests {
         let light = lights.iter().find(|l| l.scale_by == "light_a").expect("the `light_a` light");
         let inputs = halo3_rest_inputs(0, None, Some(DeviceRestValues { position: 0.0, power: 1.0 }));
         let device = DeviceFunctions::new(definition.functions, inputs, 1.0, 0);
-        let colors = |velocity: f32| {
+        const WHITE: [[f32; 3]; 4] = [[1.0; 3]; 4];
+        let brightness = |shown: &Shown<H4LitLight>, time: f32| shown.live.as_ref().expect("its intensity flickers").at(time).map(|lit| lit.color.iter().sum::<f32>());
+        let full = light_shown(light, WHITE, NamedFunctions::holding(light.inputs(), 1.0)).expect("lit at its scale's full value");
+        // The light's own intensity flickers whatever the gear does: how
+        // much of it the scale lets through.
+        let shares = |velocity: f32| -> Vec<Option<f32>> {
             let animation = std::sync::Arc::new(DeviceAnimation::new(&model.nodes, &[], &[Vec::new()], 0.0, velocity));
-            let turning = turning_light(light, [[1.0; 3]; 4], animation, device.clone()).expect("lit at its scale's full value");
-            (0..20).map(|k| (turning.relight)(k as f32 * 0.5).map(|lit| lit.color)).collect::<Vec<_>>()
+            let gear = std::sync::Arc::new(LiveObject::turning_device(device.clone(), animation));
+            let shown = light_shown(light, WHITE, NamedFunctions::following(gear, light.inputs()));
+            (0..20)
+                .map(|k| {
+                    let time = k as f32 * 0.5;
+                    let lit = brightness(shown.as_ref()?, time)?;
+                    Some(lit / brightness(&full, time).expect("lit at its scale's full value"))
+                })
+                .collect()
         };
-        let turning = colors(0.1);
+        let changes = |shares: &[Option<f32>]| {
+            shares.iter().any(|share| match (share, shares[0]) {
+                (Some(share), Some(first)) => (share - first).abs() > 1e-3,
+                (share, first) => share.is_some() != first.is_some(),
+            })
+        };
+        let turning = shares(0.1);
         println!("m80_ar_machine light_a over a turn: {turning:?}");
-        assert!(turning.iter().any(|c| *c != turning[0]), "the light changes as the gear turns: {turning:?}");
-        let still = colors(0.0);
-        assert!(still.iter().all(|c| *c == still[0]), "control: standing still it stays as it is");
+        assert!(changes(&turning), "the light changes as the gear turns: {turning:?}");
+        let still = shares(0.0);
+        assert!(!changes(&still), "control: standing still it stays as it is: {still:?}");
     }
 
     /// Halo 4 ca_blood_crash: each storm warthog makes its variant's
@@ -95,7 +114,7 @@ mod tests {
             assert!(wants >= 2, "a storm warthog's variant lists its gun and nav point (variant {:?})", parent.variant);
             assert_eq!(made, wants, "warthog {hog}");
         }
-        let (lights, _, counts) = h4_attached_lights(&objects, &TagReader::new(&source), &[]);
+        let (lights, counts) = h4_attached_lights(&objects, &TagReader::new(&source));
         println!("ca_blood_crash attached lights: {}; lit {:?}; dark {:?}", counts.summary(), counts.lit_scales, counts.dark_scales);
         assert!(counts.dark_scales.iter().any(|s| s == "driver_seat_power"), "parked vehicles' driver lights are placed, and dark");
         for off in ["driver_seat_power", "dam_dash_light", "brakelights", "illumination"] {
@@ -121,13 +140,13 @@ mod tests {
             let up = model.markers.iter().find(|m| m.group.eq_ignore_ascii_case("up")).cloned().expect("the cannon's `up` marker");
             model.markers.push(blam_sim::objects::object_definitions::ModelMarker { group: "fx_gravlift".to_owned(), ..up });
         }
-        let (lights, _, counts) = h4_attached_lights(&marked, &TagReader::new(&source), &[]);
+        let (lights, counts) = h4_attached_lights(&marked, &TagReader::new(&source));
         println!("with the marker: {}; lit {:?}; dark {:?}", counts.summary(), counts.lit_scales, counts.dark_scales);
         let unscaled = counts.dark_scales.iter().filter(|s| s.is_empty()).count() + counts.lit_scales.iter().filter(|s| s.is_empty()).count();
         assert_eq!(unscaled, cannons.len(), "the control: each cannon's grav-lift light is made at a marker it has");
         assert_eq!(counts.placed, placed_without + cannons.len(), "the control adds exactly the cannons' lights");
         assert_eq!(lights.len(), counts.lit_scales.len());
-        assert!(lights.iter().all(|l| l.end > 0.0 && l.color.iter().any(|c| c.abs() > 0.0)));
+        assert!(lights.iter().all(|l| l.light.first.end > 0.0 && l.light.first.color.iter().any(|c| c.abs() > 0.0)));
     }
 
     /// With the Halo 4 kit: ca_warhouse's grav lift effect (a
@@ -148,14 +167,16 @@ mod tests {
         let lights = h4_effect_cheap_lights(&objects, &[&lift], &TagReader::new(&source), &definitions);
         println!("grav lift cheap lights: {lights:?}");
         assert!(!lights.is_empty(), "the grav lift's cheap light is not added");
-        for (light, _) in &lights {
+        for (object, light, _) in &lights {
+            assert_eq!(*object, None, "a flag's light is no object's");
+            let light = &light.first;
             assert!(light.color.iter().any(|c| *c > 0.0) && light.end > 0.0, "{light:?}");
             assert!((0..3).map(|k| (light.position[k] - lift.position[k]).powi(2)).sum::<f32>().sqrt() < 10.0, "far from its flag: {:?}", light.position);
         }
         let moved = flag(&lift.tag.path, [110.0, 20.0, 3.0]);
         let there = h4_effect_cheap_lights(&objects, &[&moved], &TagReader::new(&source), &definitions);
         assert_eq!(there.len(), lights.len());
-        assert!((there[0].0.position[0] - lights[0].0.position[0] - 100.0).abs() < 1e-3, "the light follows its flag");
+        assert!((there[0].1.first.position[0] - lights[0].1.first.position[0] - 100.0).abs() < 1e-3, "the light follows its flag");
         let pad = flag("levels\\firefight\\ff92_valhalla\\fx\\energy\\valhalla_launchpad_energy_rt", [0.0; 3]);
         assert!(h4_effect_cheap_lights(&objects, &[&pad], &TagReader::new(&source), &definitions).is_empty(), "the control: a particles-only effect adds none");
         assert!(h4_effect_cheap_lights(&objects, &[], &TagReader::new(&source), &definitions).is_empty(), "the control: nothing started, nothing lit");
@@ -180,23 +201,25 @@ mod tests {
         let lights = h4_effect_marker_lights(&objects, &[&burner], &TagReader::new(&source), &definitions);
         println!("burner marker lights: {lights:?}");
         assert!(!lights.is_empty(), "the burner's marker light is not added");
-        for light in &lights {
+        for (_, light) in &lights {
+            let light = &light.first;
             assert!(light.color.iter().any(|c| *c > 0.0) && light.end > 0.0, "{light:?}");
             assert!((0..3).map(|k| (light.position[k] - burner.position[k]).powi(2)).sum::<f32>().sqrt() < 10.0, "far from its flag: {:?}", light.position);
         }
         let moved = flag(&burner.tag.path, [110.0, 20.0, 3.0], [0.0; 3]);
         let there = h4_effect_marker_lights(&objects, &[&moved], &TagReader::new(&source), &definitions);
         assert_eq!(there.len(), lights.len());
-        assert!((there[0].position[0] - lights[0].position[0] - 100.0).abs() < 1e-3, "the light follows its flag");
+        assert!((there[0].1.first.position[0] - lights[0].1.first.position[0] - 100.0).abs() < 1e-3, "the light follows its flag");
         let turned = flag(&burner.tag.path, burner.position, [std::f32::consts::FRAC_PI_2, 0.0, 0.0]);
         let turned = h4_effect_marker_lights(&objects, &[&turned], &TagReader::new(&source), &definitions);
+        let (turned, rest) = (&turned[0].1.first, &lights[0].1.first);
         // The part's own forward: the unturned flag's columns undone.
         let unturned = blam_sim::scenario::structure_meta_halo4::flag_transform(burner.position, [0.0; 3]);
-        let local: [f32; 3] = std::array::from_fn(|c| (0..3).map(|i| unturned[3 * c + i] * lights[0].forward[i]).sum());
+        let local: [f32; 3] = std::array::from_fn(|c| (0..3).map(|i| unturned[3 * c + i] * rest.forward[i]).sum());
         let to_world = blam_sim::scenario::structure_meta_halo4::flag_transform(burner.position, [std::f32::consts::FRAC_PI_2, 0.0, 0.0]);
         let expected = blam_tags::math::matrix_math::transform_vector(&to_world, local);
-        assert!((0..3).any(|k| (expected[k] - lights[0].forward[k]).abs() > 1e-2), "the control: the quarter turn moves this forward");
-        assert!((0..3).all(|k| (turned[0].forward[k] - expected[k]).abs() < 1e-3), "the light turns with its flag: {:?} vs {expected:?}", turned[0].forward);
+        assert!((0..3).any(|k| (expected[k] - rest.forward[k]).abs() > 1e-2), "the control: the quarter turn moves this forward");
+        assert!((0..3).all(|k| (turned.forward[k] - expected[k]).abs() < 1e-3), "the light turns with its flag: {:?} vs {expected:?}", turned.forward);
         let lift = flag("levels\\multi\\ca_warhouse\\fx\\ca_gravlift_warhouse_01a", [0.0; 3], [0.0; 3]);
         assert!(h4_effect_marker_lights(&objects, &[&lift], &TagReader::new(&source), &definitions).is_empty(), "the control: a cheap light is not a marker light");
         assert!(h4_effect_marker_lights(&objects, &[], &TagReader::new(&source), &definitions).is_empty(), "the control: nothing started, nothing lit");

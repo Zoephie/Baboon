@@ -77,8 +77,8 @@ pub(super) fn draw_zoom_menu(
         });
         return;
     };
-    let min_span = min_view_span(Some(waveform.pcm().sample_rate), track_width).min(duration);
-    let view = load_view(ui, edit.tag_key, clip_id, duration, min_span);
+    let min_span = min_view_span(Some(waveform.clip().sample_rate), track_width).min(duration);
+    let view = load_view(ui, player_key(edit), clip_id, duration, min_span);
     let around = loaded.map_or(view.start + view.span / 2.0, |playback| playback.position);
     let whole = view.whole(duration);
     let closest = view.span <= min_span + 1e-9;
@@ -136,7 +136,7 @@ pub(super) fn draw_zoom_menu(
         });
     });
     if let Some(view) = zoomed {
-        store_view(ui, edit.tag_key, clip_id, view, duration);
+        store_view(ui, player_key(edit), clip_id, view, duration);
     }
 }
 
@@ -147,7 +147,7 @@ pub(super) fn draw_play_and_stop(
     clips: &[PlayerClip],
     selected: usize,
     loaded: Option<&PlaybackView>,
-    play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
+    play: &mut dyn FnMut(usize) -> Option<ClipStart>,
 ) {
     let (icon, glyph, hover) = if loaded.is_some_and(|playback| playback.playing) {
         (ButtonIcon::Pause, "\u{23F8}", "Pause (Space)")
@@ -204,8 +204,13 @@ pub(in crate::app::editor) fn take_button_marks(ctx: &egui::Context) -> Vec<(Str
 
 /// Where a tab's player keeps the id of its selected clip. Not tied to the
 /// widget's place in the layout: the tab and the player are what it belongs to.
+pub(super) fn selection_id_for(id_salt: &str, key: PlayerKey<'_>) -> egui::Id {
+    egui::Id::unique(("clip_player_selection", id_salt, key))
+}
+
+#[cfg(test)]
 pub(in crate::app::editor) fn clip_selection_id(id_salt: &str, tag_key: &str) -> egui::Id {
-    egui::Id::unique(("clip_player_selection", id_salt, tag_key))
+    selection_id_for(id_salt, (None, tag_key))
 }
 
 /// Select clip `index` in the player `id_salt` of this tab and play it — for a
@@ -216,12 +221,15 @@ pub(in crate::app::editor::sound) fn play_clip_now(
     id_salt: &str,
     clips: &[PlayerClip],
     index: usize,
-    play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
+    play: &mut dyn FnMut(usize) -> Option<ClipStart>,
 ) {
     let Some(clip) = clips.get(index) else {
         return;
     };
-    select_clip(ctx, &mut edit.sound.requests, clip_selection_id(id_salt, edit.tag_key), &clip.id);
+    let key = player_key(edit);
+    register_player(ctx, id_salt, key);
+    let selection = selection_id_for(id_salt, key);
+    select_clip(ctx, &mut edit.sound.requests, selection, &clip.id);
     queue_play(edit, clips, index, play);
 }
 
@@ -309,8 +317,9 @@ pub(super) fn clip_title(clip: &PlayerClip) -> String {
 
 /// Stop and rewind, clearing the region on `clip`: a stop starts over.
 pub(super) fn stop(ui: &Ui, edit: &mut FieldEditContext<'_>, clip: &str) {
-    if stored_region(ui, edit.tag_key, clip).is_some() {
-        ui.data_mut(|data| data.remove::<(String, f64, f64)>(clip_region_id(edit.tag_key)));
+    let key = player_key(edit);
+    if stored_region(ui, key, clip).is_some() {
+        ui.data_mut(|data| data.remove::<(String, f64, f64)>(clip_region_id(key)));
         edit.sound.requests
             .push_for_clip(SoundAction::SetRegion(None), clip.to_owned());
     }
@@ -323,7 +332,7 @@ pub(super) fn toggle_or_play(
     clips: &[PlayerClip],
     selected: usize,
     loaded: Option<&PlaybackView>,
-    play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
+    play: &mut dyn FnMut(usize) -> Option<ClipStart>,
 ) {
     if loaded.is_some() {
         edit.sound.requests.push_back(SoundAction::TogglePause);
@@ -336,72 +345,36 @@ pub(super) fn queue_play(
     edit: &mut FieldEditContext<'_>,
     clips: &[PlayerClip],
     index: usize,
-    play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
+    play: &mut dyn FnMut(usize) -> Option<ClipStart>,
 ) {
-    match resolve_deferred(play(index)) {
-        Some(ClipPlay::Action(action)) => edit
-            .sound.requests
-            .play_clip(action, clips[index].id.clone()),
-        Some(ClipPlay::CeRef(mut request)) => {
-            request.clip = Some(clips[index].id.clone());
-            edit.out.ce_sound_ref_request = Some(request);
-        }
-        Some(ClipPlay::Deferred(_)) | None => {}
+    if let Some(start) = play(index) {
+        edit.sound.requests.play_clip(start.into_action(), clips[index].id.clone());
     }
 }
 
-/// Ask for clip `index` to be decoded for its preview. A clip with nothing to
-/// play is remembered, so it is not asked for again every frame.
+/// Ask for clip `index` to be decoded for its waveform. The audio state keeps
+/// the answer, a failure included; [`preview_due_again`] says when a failure
+/// is worth another try.
 pub(super) fn request_preview(
     ui: &Ui,
     edit: &mut FieldEditContext<'_>,
     clips: &[PlayerClip],
     index: usize,
-    play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
+    play: &mut dyn FnMut(usize) -> Option<ClipStart>,
 ) {
-    let id = clips[index].id.clone();
-    let nothing = nothing_to_preview_id(edit.tag_key);
-    let revision = edit.document_revision;
-    // What had nothing to preview holds only for the document revision it
-    // was found in: a reimport that adds samples, or an edit, asks again.
-    // Read in place: the set is asked every frame a clip waits for its
-    // preview, and copying it out each time was the cost.
-    let known = ui.data_mut(|data| {
-        let (seen, clips) = data.get_temp_mut_or_default::<NothingToPreview>(nothing);
-        *seen == revision && clips.contains(&id)
+    let (document, revision) = edit.document_revision;
+    ui.data_mut(|data| {
+        data.get_temp_mut_or_default::<PreviewsAsked>(previews_asked_id(player_key(edit)))
+            .insert(document, revision);
     });
-    if known {
-        return;
-    }
-    match resolve_deferred(play(index)) {
-        Some(ClipPlay::Action(action)) => edit.sound.requests.preview_clip(action, id),
-        Some(ClipPlay::CeRef(mut request)) => {
-            // One reference request a frame; a click's play wins it.
-            if edit.out.ce_sound_ref_request.is_none() {
-                request.clip = Some(id);
-                request.preview = true;
-                edit.out.ce_sound_ref_request = Some(request);
-            }
-        }
-        Some(ClipPlay::Deferred(_)) | None => ui.data_mut(|data| {
-            let (seen, clips) = data.get_temp_mut_or_default::<NothingToPreview>(nothing);
-            if *seen != revision {
-                *seen = revision;
-                clips.clear();
-            }
-            clips.insert(id);
-        }),
+    if let Some(start) = play(index) {
+        edit.sound.requests.preview_clip(start.into_action(), clips[index].id.clone());
     }
 }
 
 /// Whether a play for `index` was already queued this frame (by Random).
 pub(super) fn queued_play_for(edit: &FieldEditContext<'_>, clips: &[PlayerClip], index: usize) -> bool {
-    let id = clips[index].id.as_str();
-    edit.sound.requests.queued_clip(id)
-        || edit
-            .out.ce_sound_ref_request
-            .as_ref()
-            .is_some_and(|request| request.clip.as_deref() == Some(id))
+    edit.sound.requests.queued_clip(&clips[index].id)
 }
 
 /// Another index than `current` out of `len`, at random.

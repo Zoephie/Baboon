@@ -72,49 +72,44 @@ pub(in crate::app) fn embedded_shader_model(
     path: &str,
     shader: EmbeddedShader,
 ) -> Option<Arc<ShaderEditorModel>> {
-    let names = edit.names();
-    let open_tags = edit.open_tags;
     let tag_key = edit.tag_key;
-    let docs = edit.docs;
-    let EmbeddedShaders { state, source, revision, tag } = edit.shaders.as_mut()?;
+    let EmbeddedShaders { state, revision, tag } = edit.shaders.as_mut()?;
     let build = GridBuild {
         models: state.shader_models,
-        render_methods: state.render_methods,
+        forms: state.forms,
         tag_key,
         revision: *revision,
         tag,
-        source: *source,
-        names,
-        open_tags,
-        docs,
     };
     embedded_grid_model(build, path, shader)
 }
 
-/// What a shader grid is built from: the kit's grid memos and render-method caches (the
-/// ones its pages draw from, so a grid is built once for drawing and Find both), the tag
-/// at its draw revision, and what the grid reads against.
+/// What a shader grid is built from: the kit's grid memos (the ones its pages draw from,
+/// so a grid is built once for drawing and Find both), what the page's grids need of
+/// other tags, and the tag at its draw revision.
 pub(in crate::app) struct GridBuild<'a> {
     pub(in crate::app) models: &'a mut ShaderModelCache,
-    pub(in crate::app) render_methods: &'a mut RenderMethodCaches,
+    pub(in crate::app) forms: &'a GridForms,
     pub(in crate::app) tag_key: &'a str,
     pub(in crate::app) revision: DrawRevision,
     pub(in crate::app) tag: &'a TagFile,
-    pub(in crate::app) source: Option<&'a TagSource>,
-    pub(in crate::app) names: &'a TagNameIndex,
-    pub(in crate::app) open_tags: Option<&'a dyn OpenTags>,
-    pub(in crate::app) docs: Option<&'a DefDocs>,
 }
 
 /// [`embedded_shader_model`] for whoever holds the caches: the grid of the shader
-/// embedded at `path`, remembered for the tag's revision.
+/// embedded at `path`, remembered for the tag's revision. While the tag names something
+/// the forms do not have yet, the grids stay as they were.
 pub(in crate::app) fn embedded_grid_model(
     build: GridBuild<'_>,
     path: &str,
     shader: EmbeddedShader,
 ) -> Option<Arc<ShaderEditorModel>> {
-    let GridBuild { models, render_methods, tag_key, revision, tag, source, names, open_tags, docs } = build;
+    let GridBuild { models, forms, tag_key, revision, tag } = build;
     if !models.get(tag_key).is_some_and(|memo| memo.revision == revision) {
+        if let Some(memo) = models.get(tag_key).filter(|memo| !memo.embedded.is_empty())
+            && forms.awaited_by(tag)
+        {
+            return memo.embedded.iter().find(|(at, _)| at == path).and_then(|(_, model)| model.clone());
+        }
         // A tag that is not a shader keeps no grid of its own, only those it embeds.
         let memo = ShaderModelMemo { revision, model: None, failure: None, embedded: Vec::new() };
         models.insert(tag_key.to_owned(), memo);
@@ -124,21 +119,11 @@ pub(in crate::app) fn embedded_grid_model(
         return model.clone();
     }
     let model = match shader {
-        EmbeddedShader::Halo2Particle => build_h2_shader_grid(
-            tag.root(),
-            H2ShaderFields::PARTICLE,
-            names,
-            source,
-            &mut render_methods.h2_templates,
-        ),
-        EmbeddedShader::RenderMethod { group } => {
-            build_embedded_shader_editor_model(tag, path, group, source, render_methods, open_tags)
-        }
+        EmbeddedShader::Halo2Particle => build_h2_shader_grid(tag.root(), H2ShaderFields::PARTICLE, forms),
+        EmbeddedShader::RenderMethod { group } => build_embedded_shader_editor_model(tag, path, group, forms),
         // The effect system's definition holds the material struct's markup too, which
         // keeps the properties a material page hides hidden here.
-        EmbeddedShader::Material => {
-            build_embedded_material_editor_model(tag, path, source, &mut render_methods.h2_templates, docs)
-        }
+        EmbeddedShader::Material => build_embedded_material_editor_model(tag, path, forms),
     }
     .map(Arc::new);
     memo.embedded.push((path.to_owned(), model.clone()));
@@ -161,6 +146,12 @@ pub(in crate::app) fn draw_embedded_shader(
     };
     // Always Simplified, as in the Material Editor: one Value column, defaults dimmed.
     let classic = std::mem::replace(&mut edit.shader_grid_classic, false);
+    let editable = edit.editable;
+    edit.editable &= shaders
+        .state
+        .shader_models
+        .get(edit.tag_key)
+        .is_some_and(|memo| memo.revision == shaders.revision);
     let expert_mode = edit.expert_mode;
     ui.push_id(("embedded_shader", path), |ui| {
         ui.vertical(|ui| {
@@ -174,6 +165,7 @@ pub(in crate::app) fn draw_embedded_shader(
             );
         });
     });
+    edit.editable = editable;
     edit.shader_grid_classic = classic;
     edit.shaders = Some(shaders);
     true
@@ -184,9 +176,9 @@ mod tests {
     use super::*;
     use crate::core::game::GameId;
 
-    /// A kit tag at `relative` (`/`-separated) and its kit as a source, or `None`
-    /// (skipping) where the kit isn't installed.
-    fn kit_tag(game: GameId, relative: &str, group: [u8; 4]) -> Option<(TagFile, TagSource)> {
+    /// A kit tag at `relative` (`/`-separated) and what its grids need of its kit, or
+    /// `None` (skipping) where the kit isn't installed.
+    fn kit_tag(game: GameId, relative: &str, group: [u8; 4]) -> Option<(TagFile, GridForms)> {
         let root = crate::core::test_kits::kit_tags(game);
         let path = relative.split('/').fold(root.clone(), |path, segment| path.join(segment));
         if !path.exists() {
@@ -194,10 +186,12 @@ mod tests {
             return None;
         }
         let definitions = crate::core::test_kits::definitions();
-        let tag = crate::core::source::read_tag_at_path(&path, Some(game), Some(definitions), u32::from_be_bytes(group))
+        let group = u32::from_be_bytes(group);
+        let tag = crate::core::source::read_tag_at_path(&path, Some(game), Some(definitions), group)
             .expect("the kit tag reads");
-        let source = TagSource::LooseFolder { root, game: Some(game), definitions_root: definitions.to_path_buf() };
-        Some((tag, source))
+        let forms = load_grid_forms(&crate::core::source::store::loose_tags(root, game, definitions), &tag, group);
+        assert!(forms.cover(&tag), "{relative}'s forms are its own");
+        Some((tag, forms))
     }
 
     /// Every embedded shader in `tag_struct` and the first element of each block below
@@ -248,19 +242,12 @@ mod tests {
     /// parameters (the particle's own `flags` are not the shader's).
     #[test]
     fn a_halo2_particles_shader_is_its_templates_grid() {
-        let Some((tag, source)) =
+        let Some((tag, forms)) =
             kit_tag(GameId::Halo2, "effects/objects/weapons/pistol/magnum/magnum_casings.particle", *b"prt3")
         else {
             return;
         };
-        let model = build_h2_shader_grid(
-            tag.root(),
-            H2ShaderFields::PARTICLE,
-            &TagNameIndex::default(),
-            Some(&source),
-            &mut H2TemplateCache::default(),
-        )
-        .expect("the particle's grid builds");
+        let model = build_h2_shader_grid(tag.root(), H2ShaderFields::PARTICLE, &forms).expect("the particle's grid builds");
         let titles: Vec<&str> = model.sections.iter().map(|section| section.title.as_str()).collect();
         assert_eq!(titles, ["TRANSPARENT", "RAW PARAMETERS"]);
         assert_edits_under(&tag, &model, "shader ");
@@ -280,7 +267,7 @@ mod tests {
             (GameId::HaloReach, "objects/weapons/grenade/plasma_grenade/fx/detonation.decal_system", b"decs", b"rmd "),
         ];
         for (game, relative, group, shader_group) in cases {
-            let Some((tag, source)) = kit_tag(game, relative, *group) else {
+            let Some((tag, forms)) = kit_tag(game, relative, *group) else {
                 continue;
             };
             let mut found = Vec::new();
@@ -289,15 +276,8 @@ mod tests {
                 panic!("{relative} embeds one render method: {:?}", found.iter().map(|(path, _)| path).collect::<Vec<_>>());
             };
             assert_eq!(*group, u32::from_be_bytes(*shader_group), "{relative}");
-            let model = build_embedded_shader_editor_model(
-                &tag,
-                path,
-                *group,
-                Some(&source),
-                &mut RenderMethodCaches::default(),
-                None,
-            )
-            .unwrap_or_else(|| panic!("{relative}'s grid builds"));
+            let model = build_embedded_shader_editor_model(&tag, path, *group, &forms)
+                .unwrap_or_else(|| panic!("{relative}'s grid builds"));
             assert!(!model.categories.is_empty(), "{relative} has its categories");
             assert_edits_under(&tag, &model, path);
         }
@@ -308,7 +288,7 @@ mod tests {
     /// which the game doesn't draw with, is no grid.
     #[test]
     fn an_embedded_material_builds_a_material_grid() {
-        let Some((tag, source)) = kit_tag(
+        let Some((tag, forms)) = kit_tag(
             GameId::Halo2Amp,
             "objects/weapons/grenade/last_gasp_grenade/fx/particles/fireball.particle",
             *b"prt3",
@@ -320,26 +300,25 @@ mod tests {
         let [(path, EmbeddedShader::Material)] = found.as_slice() else {
             panic!("the particle's one grid is its material: {:?}", found.iter().map(|(path, _)| path).collect::<Vec<_>>());
         };
-        let model = build_embedded_material_editor_model(&tag, path, Some(&source), &mut H2TemplateCache::default(), None)
-            .expect("the material's grid builds");
+        let model = build_embedded_material_editor_model(&tag, path, &forms).expect("the material's grid builds");
         assert!(model.sections.iter().any(|section| section.title == "MATERIAL PROPERTIES"));
         assert_edits_under(&tag, &model, path);
     }
 
     /// On the field page, an embedded render method is its grid, built once for the
-    /// tag's revision rather than every frame; with no grid to build (no source to read
-    /// the definition from), its fields show as before.
+    /// tag's revision rather than every frame; with no grid to build (nothing of the
+    /// definition it names), its fields show as before.
     #[test]
     fn the_field_page_draws_an_embedded_shader_as_its_grid() {
-        let Some((tag, source)) = kit_tag(
+        let Some((tag, forms)) = kit_tag(
             GameId::Halo3,
             "objects/weapons/rifle/assault_rifle/fx/particles/muzzle_flash_long.particle",
             *b"prt3",
         ) else {
             return;
         };
-        let draw = |source: Option<&TagSource>, frames: usize| {
-            let (mut models, mut render_methods) = (ShaderModelCache::new(), RenderMethodCaches::default());
+        let draw = |forms: &GridForms, frames: usize| {
+            let mut models = ShaderModelCache::new();
             let (mut color_popup, mut function_popup) = (None, None);
             let mut sinks = crate::app::editor::state::EditSinks::default();
             let ctx = egui::Context::default();
@@ -352,11 +331,10 @@ mod tests {
                 edit.shaders = Some(EmbeddedShaders {
                     state: ShaderPageState {
                         shader_models: &mut models,
-                        render_methods: &mut render_methods,
+                        forms,
                         color_popup: &mut color_popup,
                         function_popup: &mut function_popup,
                     },
-                    source,
                     revision: DrawRevision::default(),
                     tag: &tag,
                 });
@@ -372,11 +350,11 @@ mod tests {
             let built = models.get("test").map_or(0, |memo| memo.embedded.len());
             (texts, built)
         };
-        let (texts, built) = draw(Some(&source), 3);
+        let (texts, built) = draw(&forms, 3);
         assert!(texts.iter().any(|text| text == "CATEGORIES"), "the grid is drawn: {texts:?}");
         assert!(texts.iter().any(|text| text == "Shader"), "under a shader group");
         assert_eq!(built, 1, "built once over three frames");
-        let (texts, _) = draw(None, 1);
+        let (texts, _) = draw(&GridForms::default(), 1);
         assert!(!texts.iter().any(|text| text == "CATEGORIES"));
         assert!(texts.iter().any(|text| text.starts_with("actual shader")), "its fields show: {texts:?}");
     }
@@ -386,7 +364,7 @@ mod tests {
     /// beside the Material group, as a hidden field is, and shown in Expert mode.
     #[test]
     fn a_render_method_kept_beside_a_material_shows_only_in_expert_mode() {
-        let Some((tag, source)) = kit_tag(
+        let Some((tag, forms)) = kit_tag(
             GameId::Halo2Amp,
             "fx/reach/material_effects/vehicles/rolling/warthog/test.light_volume_system",
             *b"ltvl",
@@ -394,7 +372,7 @@ mod tests {
             return;
         };
         let draw = |expert_mode: bool| {
-            let (mut models, mut render_methods) = (ShaderModelCache::new(), RenderMethodCaches::default());
+            let mut models = ShaderModelCache::new();
             let (mut color_popup, mut function_popup) = (None, None);
             let mut sinks = crate::app::editor::state::EditSinks::default();
             let ctx = egui::Context::default();
@@ -406,11 +384,10 @@ mod tests {
             edit.shaders = Some(EmbeddedShaders {
                 state: ShaderPageState {
                     shader_models: &mut models,
-                    render_methods: &mut render_methods,
+                    forms: &forms,
                     color_popup: &mut color_popup,
                     function_popup: &mut function_popup,
                 },
-                source: Some(&source),
                 revision: DrawRevision::default(),
                 tag: &tag,
             });

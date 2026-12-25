@@ -265,7 +265,6 @@ mod reach_object_post_gate {
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         built.register(&mut caches.shaders);
         let composite = caches.shaders.register(features.composite_stage(&ReachCompositeSettings::from_screen(&settings)));
-        let desc = features.frame(composite, frame.background);
         let mut shown = frame.clone();
         if turned {
             shown.camera.yaw += 0.3;
@@ -279,6 +278,9 @@ mod reach_object_post_gate {
             notes.extend(own.notes.iter().cloned());
             notes.push(format!("frame-end screen shaders undrawn: {}", own.frame_end_shaders()));
         }
+        // After the bake, as the host makes it: the frame copies the picture
+        // only for the screen shaders the bake placed.
+        let desc = features.frame(composite, frame.background);
         let visible = features.visible();
         let view = View::of_orbit(&shown.camera, SHOT_SIZE);
         let (pixels, stats) = draw(gpu, &mut caches, &desc, &built.scene, &visible, &view, None);

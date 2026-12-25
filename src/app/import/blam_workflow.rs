@@ -6,6 +6,9 @@
 //! in `blam-tags`.
 
 use super::*;
+use crate::app::documents::selection::RewrittenTag;
+use crate::core::source::store::tag_key;
+use blam_tags::{ChangeCause, TagHandle, TagVersion};
 
 /// Everything the worker needs, snapshotted on the UI thread so the job never
 /// reads `Baboon` state.
@@ -201,26 +204,7 @@ impl Baboon {
         };
         let view = self.model.kits[kit_index].id;
         let created_count = created.len();
-        let folder_seeds = self.model.kits[kit_index].folder_seeds();
-        let mut kept = Vec::new();
-        for (entry, tag) in created {
-            let key = entry.key.clone();
-            if let Some(source) = self.model.kits[kit_index].source.as_mut() {
-                source.upsert_entry(entry, &folder_seeds);
-            }
-            // An open re-imported tag would keep showing -- and could save --
-            // the bytes from before the import. A clean one takes the new file;
-            // one with unsaved edits keeps them, and is offered the new file.
-            if self.adopt_rewritten_tag(kit_index, &key, tag) == crate::app::documents::selection::RewrittenTag::LeftAlone {
-                kept.push(self.model.tag_path_label(&key));
-            }
-        }
-        if created_count > 0 {
-            // The source's content changed: stale caches and in-flight work
-            // keyed to the old revision must not answer for the new one.
-            self.model.kits[kit_index].generation = self.model.kits[kit_index].generation.wrapping_add(1);
-            self.model.kits[kit_index].field_index.invalidate();
-        }
+        let kept = self.adopt_created_tags(kit_index, created);
         for label in &kept {
             self.views[view].blam.push_log(
                 BlamLogKind::Info,
@@ -259,6 +243,58 @@ impl Baboon {
             self.model.info(format!("Blam! — {tally}"));
         }
     }
+
+    /// File the tags a run wrote: the browser lists them, whoever shows one
+    /// hears of it, and an open copy takes the new file, or it would go on
+    /// showing, and could save, the bytes from before the import. One with
+    /// unsaved edits keeps them and is offered the new file; the labels of
+    /// those come back.
+    fn adopt_created_tags(&mut self, kit_index: usize, created: Vec<(TagEntry, TagFile)>) -> Vec<String> {
+        let kit = &mut self.model.kits[kit_index];
+        let folder_seeds = kit.folder_seeds();
+        let Some(source) = kit.source.as_mut() else {
+            return Vec::new();
+        };
+        let mut entries = Vec::with_capacity(created.len());
+        let mut files = Vec::with_capacity(created.len());
+        let mut reads = Vec::with_capacity(created.len());
+        let mut is_new = false;
+        for (entry, tag) in created {
+            let TagEntryLocation::LooseFile(file) = &entry.location else {
+                continue;
+            };
+            is_new |= source.entry_for_key(&entry.key).is_none();
+            let stamp = TagFileStamp::of_file(file).unwrap_or_else(|_| TagFileStamp::unknown());
+            let read = TagHandle {
+                tag: Arc::new(tag),
+                key: tag_key(&source.tags, &entry),
+                version: TagVersion::File(stamp),
+            };
+            reads.push((entry.key.clone(), read));
+            files.push(file.clone());
+            entries.push(entry);
+        }
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        source.upsert_entries(entries, &folder_seeds);
+        if is_new {
+            kit.entries_changed();
+        }
+        self.files_written(kit_index, &files, ChangeCause::Import);
+        let mut kept = Vec::new();
+        for (key, read) in reads {
+            if self.reload_document(kit_index, &key, None, read, ChangeCause::Import) == RewrittenTag::LeftAlone {
+                kept.push(self.model.tag_path_label(&key));
+            }
+        }
+        // What the new tags reference and say is not known yet. The folder
+        // watch leaves Baboon's own files alone, so the refresh that reads
+        // them, on a worker, is asked for here.
+        let ctx = self.egui_ctx.clone();
+        self.refresh_entry_index_soon(kit_index, &ctx);
+        kept
+    }
 }
 
 fn progress(tx: &Sender<WorkerMessage>, stamp: KitStamp, ctx: &egui::Context, message: String) {
@@ -267,7 +303,7 @@ fn progress(tx: &Sender<WorkerMessage>, stamp: KitStamp, ctx: &egui::Context, me
         kind: BlamLogKind::Info,
         message,
     });
-    ctx.request_repaint();
+    crate::app::ui_kit::pace::answer(ctx);
 }
 
 /// File a built tag among those created, and its summary with how long it took.
@@ -670,7 +706,7 @@ fn file_tag(
     group: &str,
 ) -> Result<(TagEntry, TagFile), String> {
     let bytes = tag
-        .write_to_bytes()
+        .write_atomic_bytes()
         .map_err(|error| format!("the built {group} would not serialise: {error}"))?;
     let reread = TagFile::read_from_bytes(&bytes)
         .map_err(|error| format!("the built {group} would not parse back: {error}"))?;
@@ -678,13 +714,9 @@ fn file_tag(
         .tags_root
         .join(tag_path::to_relative(&job.asset_rel))
         .join(format!("{stem}.{group}"));
-    if let Some(parent) = output.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    }
-    // Swapped in whole: this can be overwriting a kit tag, and a crash part-way
-    // through a plain write would leave it truncated.
-    crate::core::fs_atomic::write_atomic(&output, &bytes)
+    // Saved as an edit is: this can be overwriting a kit tag, and the running
+    // game notices the new one by its checksum.
+    crate::core::fs_atomic::save_tag_from_bytes(tag, &output, &bytes)
         .map_err(|error| format!("could not write {}: {error}", output.display()))?;
     // Built the way the folder scan builds it: a bare display-path key cannot
     // be read back out of the entry index, and never matches a tab the user
@@ -738,12 +770,51 @@ mod tests {
         let id = app.model.kits[0].id;
         app.views[id].blam.run_session = app.model.kits[0].source_session;
         let stamp = app.model.kit_stamp();
-        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+        app.model.kits[0].entries_changed();
         app.handle_blam_import_progress(stamp, BlamLogKind::Info, "step".to_owned());
         assert_eq!(app.views[id].blam.status, "step");
         app.model.kits[0].source_session = app.model.kits[0].source_session.wrapping_add(1);
         app.handle_blam_import_progress(stamp, BlamLogKind::Info, "late".to_owned());
         assert_eq!(app.views[id].blam.status, "step", "a new source's run drops the old one's progress");
+    }
+
+    /// A tag that is open while a run builds it again shows the new file,
+    /// unless it has unsaved edits: those stay, and the file is offered.
+    #[test]
+    fn a_tag_built_again_is_taken_into_its_open_document_unless_it_was_edited() {
+        use crate::app::documents::DiskNotice;
+        use crate::app::loose_fixture::{LooseKit, app, edit_field, real_of};
+        const DISTANCE: &str = "disappear distance";
+
+        let fixture = LooseKit::new("blam-built-again", "halo3_mcc");
+        for name in ["crate", "barrel"] {
+            fixture.write_mcc(name, "model", |_| {});
+        }
+        let mut app = app();
+        fixture.install(&mut app);
+        let clean = fixture.open(&mut app, "crate.model");
+        let edited = fixture.open(&mut app, "barrel.model");
+        edit_field(&mut app, &edited, DISTANCE, "3");
+        let id = app.model.kits[0].id;
+        app.views[id].blam.run_session = app.model.kits[0].source_session;
+        let generation = app.model.kits[0].generation;
+
+        let created = ["crate", "barrel"].map(|name| {
+            let path = fixture.write_mcc(name, "model", |tag| {
+                tag.root_mut().field_mut(DISTANCE).unwrap().set(TagFieldData::Real(7.5)).unwrap();
+            });
+            let entry = loose_file_entry(&fixture.root, &path, &fixture.names()).unwrap().expect("a tag");
+            (entry, TagFile::read(&path).unwrap())
+        });
+        let stamp = app.model.kit_stamp();
+        app.handle_blam_import_finished(stamp, &[], Vec::from(created));
+
+        let kit = &app.model.kits[0];
+        assert_eq!(real_of(kit.parsed_tags[&clean].tag(), DISTANCE), Some(7.5));
+        assert!(!kit.parsed_tags[&clean].dirty.is_set());
+        assert_eq!(real_of(kit.parsed_tags[&edited].tag(), DISTANCE), Some(3.0));
+        assert!(matches!(kit.disk.notices.get(&edited), Some(DiskNotice::Changed(_))), "the new file was not offered");
+        assert_eq!(kit.generation, generation, "no entry came or went");
     }
 
     #[test]
@@ -787,6 +858,44 @@ mod tests {
             TagFile::read(path)
                 .unwrap_or_else(|error| panic!("{} does not re-read: {error}", path.display()));
         }
+    }
+
+    /// A built tag is filed as an edit is saved: with the checksum the running
+    /// game compares, and never over a read-only tag.
+    #[test]
+    fn a_built_tag_is_filed_with_its_checksum_and_not_over_a_read_only_one() {
+        let tags_root = crate::core::test_kits::guarded_temp_dir("blam-import-file");
+        let schema_dir = locate_definitions_root().join("halo3_mcc");
+        let tag = TagFile::new(schema_dir.join("render_model.json")).unwrap();
+        let job = BlamImportJob {
+            data_dir: tags_root.path().to_path_buf(),
+            tags_root: tags_root.path().to_path_buf(),
+            asset_rel: "objects\\crate".to_owned(),
+            asset_name: "crate".to_owned(),
+            schema_dir,
+            names: TagNameIndex::default(),
+            render_method_groups: Vec::new(),
+            render: true,
+            prt: false,
+            collision: false,
+            physics: false,
+            structure: false,
+        };
+        let path = tags_root.path().join("objects").join("crate").join("crate.render_model");
+        file_tag(&job, &tag, "crate", "render_model").expect("the tag is filed");
+        let filed = std::fs::read(&path).unwrap();
+        assert_eq!(filed, tag.write_atomic_bytes().unwrap());
+        assert_ne!(TagFile::read(&path).unwrap().header.checksum, 0);
+
+        std::fs::write(&path, b"the kit's own").unwrap();
+        let writable = std::fs::metadata(&path).unwrap().permissions();
+        let mut locked = writable.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&path, locked).unwrap();
+        let refused = file_tag(&job, &tag, "crate", "render_model");
+        std::fs::set_permissions(&path, writable).unwrap();
+        assert!(refused.is_err_and(|error| error.contains("read-only")));
+        assert_eq!(std::fs::read(&path).unwrap(), b"the kit's own");
     }
 
     /// The full worker pass over a stock asset: render, collision and physics

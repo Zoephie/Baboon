@@ -59,8 +59,8 @@ pub(in crate::app) struct TagDiffState {
     /// Which side is on the left, and which entries are open.
     pub(in crate::app) view: DiffViewState,
     pub(in crate::app) results: Option<TagDiffResults>,
-    /// The Git comparison (HEAD or a commit) this window is waiting on, if
-    /// any. History pages wait in `git_history.pending`.
+    /// The comparison this window is waiting for, regardless of source.
+    /// History pages wait in `git_history.pending`.
     pub(in crate::app) git_pending: Option<u64>,
     /// The other editing kits the tag can be compared against, with the
     /// key they were listed for: listing them validates paths, so it is done

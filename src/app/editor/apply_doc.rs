@@ -1,8 +1,9 @@
 //! Applying the edits the UI collected to an open tag: the read-only
 //! refusal, the undo step, draft bookkeeping and the status line around
-//! `core::document::apply`.
+//! `core::document::apply`, and telling everybody who shows the tag.
 
 use super::*;
+use crate::app::ui_kit::pace::window_hidden;
 
 impl Baboon {
     /// Commit the changed drafts `which` names, in every kit, as their rows
@@ -26,8 +27,9 @@ impl Baboon {
 
     /// Apply edits the UI collected to one open tag: the one entry every
     /// UI-originated edit goes through, so each gets the same undo step, the
-    /// same read-only refusal, the same draft bookkeeping and the same
-    /// status line.
+    /// same read-only refusal, the same draft bookkeeping, the same status
+    /// line and the same commit. A step that joins the last one while a
+    /// mouse button is held is an unsettled change: its end is published too.
     ///
     /// `None` when nothing was applied: the tag is not open in `kit_index`,
     /// or the kit is read-only (which says so on the status line when there
@@ -49,20 +51,58 @@ impl Baboon {
             }
             return None;
         }
-        if !ops.is_empty() && let Err(error) = self.check_hud_ops(kit_index, tag_key, &ops) {
+        if let Err(error) = self.prepare_doc_ops(kit_index, tag_key, &mut ops) {
             self.model.error(error);
             return None;
         }
+        let mut applied = self.apply_to_document(kit_index, tag_key, label, ops, step)?;
+        if let Some(committed) = applied.committed.take() {
+            let settled = step == UndoStep::Own
+                || !self.egui_ctx.input(|input| input.pointer.any_down())
+                || window_hidden(&self.egui_ctx);
+            self.commit_run(kit_index, vec![(tag_key.to_owned(), committed)], settled);
+        }
+        Some(applied)
+    }
+
+    /// Refuse `ops` where the game would not take them (a Halo CE HUD
+    /// message list its scripts and globals count on), and give them what
+    /// their block edits need to know. A tag that is not open passes.
+    pub(in crate::app) fn prepare_doc_ops(
+        &self,
+        kit_index: usize,
+        tag_key: &str,
+        ops: &mut DeferredOps,
+    ) -> Result<(), String> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        self.check_hud_ops(kit_index, tag_key, ops)?;
         // Deleting tasks or objectives repairs indices into their block as a
         // block delete does; a pasted objective clears indices past the end.
         let objectives_need_targets = ops.objective_ops.iter().any(|op| op.edit.needs_index_targets());
-        if !ops.block_ops.is_empty() || objectives_need_targets {
-            let kit = &self.model.kits[kit_index];
+        let kit = &self.model.kits[kit_index];
+        if (!ops.block_ops.is_empty() || objectives_need_targets) && let Some(doc) = kit.parsed_tags.get(tag_key) {
             let source = kit.source.as_ref();
             let root = source.and_then(|source| source.source.definitions_root());
-            let halo5 = kit.parsed_tags.get(tag_key)?.tag().is_halo5();
-            ops.index_targets = Some(crate::core::index_targets::load(root, source.and_then(|source| source.game), halo5));
+            let game = source.and_then(|source| source.game);
+            ops.index_targets = Some(crate::core::index_targets::load(root, game, doc.tag().is_halo5()));
         }
+        Ok(())
+    }
+
+    /// Apply prepared `ops` to one open document of a kit that can be
+    /// written, with the draft bookkeeping and the status line. What it
+    /// changed is handed back uncommitted, for an action over several
+    /// documents to commit them together. `None`: the tag is not open.
+    pub(in crate::app) fn apply_to_document(
+        &mut self,
+        kit_index: usize,
+        tag_key: &str,
+        label: &str,
+        ops: DeferredOps,
+        step: UndoStep,
+    ) -> Option<AppliedDeferredOps> {
         // Only retain operation data when an explicit string search needs its
         // captured rows rebased after this edit.
         let find_ops = self.search.find.selection_run.as_ref()
@@ -76,31 +116,15 @@ impl Baboon {
         // in an H3 kit means H3's `rmsh` and not whichever game's `_meta.json`
         // happened to be read first when the app started.
         let game = kit.source.as_ref().and_then(|source| source.game);
-        let watch_pose = game == Some(blam_tags::game::GameId::Halo2) && self.model.prefs.model_preview_unsaved_edits;
-        let view = &mut self.views[kit.id];
         let doc = kit.parsed_tags.get_mut(tag_key)?;
-        let before = doc.content_stamp();
         let applied = apply_deferred_ops(doc, ops, label, game);
-        let changed = doc.content_stamp() != before;
-        if watch_pose && changed {
-            crate::app::audio::scene::pose_document_edited(&self.egui_ctx, kit_id, tag_key);
-        }
         if step == UndoStep::Own {
             doc.journal.end_edit_window();
         }
         // Per-edit outcomes: a draft whose value applied cleanly is marked
         // clean, while one the parser rejected keeps the text the user typed
         // instead of snapping back to the old value.
-        view.edit_buffers
-            .accept_successful_edits(tag_key, &applied.outcomes);
-        if applied.model_variants_changed
-            && let Some(preview) = view.caches.model_previews.get_mut(tag_key)
-        {
-            preview.invalidate_load();
-        }
-        if changed && game == Some(blam_tags::game::GameId::Halo3Odst) {
-            self.record_scenario_commit(kit_index, |key| key == tag_key);
-        }
+        self.views[kit_id].edit_buffers.accept_successful_edits(tag_key, &applied.outcomes);
         if let Some(status) = &applied.status {
             self.model.info(status.clone());
         }
@@ -152,7 +176,7 @@ mod tests {
     fn undo_steps(app: &mut Baboon) -> usize {
         let doc = app.model.kits[0].parsed_tags.get_mut(KEY).unwrap();
         let mut steps = 0;
-        while doc.journal_undo().is_some() {
+        while doc.step(false, |_| Err(String::new())).is_some() {
             steps += 1;
         }
         steps

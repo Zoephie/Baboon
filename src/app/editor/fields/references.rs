@@ -1,6 +1,8 @@
 //! Tag-reference rows, validation, and path selection.
 
 use super::*;
+use crate::app::browser::{HOVER_THUMBNAIL_EDGE, ThumbnailKind};
+use crate::core::source::store::tag_key;
 use crate::core::tag_path_completion::Wanted;
 use std::borrow::Cow;
 
@@ -242,9 +244,9 @@ pub(in crate::app) fn reference_target_missing(
 }
 
 /// Resolve the current contents of a tag-reference input to the source entry
-/// understood by the shared asynchronous thumbnail service. This deliberately
-/// accepts the live draft rather than only the committed tag value, so a pasted
-/// or typed bitmap reference begins previewing as soon as it becomes valid.
+/// the hover preview is asked for. This deliberately accepts the live draft
+/// rather than only the committed tag value, so a pasted or typed bitmap
+/// reference begins previewing as soon as it becomes valid.
 pub(super) fn bitmap_reference_hover_entry(
     entries: Option<&[TagEntry]>,
     tags_root: Option<&Path>,
@@ -277,9 +279,8 @@ pub(super) fn bitmap_reference_hover_entry(
 
     let root = tags_root?;
     let path = blam_tags::paths::resolve_tag_path(root, &rel_path, "bitmap");
-    // Spelled as the folder scan spells the file, so a reference in another
-    // letter case finds the thumbnail cached under the scan's key rather than
-    // loading it again under a second one.
+    // Spelled as the folder scan spells the file, whatever letter case the
+    // reference is in: the name the preview shows.
     if let Some(names) = names
         && let Ok(Some(entry)) = crate::core::source::loose_file_entry(root, &path, names)
     {
@@ -311,9 +312,8 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     let id = edit.widget_id(("tag_ref", &buffer_key));
     let droppable = edit.can_edit(meta);
     let hierarchy = edit.group_hierarchy();
-    // A bitmap that is there shows itself in its icon's place, decoded off the
-    // UI thread and kept per kit (the shader editors' thumbnail). Asked for
-    // before the draft borrows the buffers.
+    // A bitmap that is there shows itself in its icon's place, the picture the
+    // shader editors show. Asked for before the draft borrows the buffers.
     let bitmap_group = u32::from_be_bytes(*b"bitm");
     let thumbnail = target
         .filter(|(group, rel)| {
@@ -487,7 +487,11 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     &draft.text,
                     if draft.changed { None } else { target },
                 )
-                && let Some(crate::app::browser::CachedThumbnail::Ready(texture)) = bitmap_hover_texture(ui, &entry)
+                && let Some(tags) = edit.tags
+                && let Some(texture) = edit
+                    .thumbnails
+                    .get(tags, &tag_key(tags, &entry), ThumbnailKind::Bitmap, HOVER_THUMBNAIL_EDGE)
+                    .texture()
             {
                 paint_bitmap_hover_preview(ui, &value_response, &texture, &entry.display_path);
             }
@@ -1533,7 +1537,7 @@ mod tests {
 
     /// A bitmap reference shows the bitmap in its icon's place once the
     /// worker has decoded it, in the regular field rows as in the shader
-    /// editors: a Halo CE kit bitmap, which only the classic loader reads.
+    /// editors: a Halo CE kit bitmap, which has no layout of its own.
     /// Needs a Halo CE kit's `tags` folder in `BLAM_TEST_HCEEK`.
     #[test]
     fn a_bitmap_reference_row_paints_its_thumbnail() {
@@ -1549,6 +1553,13 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_global_style(foundation_style());
         egui_extras::install_image_loaders(&ctx);
+        let source = TagSource::LooseFolder {
+            root: tags.clone(),
+            game: Some(GameId::HaloCe),
+            definitions_root: definitions_root.clone(),
+        };
+        let kit = crate::core::source::store::tag_kit(&source, &definitions_root);
+        let thumbnails = crate::app::browser::Thumbnails::new(&ctx);
         let started = std::time::Instant::now();
         let mut painted = false;
         let mut thumbnail = None;
@@ -1559,6 +1570,8 @@ mod tests {
             edit.names = Some(&names);
             edit.tags_root = Some(tags.as_path());
             edit.definitions_root = Some(definitions_root.as_path());
+            edit.tags = Some(&kit);
+            edit.thumbnails = &thumbnails;
             let mut output = crate::app::run_ui_test(&ctx, egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1100.0, 200.0))),
                 ..Default::default()
@@ -1820,8 +1833,8 @@ mod tests {
         ));
     }
 
-    /// A reference in another letter case resolves to the key the folder
-    /// scan gives the file, so its thumbnail is cached once.
+    /// A reference in another letter case resolves to the entry the folder
+    /// scan makes of the file.
     #[test]
     fn bitmap_hover_takes_the_scans_key_for_a_reference_in_another_case() {
         let kit = crate::app::loose_fixture::LooseKit::new("bitmap-hover-case", "halo3_mcc");

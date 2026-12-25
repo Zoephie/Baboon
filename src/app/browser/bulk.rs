@@ -1,9 +1,13 @@
 //! Selection actions: one preflight, one review, one rollback journal per job.
 use super::*;
+use crate::app::documents::changes::ChangedTag;
+use crate::app::documents::commit::written_changes;
 use crate::app::references::dependency_entry_reference_path;
 use crate::app::shell::{FolderRefactorFinished, FolderRefactorUiState, WorkerMessage};
 use crate::app::tag_ops::{folder_merge_ops, folder_merge_review as review};
 use crate::core::{folder_merge as disk, recovery};
+use blam_sim::tag_files::TagKit;
+use blam_tags::ChangeCause;
 
 #[derive(Clone)]
 pub(in crate::app) struct BulkRequest {
@@ -64,6 +68,10 @@ pub(in crate::app) struct BulkOutcome {
     pub completed: Vec<String>,
     pub deleted: Vec<String>,
     pub deleted_folders: Vec<PathBuf>,
+    /// The deleted files' tags, for everything that shows or keeps something
+    /// made from them. What a move or a copy wrote is reported where its
+    /// result is installed, as for every other folder job.
+    pub changes: Vec<ChangedTag>,
     pub renamed: bool,
     /// What went with a selected folder, for a copy, which has no review to
     /// say it in.
@@ -344,6 +352,7 @@ impl Baboon {
         let index = source.reverse_dependencies.clone();
         let names = self.model.names().clone();
         let game = source.game;
+        let tags = source.tags.clone();
         let context = self.new_merge_context();
         let reviewed = match (&request.action, &destination) {
             (BulkAction::Delete, _) => Some(review::ItemsAction::Delete),
@@ -394,7 +403,7 @@ impl Baboon {
             move || WorkerMessage::BrowserBulkFinished {
                 stamp,
                 result: run_files(
-                    BulkJob { root: &root, names: &names, game, context: &context, tx: &tx },
+                    BulkJob { root: &root, names: &names, game, tags: &tags, context: &context, tx: &tx },
                     &paths,
                     destination.as_deref(),
                     request,
@@ -420,8 +429,14 @@ impl Baboon {
         let Some(index) = self.model.resolve_stamp(stamp) else {
             // The kit was closed or reloaded while the job ran. The work on disk
             // is done (or failed), and the user still needs to hear which: the
-            // folder refactor handler reports both for a stale stamp.
-            self.handle_folder_refactor_finished(stamp, result.map(|outcome| outcome.done), ctx);
+            // folder refactor handler reports both for a stale stamp. A kit that
+            // is still there still shows what was made from the deleted tags, and
+            // its folder watch passes over files a job already accounted for.
+            let done = result.map(|mut outcome| {
+                outcome.done.changes.extend(outcome.changes);
+                outcome.done
+            });
+            self.handle_folder_refactor_finished(stamp, done, ctx);
             return;
         };
         let outcome = match result {
@@ -475,7 +490,10 @@ impl Baboon {
             self.model.info(format!("{} {note}", self.model.status));
         }
         self.refresh_favorite_entries_for(index);
-        self.model.kits[index].field_index.invalidate();
+        for key in &outcome.deleted {
+            self.model.kits[index].forget_tag_row(key);
+        }
+        self.queue_changes(kit, outcome.changes);
         if let Some(pane) = self.views[kit].browser.folder_browsers.get_mut(&pane) {
             if let Some(map) = rename_map {
                 let remap = |key: String| map.get(&key).cloned().unwrap_or(key);
@@ -522,13 +540,14 @@ struct KnownEntries {
 }
 
 /// What every step of one bulk delete, move or copy works in: the kit's
-/// tags folder, its names and game, the job's merge context (control,
+/// tags folder, its names, game and tags, the job's merge context (control,
 /// data folder) and where it reports.
 #[derive(Clone, Copy)]
 struct BulkJob<'a> {
     root: &'a Path,
     names: &'a TagNameIndex,
     game: Option<GameId>,
+    tags: &'a TagKit,
     context: &'a folder_merge_ops::MergeContext,
     tx: &'a Sender<WorkerMessage>,
 }
@@ -542,7 +561,7 @@ fn run_files(
     mut index: Option<TagDependencies>,
     note: Option<String>,
 ) -> Result<BulkOutcome, String> {
-    let BulkJob { root, names, game, context, tx } = job;
+    let BulkJob { root, names, game, context, tx, .. } = job;
     let KnownEntries { entries: mut previous, complete } = known;
     let moving = request.action == BulkAction::Move;
     let mut roots = Vec::new();
@@ -590,9 +609,11 @@ fn run_files(
     // re-reads the kit, and a tag that appeared in a selected folder
     // meanwhile is removed too, so it must be cleaned up after too.
     let mut deleted = Vec::new();
+    let mut changes = Vec::new();
     let done = if request.action == BulkAction::Delete {
-        let (done, removed) = delete_files(job, paths, previous, index)?;
+        let (done, removed, reported) = delete_files(job, paths, previous, index)?;
         deleted = removed;
+        changes = reported;
         done
     } else if roots.is_empty() {
         return Err("All selected items are already at the destination; no files changed".into());
@@ -663,6 +684,7 @@ fn run_files(
         note,
         completed,
         deleted,
+        changes,
         deleted_folders: if request.action == BulkAction::Delete {
             folder_roots
                 .iter()
@@ -792,7 +814,7 @@ fn delete_review(
     let by_path = entries_by_path(entries);
     let entry_at = |path: &Path| by_path.get(path).copied();
     let selected = selection_rows(root, roots, entries);
-    let mut referrer_keys = HashSet::new();
+    let mut referrer_keys: HashSet<&str> = HashSet::new();
     let (mut tags, mut files) = (0, 0);
     for (path, info) in snapshot {
         if info.directory {
@@ -808,12 +830,12 @@ fn delete_review(
             index
                 .dependents_for(entry.group_tag, &target)
                 .iter()
-                .filter(|key| !deleting.contains(*key)),
+                .filter(|&key| !deleting.contains(key)),
         );
     }
     let mut referrers: Vec<_> = entries
         .iter()
-        .filter(|entry| referrer_keys.contains(&entry.key))
+        .filter(|entry| referrer_keys.contains(entry.key.as_str()))
         .map(|entry| (entry.display_path.clone(), entry.group_tag))
         .collect();
     referrers.sort_by_cached_key(|(path, _)| crate::core::source::natural_key(path));
@@ -835,13 +857,16 @@ fn delete_review(
     }
 }
 
+/// Review and delete the items at `paths`. Returns the kit without them, the
+/// keys of the tags that went, and what their files' going means to whoever
+/// made something from them.
 fn delete_files(
     job: BulkJob,
     paths: &[(String, PathBuf)],
     mut previous: Arc<Vec<TagEntry>>,
     index: Option<TagDependencies>,
-) -> Result<(FolderRefactorFinished, Vec<String>), String> {
-    let BulkJob { root, names, game, context, tx } = job;
+) -> Result<(FolderRefactorFinished, Vec<String>, Vec<ChangedTag>), String> {
+    let BulkJob { root, names, game, tags: kit_tags, context, tx } = job;
     use crate::app::tag_ops::refactor;
     let source = TagSource::LooseFolder {
         root: root.to_owned(),
@@ -1015,6 +1040,14 @@ fn delete_files(
             Err(error) => return Err(transaction.rollback(&error)),
         };
         transaction.commit();
+        // Asked of every file, not of the entries: whether one is a tag the
+        // kit knows by another spelling is the kit's to say.
+        let gone: Vec<PathBuf> = snapshot
+            .iter()
+            .filter(|(_, info)| !info.directory)
+            .map(|(path, _)| path.clone())
+            .collect();
+        let reported = written_changes(kit_tags, &gone, ChangeCause::Delete);
         for key in &deleting {
             index.clear_tag(key);
             changes.removed.push(key.clone());
@@ -1034,11 +1067,13 @@ fn delete_files(
                 all_entries,
                 reverse_dependencies: Some(index),
                 old_to_new_keys: HashMap::new(),
+                changes: Vec::new(),
                 moved: false,
                 moved_folder: None,
                 moved_folders: Vec::new(),
             },
             removed,
+            reported,
         ));
     }
 }
@@ -1128,7 +1163,7 @@ mod tests {
             action,
         };
         let result = run_files(
-            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: Some(kit.game_id()), context: &context(kit), tx: &tx },
+            BulkJob { root: &kit.root, names: &kit.names(), game: Some(kit.game_id()), tags: &kit.source().tags, context: &context(kit), tx: &tx },
             paths,
             destination,
             request,
@@ -1353,6 +1388,12 @@ mod tests {
         let outcome = run(&kit, &paths, BulkAction::Delete, true).unwrap();
         assert_eq!(outcome.deleted.len(), 2);
         assert_eq!(outcome.completed.len(), 3);
+        // Pages, previews and thumbnails made from the two tags are told.
+        assert!(outcome.done.changes.is_empty(), "only the bulk handler reports deletes");
+        assert_eq!(outcome.changes.len(), 2, "{:?}", outcome.changes);
+        assert!(outcome.changes.iter().all(|changed| {
+            changed.change.cause == ChangeCause::Delete && matches!(changed.change.to, blam_tags::TagVersion::Missing)
+        }));
         let batches: Vec<_> = std::fs::read_dir(kit.base.join("recovery"))
             .unwrap()
             .map(|item| item.unwrap().path())
@@ -1646,7 +1687,7 @@ mod tests {
         app.dialogs.close::<BulkPrompt>();
         // An index refresh while the prompt was up moves the generation of
         // the same workspace; Continue still opens them.
-        app.model.kits[0].generation += 1;
+        app.model.kits[0].entries_changed();
         app.run_browser_bulk(request, true, &ctx);
         assert_eq!(app.model.kits[0].open_tabs.len(), 10);
         app.begin_browser_bulk("test".into(), keys, BulkAction::Open, &ctx);
@@ -1755,6 +1796,7 @@ mod tests {
         let mut app = app();
         kit.install_indexed(&mut app);
         let key = kit.key("from/a.render_model");
+        let generation = app.model.kits[0].generation;
         app.handle_browser_action(
             BrowserAction::DropItems {
                 pane: "test".into(),
@@ -1782,6 +1824,7 @@ mod tests {
         });
         assert!(kit.path("from/a.render_model").exists());
         assert!(!kit.path("dest/a.render_model").exists());
+        assert_eq!(app.model.kits[0].generation, generation);
     }
 
     #[test]
@@ -1839,7 +1882,7 @@ mod tests {
         let mut app = app();
         kit.install(&mut app);
         let stamp = app.model.kit_stamp();
-        app.model.kits[0].generation += 1;
+        app.model.kits[0].entries_changed();
         let error = "Files kept changing while they were read. Nothing was deleted.";
         app.handle_browser_bulk_finished(stamp, Err(error.to_owned()), &ctx());
         assert_eq!(app.model.status, error);

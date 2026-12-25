@@ -242,8 +242,7 @@ fn paint_loading_art(ui: &Ui, rect: egui::Rect, include_background: bool) {
         .rotate(-angle, center)
         .paint_at(ui, rect);
 
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(16));
+    pace(ui.ctx(), Pace::Decoration);
 }
 
 fn paint_loading_spinner(ui: &mut Ui, size: f32) {

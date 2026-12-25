@@ -1707,7 +1707,7 @@ mod tests {
                             ..Default::default()
                         },
                         |_| {
-                            let cx = Ctx::new(&app.model, &ctx, &app.commands, &jobs);
+                            let cx = Ctx::new(&app.model, &ctx, &app.commands, &jobs, &app.thumbnails);
                             draft.show(&cx, &reads);
                         },
                     );
@@ -1949,7 +1949,7 @@ mod tests {
             },
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    let cx = Ctx::new(&app.model, ctx, &app.commands, &jobs);
+                    let cx = Ctx::new(&app.model, ctx, &app.commands, &jobs, &app.thumbnails);
                     let area = ui.scope_id();
                     let kit = shortcut_kit_key(&app.model, 0);
                     for key in shortcut_keys(&app.model.prefs, "workspace:0") {

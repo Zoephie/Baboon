@@ -1,13 +1,18 @@
-//! The viewport's gesture machine: one frame of pointer, key and wheel
-//! input in, what the user asked for out. Owned by P1-B.
+//! The viewports' gesture machine: one frame of pointer, key and wheel
+//! input in, what the user asked for out.
 //!
 //! Pure, so it is driven by [`FrameInput`] (read from egui's input state
 //! by [`FrameInput::read`]) and its state lives in the tab's
-//! [`super::ViewportState`]. The viewport ([`super::super::viewport`])
-//! applies the [`Gesture`]s it returns to the camera and turns the rest into
-//! intents for the selection and the tools.
+//! [`super::ViewportState`]. [`super::view_input`] applies the [`Gesture`]s
+//! it returns to the camera and turns the rest into intents for the
+//! selection and the tools.
 //!
-//! The rules (plan §2.2, §2.4):
+//! One machine for both tables ([`super::InputTable`]). Over an object a
+//! left-drag turns it, a middle-drag or a drag with Shift moves it, and a
+//! pinch zooms; its wheel is read by [`super::view_input`], which shares it
+//! with the page around the view.
+//!
+//! The rules of a level:
 //! - Look: right-drag past [`DRAG_THRESHOLD`] (under it, a right-click is
 //!   the context menu); Alt/Option+left-drag; Space held (the cursor is
 //!   grabbed, motion looks) unless the tool claims Space; left-drag in Look
@@ -19,14 +24,16 @@
 //! - A Line wheel scales the speed; a Point scroll (a trackpad) dollies and
 //!   strafes; a pinch or Cmd/Ctrl+scroll dollies; Alt/Option+scroll is speed.
 //! - A Shift tap (down and up inside [`TAP_SECONDS`] with nothing else in
-//!   between) steps the speed; an F tap frames the selection.
+//!   between) steps the speed.
 
 use eframe::egui::{self, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Vec2};
 
 use super::bindings::{
     Action, DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_SECONDS, DRAG_THRESHOLD, HistoryStep, LOOK_HOLD, MOVE_BACK, MOVE_DOWN,
     MOVE_FORWARD, MOVE_KEYS, MOVE_LEFT, MOVE_RIGHT, MOVE_UP, POINTS_PER_LINE, Platform, TAP_SECONDS, action_for,
+    object_action_for,
 };
+use super::InputTable;
 use blam_sim::camera::flying_camera::FlyInput;
 use crate::app::model_preview::next::host::toolbar::ToolMode;
 
@@ -85,9 +92,9 @@ pub fn is_modifier_key(key: Key) -> bool {
     )
 }
 
-/// How the user wants scrolling read (a preference, §2.2): by the event's
-/// unit and source, or always one way. Whether every mouse reports Line on
-/// macOS and Windows is checked by hand (plan P5); this is the fallback.
+/// How the user wants scrolling over a level read (a preference): by the
+/// event's unit and source, or always one way, for a mouse that reports
+/// itself as a trackpad.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScrollMeaning {
     #[default]
@@ -230,6 +237,11 @@ pub enum PressKind {
     Select,
     /// Left button in a tool's mode: the tool's click or drag.
     Tool,
+    /// Left button over an object: a drag turns it, or moves it while Shift
+    /// is held.
+    Turn,
+    /// Middle button over an object: a drag moves it.
+    Pan,
 }
 
 impl PressKind {
@@ -259,7 +271,7 @@ pub enum WheelAction {
     Dolly { forward: f32, right: f32 },
 }
 
-/// Read one wheel event (§2.2).
+/// Read one wheel event over a level.
 pub fn classify_wheel(event: &WheelEvent, meaning: ScrollMeaning) -> WheelAction {
     let lines = matches!(event.unit, MouseWheelUnit::Line | MouseWheelUnit::Page);
     let points = |v: f32| if lines { v * POINTS_PER_LINE } else { v };
@@ -298,6 +310,10 @@ pub fn classify_wheel(event: &WheelEvent, meaning: ScrollMeaning) -> WheelAction
 pub enum Gesture {
     /// Look by this many points of motion (x right, y down).
     Look(Vec2),
+    /// Turn the object by this many points of a drag.
+    Turn(Vec2),
+    /// Move the object by this many points of a drag.
+    Pan(Vec2),
     /// The held movement keys.
     Fly(FlyInput),
     /// A left-click (or one in a tool's mode); `double` when it closes a
@@ -335,10 +351,11 @@ pub struct Gestures {
 /// What the viewport tells the machine about the frame beyond its input.
 #[derive(Clone, Copy, Debug)]
 pub struct Situation {
+    pub table: InputTable,
     pub platform: Platform,
     pub mode: ToolMode,
-    /// The active tool gives Space a meaning of its own (CE Place: create;
-    /// cluster paint: apply; camera points: set), so Space does not look.
+    /// The active tool gives Space a meaning of its own (CE Place: create),
+    /// so Space does not look.
     pub space_claimed: bool,
     pub scroll: ScrollMeaning,
 }
@@ -352,7 +369,7 @@ impl Gestures {
             match press.kind {
                 PressKind::Select | PressKind::Tool => self.press = None,
                 PressKind::LookMode | PressKind::Secondary => press.kind = PressKind::AltLook,
-                PressKind::AltLook | PressKind::Middle => {}
+                PressKind::AltLook | PressKind::Middle | PressKind::Turn | PressKind::Pan => {}
             }
         }
     }
@@ -369,6 +386,13 @@ impl Gestures {
         let keyboard = input.keyboard_free && (input.over || self.busy());
         self.buttons(input, situation, &mut out);
         self.motion(input, &mut out);
+        if situation.table == InputTable::Object {
+            if keyboard {
+                object_keys(input, situation.platform, &mut out);
+            }
+            pinch(input, &mut out);
+            return out;
+        }
         if keyboard {
             self.keys(input, situation, &mut out);
         } else if self.space_look {
@@ -390,10 +414,8 @@ impl Gestures {
             for event in &input.wheel {
                 out.push(Gesture::Wheel(classify_wheel(event, situation.scroll)));
             }
-            if input.zoom != 1.0 && input.zoom > 0.0 {
-                out.push(Gesture::Pinch(input.zoom));
-            }
         }
+        pinch(input, &mut out);
         self.taps(input, keyboard, &mut out);
         if keyboard {
             // On macOS Cmd+W closes and Cmd+S saves: the app takes the
@@ -436,6 +458,15 @@ impl Gestures {
         if !over || self.press.is_some() {
             return;
         }
+        if situation.table == InputTable::Object {
+            let kind = match event.button {
+                PointerButton::Primary => PressKind::Turn,
+                PointerButton::Middle => PressKind::Pan,
+                PointerButton::Secondary | PointerButton::Extra1 | PointerButton::Extra2 => return,
+            };
+            self.press = Some(Press { button: event.button, kind, origin: event.pos, modifiers: event.modifiers, dragging: false });
+            return;
+        }
         // On macOS, Ctrl+click is the secondary click (the platform's rule).
         let mac_secondary = situation.platform == Platform::MacOs && event.modifiers.ctrl;
         let kind = match event.button {
@@ -454,7 +485,7 @@ impl Gestures {
             PointerButton::Primary => match situation.mode {
                 ToolMode::Look => PressKind::LookMode,
                 ToolMode::Select => PressKind::Select,
-                _ => PressKind::Tool,
+                ToolMode::Move | ToolMode::Rotate | ToolMode::Scale | ToolMode::Place | ToolMode::Paint | ToolMode::Ruler => PressKind::Tool,
             },
         };
         self.press = Some(Press {
@@ -486,7 +517,7 @@ impl Gestures {
                 self.last_click = if double { None } else { Some((time, event.pos)) };
                 out.push(Gesture::Click { pos: event.pos, modifiers: press.modifiers, kind: press.kind, double });
             }
-            PressKind::AltLook | PressKind::Middle => {}
+            PressKind::AltLook | PressKind::Middle | PressKind::Turn | PressKind::Pan => {}
         }
     }
 
@@ -502,6 +533,12 @@ impl Gestures {
         if press.kind.looks() {
             if input.pointer_delta != Vec2::ZERO {
                 out.push(Gesture::Look(input.pointer_delta));
+            }
+        } else if matches!(press.kind, PressKind::Turn | PressKind::Pan) {
+            if input.pointer_delta != Vec2::ZERO {
+                // Shift may be pressed or let go in the middle of a drag.
+                let moves = press.kind == PressKind::Pan || input.modifiers.shift;
+                out.push(if moves { Gesture::Pan(input.pointer_delta) } else { Gesture::Turn(input.pointer_delta) });
             }
         } else if input.pointer_delta != Vec2::ZERO || !input.buttons.is_empty() {
             out.push(Gesture::Drag { kind: press.kind, origin: press.origin, pos, modifiers: press.modifiers, finished: false });
@@ -581,12 +618,30 @@ impl Gestures {
     }
 }
 
+/// A pinch over the view: only the platform's own, read from its events.
+/// egui's `zoom_delta` also holds Cmd or Ctrl with the wheel, which both
+/// tables read as a wheel already.
+fn pinch(input: &FrameInput, out: &mut Vec<Gesture>) {
+    if input.over && input.zoom != 1.0 && input.zoom > 0.0 {
+        out.push(Gesture::Pinch(input.zoom));
+    }
+}
+
+/// The keys an object's view answers.
+fn object_keys(input: &FrameInput, platform: Platform, out: &mut Vec<Gesture>) {
+    for event in input.keys.iter().filter(|event| event.pressed && !event.repeat) {
+        if let Some(action) = object_action_for(event.key, event.modifiers, platform) {
+            out.push(Gesture::Key(action));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn situation() -> Situation {
-        Situation { platform: Platform::Other, mode: ToolMode::Select, space_claimed: false, scroll: ScrollMeaning::Auto }
+        Situation { table: InputTable::Level, platform: Platform::Other, mode: ToolMode::Select, space_claimed: false, scroll: ScrollMeaning::Auto }
     }
 
     fn frame(time: f64) -> FrameInput {
@@ -695,6 +750,36 @@ mod tests {
             } else {
                 assert!(out.is_empty(), "a box or tool drag cannot start on stale rows");
             }
+        }
+    }
+
+    /// Over an object a drag turns it, Shift or the middle button moves it,
+    /// Shift counting while the drag lasts, and no click, look or flight
+    /// comes of it.
+    #[test]
+    fn an_object_turns_and_moves_and_never_flies() {
+        let situation = Situation { table: InputTable::Object, ..situation() };
+        let shift = Modifiers { shift: true, ..Modifiers::NONE };
+        let delta = Vec2::new(12.0, -3.0);
+        for (button, modifiers, expected) in [
+            (PointerButton::Primary, Modifiers::NONE, Some(Gesture::Turn(delta))),
+            (PointerButton::Primary, shift, Some(Gesture::Pan(delta))),
+            (PointerButton::Middle, Modifiers::NONE, Some(Gesture::Pan(delta))),
+            (PointerButton::Secondary, Modifiers::NONE, None),
+        ] {
+            let mut gestures = Gestures::default();
+            let mut press = frame(0.0);
+            press.buttons = vec![ButtonEvent { button, pos: Pos2::new(100.0, 100.0), pressed: true, modifiers: Modifiers::NONE }];
+            press.buttons_down[button_index(button)] = true;
+            press.held = vec![Key::W, Key::Space];
+            press.keys = vec![KeyEvent { key: Key::Space, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+            assert!(gestures.step(&press, situation).is_empty(), "{button:?}");
+            let mut moved = frame(0.05);
+            moved.buttons_down[button_index(button)] = true;
+            moved.pointer = Some(Pos2::new(112.0, 97.0));
+            moved.pointer_delta = delta;
+            moved.modifiers = modifiers;
+            assert_eq!(gestures.step(&moved, situation), expected.into_iter().collect::<Vec<_>>(), "{button:?} {modifiers:?}");
         }
     }
 

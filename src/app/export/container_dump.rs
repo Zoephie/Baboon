@@ -29,6 +29,27 @@ pub(in crate::app) struct ContainerDumpReport {
 /// How many individual failures the report quotes before it just counts them.
 const REPORTED_FAILURES: usize = 20;
 
+#[derive(Default)]
+struct DumpFailures {
+    count: usize,
+    examples: Vec<String>,
+}
+
+impl DumpFailures {
+    fn record(&mut self, describe: impl FnOnce() -> String) {
+        self.count += 1;
+        if self.examples.len() < REPORTED_FAILURES {
+            self.examples.push(describe());
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.count += other.count;
+        let remaining = REPORTED_FAILURES - self.examples.len();
+        self.examples.extend(other.examples.into_iter().take(remaining));
+    }
+}
+
 /// Write every tag the game's own packs ship into `output`, laid out like an
 /// editing kit.
 ///
@@ -75,13 +96,13 @@ pub(in crate::app) fn dump_shipped_container_tags(
 
     progress(0, total);
 
-    let mut failures: Vec<String> = std::thread::scope(|scope| {
+    let failures = std::thread::scope(|scope| {
         let handles: Vec<_> = targets
             .chunks(chunk_size)
             .map(|chunk| {
                 let (done, written, skipped, bytes) = (&done, &written, &skipped, &bytes);
                 scope.spawn(move || {
-                    let mut failures = Vec::new();
+                    let mut failures = DumpFailures::default();
                     for entry in chunk {
                         if cancel.load(Ordering::Relaxed) {
                             break;
@@ -94,7 +115,7 @@ pub(in crate::app) fn dump_shipped_container_tags(
                             Ok(None) => {
                                 skipped.fetch_add(1, Ordering::Relaxed);
                             }
-                            Err(error) => failures.push(format!("{}: {error}", entry.display_path)),
+                            Err(error) => failures.record(|| format!("{}: {error}", entry.display_path)),
                         }
                         // One message per tag would be tens of thousands of
                         // repaints for a bar that moves less than a pixel.
@@ -109,23 +130,25 @@ pub(in crate::app) fn dump_shipped_container_tags(
             .collect();
         // Each tag's panic is caught where it is written, so a join error is
         // a crash outside one; it is still a failure, never a silent loss.
-        handles
-            .into_iter()
-            .flat_map(|handle| {
-                handle.join().unwrap_or_else(|panic| {
-                    vec![format!(
+        let mut failures = DumpFailures::default();
+        for handle in handles {
+            match handle.join() {
+                Ok(worker_failures) => failures.merge(worker_failures),
+                Err(panic) => failures.record(|| {
+                    format!(
                         "an extraction worker crashed: {}",
-                        crate::app::shell::worker::panic_detail(panic.as_ref())
-                    )]
-                })
-            })
-            .collect()
+                        blam_render::main::load_pool::panic_detail(panic.as_ref())
+                    )
+                }),
+            }
+        }
+        failures
     });
 
     let cancelled = cancel.load(Ordering::Relaxed);
     let written = written.load(Ordering::Relaxed);
     let skipped = skipped.load(Ordering::Relaxed);
-    let failed = failures.len();
+    let failed = failures.count;
     progress(done.load(Ordering::Relaxed), total);
 
     // Only a run that got nowhere is an error. A partial one has files on disk
@@ -134,23 +157,17 @@ pub(in crate::app) fn dump_shipped_container_tags(
     if written == 0 && failed > 0 {
         anyhow::bail!(
             "failed to extract any tag: {}",
-            failures
-                .iter()
-                .take(3)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("; ")
+            failures.examples[..failures.examples.len().min(3)].join("; ")
         );
     }
 
-    failures.truncate(REPORTED_FAILURES);
     Ok(ContainerDumpReport {
         written,
         skipped,
         failed,
         bytes: bytes.load(Ordering::Relaxed),
         cancelled,
-        failures,
+        failures: failures.examples,
     })
 }
 
@@ -161,7 +178,7 @@ fn catching_panics(write: impl FnOnce() -> anyhow::Result<Option<u64>>) -> anyho
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)).unwrap_or_else(|panic| {
         Err(anyhow::anyhow!(
             "reading it crashed: {}",
-            crate::app::shell::worker::panic_detail(panic.as_ref())
+            blam_render::main::load_pool::panic_detail(panic.as_ref())
         ))
     })
 }
@@ -182,17 +199,34 @@ fn write_shipped_entry(
     let relative = contained_path(&entry.display_path)
         .map_err(|refused| anyhow::anyhow!("no usable file name: {refused}"))?;
     let path = output.join(relative);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    fs::write(&path, &bytes).with_context(|| format!("failed to write {}", path.display()))?;
+    // A whole install is tens of thousands of files, too many to wait for the
+    // disk after each, and they can be extracted again.
+    crate::core::fs_atomic::write_atomic_unsynced(&path, &bytes)
+        .with_context(|| format!("failed to write {}", path.display()))?;
     Ok(Some(bytes.len() as u64))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_examples_are_bounded_without_losing_counts_or_order() {
+        let mut first = DumpFailures::default();
+        let mut second = DumpFailures::default();
+        first.record(|| "first".to_owned());
+        for index in 0..REPORTED_FAILURES {
+            second.record(|| format!("second {index}"));
+        }
+        second.record(|| panic!("no need to format another example"));
+        first.merge(second);
+
+        assert_eq!(first.count, REPORTED_FAILURES + 2);
+        assert_eq!(first.examples.len(), REPORTED_FAILURES);
+        assert_eq!(first.examples[0], "first");
+        assert_eq!(first.examples[1], "second 0");
+        assert_eq!(first.examples.last().unwrap(), &format!("second {}", REPORTED_FAILURES - 2));
+    }
 
     /// A tag whose read panics is one failure with the panic in it, and the
     /// writes after it in the same worker still run.

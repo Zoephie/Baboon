@@ -823,7 +823,7 @@ impl Baboon {
                         // Borrowed, not copied out per pane per frame: what the
                         // caches need is read from the kit's entry in place.
                         let def_docs = self.def_docs_for_group(kit_index, group_tag);
-                        let ce_sound = self.ce_sound_binding_for_key(kit_index, &key);
+                        let ce_sound = self.ce_sound_binding_for_key(kit_index, &key, ctx);
                         inputs
                             .tags
                             .insert((kit_id, key), TagPaneCaches { def_docs, ce_sound });

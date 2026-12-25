@@ -420,26 +420,6 @@ pub(super) fn h2_template_reference_ops(path: &str, input: &str) -> DeferredOps 
     }
 }
 
-pub(in crate::app::editor::shader) fn h2_template_parameter_names(root: TagStruct<'_>) -> Vec<String> {
-    let mut names = Vec::new();
-    if let Some(categories) = root.field("categories").and_then(|field| field.as_block()) {
-        for category in categories.iter() {
-            if let Some(parameters) = category
-                .field("parameters")
-                .and_then(|field| field.as_block())
-            {
-                for parameter in parameters.iter() {
-                    let name = h2_template_parameter_name(parameter);
-                    if !name.is_empty() {
-                        names.push(name);
-                    }
-                }
-            }
-        }
-    }
-    names
-}
-
 pub(super) fn h2_template_value_input(field: &str, input: &str) -> String {
     if field == "bitmap"
         && !input.eq_ignore_ascii_case("none")

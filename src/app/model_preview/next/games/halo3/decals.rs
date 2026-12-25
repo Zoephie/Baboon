@@ -86,7 +86,10 @@ mod tests {
         assert_eq!((opaque.color, opaque.alpha), (wgpu::BlendComponent::REPLACE, TO_CONSTANT));
         assert_eq!(decal_state(AlphaBlendMode::Opaque, DecalPass::PostAlbedo, false).blend[0], BlendKey::NONE);
         assert_eq!(decal_state(AlphaBlendMode::Opaque, DecalPass::PostStaticLighting, true).blend[0], BlendKey::NONE);
-        assert_eq!(specular_blend_constant(0.5), [128.0 / 255.0; 4]);
+        // The multiplier's byte is truncated: a half is 127, not 128.
+        for (multiplier, byte) in [(0.0, 0.0), (0.5, 127.0), (0.999, 254.0), (1.0, 255.0), (2.0, 255.0)] {
+            assert_eq!(specular_blend_constant(multiplier), [byte / 255.0; 4], "a multiplier of {multiplier}");
+        }
         // Bump: the normal target only, alpha blended.
         let bump = decal_bump_state();
         assert_eq!(bump.write_mask, [0, wgpu::ColorWrites::ALL.bits() as u8, 0, 0]);
@@ -155,7 +158,7 @@ mod tests {
             decal_index: index,
             bsp: 1,
             cluster,
-            hit_cluster: hit,
+            hit_cluster: hit.map(|cluster| blam_sim::structures::structure_bsp_constants::ClusterReference { bsp: 1, cluster }),
             vertices: vec![v(0.0, 0.0), v(0.0, 1.0), v(1.0, 0.0), v(1.0, 1.0)],
             indices: vec![0, 1, 2, 3],
             ..Default::default()
@@ -178,7 +181,9 @@ mod tests {
         let mut systems = RuntimeDecalInputs::default();
         systems.systems.insert("fx\\decals\\a".into(), system.clone());
         systems.systems.insert("missing".into(), system);
-        let decals = [decal("fx\\decals\\A", 0, 3, Some(4)), decal("fx\\decals\\a", 1, 5, None), decal("fx\\decals\\a", 0, 6, None), decal("missing", 0, 1, None), decal("none", 0, 1, None)];
+        let mut decals = [decal("fx\\decals\\A", 0, 3, Some(4)), decal("fx\\decals\\a", 1, 5, None), decal("fx\\decals\\a", 0, 6, None), decal("missing", 0, 1, None), decal("none", 0, 1, None)];
+        // Across a seam the collision's location owns both coordinates.
+        decals[0].bsp = 2;
         let mut scene = Scene::default();
         let mut materials = Materials { asked: Vec::new() };
         let targets = LayerTargets { albedo: vec![TargetRef::Frame(0), TargetRef::Frame(1)], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: TargetRef::Frame(2) };
@@ -186,7 +191,7 @@ mod tests {
         assert_eq!((out.meshes, out.instances), (3, 3));
         assert_eq!(scene.materials.len(), 2, "one material per (system, decal)");
         assert_eq!(materials.asked, vec![("fx\\decals\\A#0".to_owned(), Halo3Vertex::FlatWorld), ("fx\\decals\\a#1".to_owned(), Halo3Vertex::World), ("missing#0".to_owned(), Halo3Vertex::FlatWorld)]);
-        assert_eq!(scene.instances[0].cluster, Some((1, 4)), "the hit's cluster");
+        assert_eq!(scene.instances[0].cluster, Some((1, 4)), "the hit's BSP and cluster");
         assert_eq!(scene.instances[1].cluster, Some((1, 5)));
         assert_eq!(scene.instances[0].tags, DrawableTags::DECAL);
         assert_eq!(scene.instances[1].tags, DECAL_LIT);
@@ -432,7 +437,7 @@ mod tests {
 
     /// An object (green) behind a decal (red) that covers it. The object
     /// draws in the objects' albedo stencil with their value
-    /// (`materials::object_albedo_stencil`, `OBJECT_ALBEDO_STENCIL_VALUE`:
+    /// (`rasterizer_stipple_halo3::object_rendering_stencil`, `OBJECT_ALBEDO_STENCIL_VALUE`:
     /// MCC mode 16 with `0x20 + 31`), answered through the level's
     /// `ObjectEntries`. It sets bit 32, so the decal's `NOT_EQUAL 32` leaves
     /// the object green, as the game keeps decals off objects. The control
@@ -443,7 +448,7 @@ mod tests {
         use blam_render::decorators::decorators::DECORATOR_ENTRY;
         use blam_render::decorators::decorators::decorator_stage;
         use blam_render::render_methods::render_method_submit::OBJECT_ALBEDO_STENCIL_VALUE;
-        use blam_render::render_methods::render_method_submit::object_albedo_stencil;
+        use blam_render::rasterizer::rasterizer_stipple_halo3::object_rendering_stencil;
         use blam_render::render::render::gpu_test::boxed;
         use blam_render::render::render::gpu_test::clear_stage;
         use blam_render::render::render::gpu_test::dominant;
@@ -452,7 +457,7 @@ mod tests {
         use blam_render::render::render::gpu_test::gpu;
         use blam_render::render::render::gpu_test::placed;
         use blam_render::render::render::gpu_test::setup;
-        use blam_render::render::views::render_player_view::ObjectEntries;
+        use blam_render::render::views::render_player_view::{ObjectEntries, ObjectFadeStipple};
         use blam_render::render::render_plain as plain;
         use blam_render::render::render_plain::PlainMaterial;
         let Some(gpu) = gpu() else { return };
@@ -477,10 +482,10 @@ mod tests {
                 Arc::new(PlainMaterial::new([0.0, 1.0, 0.0, 1.0])),
                 VertexLayout::plain().id(),
                 DECORATOR_ENTRY,
-                PassState { write_mask: [all, 0, 0, 0], stencil: object_albedo_stencil(), ..PassState::opaque() },
+                PassState { write_mask: [all, 0, 0, 0], stencil: object_rendering_stencil(), ..PassState::opaque() },
                 plain::MATERIAL,
             );
-            let object = ObjectEntries { inner: Arc::new(WithReference { inner: object, reference }), sort_bias: 0.0, sky: false };
+            let object = ObjectEntries { inner: Arc::new(WithReference { inner: object, reference }), fade: ObjectFadeStipple::Dither, sky: false };
             let mut scene = Scene { materials: vec![MaterialEntry { passes: Arc::new(object) }], meshes: vec![boxed(MaterialId(0), 1.0)], ..Scene::default() };
             // Its front face at x 4, behind the decal at 2.9.
             scene.instances.push(placed(0, [5.0, 0.0, 0.0], DrawableTags::OBJECT));

@@ -1,10 +1,11 @@
 //! Per-document undo/redo journal, shared by tags and Chimp's packages.
 //!
 //! A step is the document's state as it stood before an edit
-//! ([`StepState`]): for a tag, the version of the tag itself, shared with
-//! the document until the edit copies it (`Arc::make_mut`), so taking a step
-//! costs nothing and an undo or redo is a swap; for a Chimp package, or a step
-//! read back from a recovery file, the bytes that restore it, decoded on use.
+//! ([`StepState`]): for a tag, the version of the tag itself, which shares
+//! every block the edit left alone with the versions around it, so a step
+//! costs what the edit changed and an undo or redo is a swap; for a Chimp
+//! package, or a step read back from a recovery file, the bytes that restore
+//! it, decoded on use.
 //! A step is captured immediately *before* a mutating edit batch is applied,
 //! so undo restores the exact pre-edit state regardless of which op kinds
 //! were in the batch.
@@ -15,7 +16,7 @@
 //! step, later frames are skipped until a frame with no edits closes the
 //! window.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use blam_tags::TagFile;
 
@@ -36,10 +37,17 @@ pub(crate) enum StepState {
 impl StepState {
     /// The tag this step restores: shared as it is for a [`Self::Tag`], parsed
     /// with `parse` from a [`Self::Bytes`].
+    #[cfg(test)]
     pub(crate) fn to_tag<E>(&self, parse: impl FnOnce(&[u8]) -> Result<TagFile, E>) -> Result<Arc<TagFile>, E> {
+        self.to_tag_shared(|bytes| parse(&bytes))
+    }
+
+    /// Let the parser share the snapshot's backing buffer without moving it
+    /// out of the journal before the parse succeeds.
+    pub(crate) fn to_tag_shared<E>(&self, parse: impl FnOnce(Arc<Vec<u8>>) -> Result<TagFile, E>) -> Result<Arc<TagFile>, E> {
         match self {
             Self::Tag(tag) => Ok(Arc::clone(tag)),
-            Self::Bytes(bytes) => parse(bytes).map(Arc::new),
+            Self::Bytes(bytes) => parse(Arc::clone(bytes)).map(Arc::new),
         }
     }
 
@@ -57,20 +65,75 @@ impl StepState {
     pub(crate) fn test_tag(&self) -> TagFile {
         match self {
             Self::Tag(tag) => TagFile::clone(tag),
-            Self::Bytes(bytes) => TagFile::read_from_bytes(bytes).expect("a test step parses"),
+            Self::Bytes(bytes) => TagFile::read_from_shared(Arc::clone(bytes)).expect("a test step parses"),
         }
     }
 }
 
-/// What a step works out about itself once, shared by every clone of it
-/// (the recovery project's captures hold clones).
+/// The most a tag step may retain in serialized form between captures.
+/// Even a full 64-step stack can then retain only 4 MiB of these encodings.
+const MAX_CACHED_ENCODING: usize = 64 * 1024;
+
+/// The step serialized successfully, but does not fit the caller's budget.
+#[derive(Debug)]
+pub(crate) struct StepOverBudget;
+
+fn fit_encoding(
+    bytes: Option<Arc<Vec<u8>>>, byte_budget: usize,
+) -> Result<Option<Arc<Vec<u8>>>, StepOverBudget> {
+    if bytes.as_ref().is_some_and(|bytes| bytes.len() > byte_budget) {
+        return Err(StepOverBudget);
+    }
+    Ok(bytes)
+}
+
+#[derive(Default)]
+struct LargeEncoding {
+    len: usize,
+    bytes: Weak<Vec<u8>>,
+}
+
+/// Shared by the journal and its captures. Large encodings are owned only by
+/// the captures using them; a small edit to a large shared tag must not pin
+/// another copy of the entire tag for the lifetime of the step.
 #[derive(Default)]
 struct StepCache {
-    /// A tag step's serialized bytes, once something that persists the step
-    /// asked for them; `None` inside when the tag cannot be serialized.
+    /// A small encoding, or `None` inside when the tag cannot be serialized.
     encoded: OnceLock<Option<Arc<Vec<u8>>>>,
-    /// A tag step's [`TagFile::heap_size`] data, for the journal's budget.
-    heap: OnceLock<usize>,
+    /// Reuse a large encoding while another capture has it, and remember its
+    /// length once the bytes are gone. The lock serializes attempts per step.
+    recent: Mutex<LargeEncoding>,
+}
+
+impl StepCache {
+    fn bytes(
+        &self, byte_budget: usize, encode: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Result<Option<Arc<Vec<u8>>>, StepOverBudget> {
+        if let Some(encoded) = self.encoded.get() {
+            return fit_encoding(encoded.clone(), byte_budget);
+        }
+        let mut recent = self.recent.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(encoded) = self.encoded.get() {
+            return fit_encoding(encoded.clone(), byte_budget);
+        }
+        // The tag is immutable, but the budget can change between captures.
+        if recent.len > byte_budget {
+            return Err(StepOverBudget);
+        }
+        if let Some(encoded) = recent.bytes.upgrade() {
+            return Ok(Some(encoded));
+        }
+        let encoded = encode().map(Arc::new);
+        match &encoded {
+            Some(bytes) if bytes.capacity() > MAX_CACHED_ENCODING => {
+                *recent = LargeEncoding { len: bytes.len(), bytes: Arc::downgrade(bytes) };
+            }
+            _ => {
+                let _ = self.encoded.set(encoded.clone());
+            }
+        }
+        fit_encoding(encoded, byte_budget)
+    }
 }
 
 /// One document state plus a human-readable label for the action.
@@ -98,6 +161,13 @@ pub(crate) struct Snapshot {
     /// unique: the step that held it left the stacks when it was undone.
     /// In memory only; a step read back from a recovery file has none.
     restores_as: Option<u64>,
+    /// The number of the document state this step restores
+    /// ([`JournalDocument::state_number`]): going back to the state gives the
+    /// document its old number back, so whoever read that state knows it
+    /// again. `None` for a Chimp package, and for a step read back from a
+    /// recovery file, whose number meant something in another process only:
+    /// the document takes a fresh one.
+    pub(super) document_state: Option<u64>,
 }
 
 /// The next snapshot id. Never reused within a process, and raised past every
@@ -111,7 +181,18 @@ impl Snapshot {
     }
 
     fn with_id(id: u64, state: StepState, label: String) -> Self {
-        Self { id, state, label, cache: Arc::default(), restores_as: None }
+        Self { id, state, label, cache: Arc::default(), restores_as: None, document_state: None }
+    }
+
+    /// `document` as it stands, or `None` when it cannot be captured. `id`
+    /// names the step; a fresh one without.
+    fn of(document: &impl JournalDocument, id: Option<u64>, label: String) -> Option<Self> {
+        let state = document.snapshot_state()?;
+        let step = match id {
+            Some(id) => Self::with_id(id, state, label),
+            None => Self::new(state, label),
+        };
+        Some(Self { document_state: document.state_number(), ..step })
     }
 
     /// A step read back from a recovery file, keeping the id it was saved
@@ -121,23 +202,24 @@ impl Snapshot {
         Self::with_id(id, StepState::Bytes(bytes), label)
     }
 
-    /// The bytes this step restores, for something that persists it (the
-    /// recovery file): a tag step is serialized the first time it is asked,
-    /// on whichever thread asks, and every clone of the step shares the
-    /// result. `None` when the tag cannot be serialized; such a step lives
-    /// only in memory.
     pub(crate) fn bytes(&self) -> Option<Arc<Vec<u8>>> {
+        self.bytes_within(usize::MAX).ok().flatten()
+    }
+
+    /// The bytes this step restores, if they fit the remaining disk budget.
+    /// Captures share encodings in use; only small encodings stay cached.
+    /// `Ok(None)` is an unserializable step, which lives only in memory.
+    pub(crate) fn bytes_within(
+        &self, byte_budget: usize,
+    ) -> Result<Option<Arc<Vec<u8>>>, StepOverBudget> {
         match &self.state {
-            StepState::Bytes(bytes) => Some(Arc::clone(bytes)),
-            StepState::Tag(tag) => self
-                .cache
-                .encoded
-                .get_or_init(|| tag.write_to_bytes().ok().map(Arc::new))
-                .clone(),
+            StepState::Bytes(bytes) => fit_encoding(Some(Arc::clone(bytes)), byte_budget),
+            StepState::Tag(tag) => self.cache.bytes(byte_budget, || tag.write_to_bytes().ok()),
         }
     }
 
-    /// Whether [`Self::bytes`] would answer without serializing.
+    /// Whether [`Self::bytes_within`] is guaranteed to answer without
+    /// serializing, for any budget.
     pub(crate) fn has_bytes(&self) -> bool {
         match &self.state {
             StepState::Bytes(_) => true,
@@ -145,8 +227,7 @@ impl Snapshot {
         }
     }
 
-    /// The bytes this step restores, if they are already made: never
-    /// serializes.
+    /// The bytes this step itself retains: never serializes.
     fn made_bytes(&self) -> Option<&Arc<Vec<u8>>> {
         match &self.state {
             StepState::Bytes(bytes) => Some(bytes),
@@ -154,16 +235,10 @@ impl Snapshot {
         }
     }
 
-    /// What this step costs the journal's budget: a tag step's heap data
-    /// (measured once) plus any bytes made from it, or a bytes step's length.
-    fn budget_size(&self) -> usize {
-        match &self.state {
-            StepState::Bytes(bytes) => bytes.len(),
-            StepState::Tag(tag) => {
-                *self.cache.heap.get_or_init(|| tag.heap_size().data)
-                    + self.made_bytes().map_or(0, |bytes| bytes.len())
-            }
-        }
+    /// The capacity of the bytes this step holds, if any are made: a bytes
+    /// step's own, or those made from a tag step.
+    fn bytes_size(&self) -> usize {
+        self.made_bytes().map_or(0, |bytes| bytes.capacity())
     }
 
     /// Drop the tag of a step whose bytes are already made, keeping the
@@ -190,11 +265,11 @@ pub(crate) struct EditJournal {
     redo: Vec<Snapshot>,
     limit: usize,
     /// Ceiling on the memory one stack may hold, counted by
-    /// [`Snapshot::budget_size`]: a tag step's heap data, a bytes step's
-    /// length. A step is a whole tag, and Campaign Evolved ships a 105 MiB
-    /// animation graph -- 64 of those is 6.7 GB. Past it, old steps whose
-    /// bytes are already made drop their tag; then, as for depth, whichever
-    /// bound is still exceeded drops the oldest entry.
+    /// [`budget_sizes`]: what each tag step holds that no newer step does,
+    /// and the bytes retained by each step. A restored step can hold a whole
+    /// serialized tag. Past the limit, old steps that retain both their tag
+    /// and its encoding drop their tag; then, as for depth, whichever bound
+    /// is still exceeded drops the oldest entry.
     byte_limit: usize,
     /// True while a run of consecutive edit frames is being coalesced into the
     /// single snapshot already pushed for this run.
@@ -218,19 +293,6 @@ pub(crate) struct EditJournal {
     /// Only a Chimp package that will not rebuild gets here: a tag's state is
     /// always its shared version.
     opposite_lost: bool,
-    /// The step [`EditJournal::begin_pending_edit`] took for a batch not yet
-    /// known to change anything. Until the caller settles it, neither stack
-    /// has moved: the redo branch is still there for a batch that turns out
-    /// to change nothing.
-    pending: Option<PendingStep>,
-}
-
-/// A step taken before a batch whose outcome is not known yet.
-enum PendingStep {
-    Recorded(Snapshot),
-    /// The document could not be snapshotted; committing still clears the
-    /// redo branch, as the edit lands either way.
-    Unrecorded,
 }
 
 impl Default for EditJournal {
@@ -244,7 +306,6 @@ impl Default for EditJournal {
             revision: 0,
             base_id: None,
             opposite_lost: false,
-            pending: None,
         }
     }
 }
@@ -255,6 +316,12 @@ pub(crate) trait JournalDocument {
     /// The document's state as it stands, or `None` when it cannot be
     /// captured, in which case no step is recorded.
     fn snapshot_state(&self) -> Option<StepState>;
+
+    /// The number of that state, for a document that numbers its states; see
+    /// [`Snapshot::document_state`].
+    fn state_number(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl JournalDocument for Arc<TagFile> {
@@ -263,62 +330,43 @@ impl JournalDocument for Arc<TagFile> {
     }
 }
 
-/// A document's state captured before an edit made in place, for the step
-/// [`EditJournal::record_step`] records once the edit is known to have
-/// landed.
-struct PreEdit(StepState);
-
-impl JournalDocument for PreEdit {
-    fn snapshot_state(&self) -> Option<StepState> {
-        Some(self.0.clone())
-    }
-}
-
 impl EditJournal {
-    /// Record `before`, a document's state taken before an edit already made
-    /// in place, as a step of its own (not folded into a run of edits).
-    pub(crate) fn record_step(&mut self, before: StepState, label: &str) {
+    /// Record `before`, the document as it stood before a change made whole,
+    /// as a step of its own (not folded into a run of edits).
+    pub(crate) fn record_step(&mut self, before: &impl JournalDocument, label: &str) {
         self.end_edit_window();
-        self.begin_edit(&PreEdit(before), label);
+        self.begin_edit(before, label);
         self.end_edit_window();
     }
 
-    /// Capture a pre-edit snapshot before applying a batch. No-op while already
-    /// coalescing a run, so a continuous drag yields a single undo entry.
-    /// Clears the redo stack (a new edit invalidates any redo history).
+    /// Capture a pre-edit snapshot for a batch that changes the document.
+    /// No-op while already coalescing a run, so a continuous drag yields a
+    /// single undo entry. Clears the redo stack (a new edit invalidates any
+    /// redo history).
     ///
     /// False when the document could not be snapshotted, so the edit about
     /// to apply can't be undone: the caller tells the user.
     pub(crate) fn begin_edit(&mut self, document: &impl JournalDocument, label: &str) -> bool {
-        let recorded = self.begin_pending_edit(document, label);
-        self.commit_pending_edit();
-        recorded
+        self.begin_edit_counting(document, label, None)
     }
 
-    /// [`Self::begin_edit`] for a batch that may turn out to change nothing:
-    /// the step is held aside until [`Self::commit_pending_edit`] pushes it
-    /// (clearing the redo branch) or [`Self::discard_pending_edit`] drops it,
-    /// which the caller does before anything else reads the journal.
-    pub(crate) fn begin_pending_edit(&mut self, document: &impl JournalDocument, label: &str) -> bool {
+    /// Record a tag edit, charging the journal only for data the resulting tag
+    /// does not already hold.
+    pub(super) fn begin_tag_edit(&mut self, before: &impl JournalDocument, label: &str, live: &TagFile) {
+        self.begin_edit_counting(before, label, Some(live));
+    }
+
+    fn begin_edit_counting(
+        &mut self, document: &impl JournalDocument, label: &str, live: Option<&TagFile>,
+    ) -> bool {
         if self.coalescing {
             return true;
         }
-        let snapshot = document
-            .snapshot_state()
-            .map(|state| Snapshot::new(state, label.to_owned()));
+        let snapshot = Snapshot::of(document, None, label.to_owned());
         let recorded = snapshot.is_some();
-        self.pending = Some(snapshot.map_or(PendingStep::Unrecorded, PendingStep::Recorded));
         self.coalescing = true;
-        recorded
-    }
-
-    /// The batch a pending step was taken for changed the document: push the
-    /// step and drop the redo branch. Nothing to do without a pending step
-    /// (the batch joined a step already pushed).
-    pub(crate) fn commit_pending_edit(&mut self) {
-        let Some(pending) = self.pending.take() else { return };
-        if let PendingStep::Recorded(snapshot) = pending {
-            self.push_capped(snapshot);
+        if let Some(snapshot) = snapshot {
+            self.push_capped(snapshot, live);
         }
         // The edit applies whether or not its own step could be recorded, so
         // the redo branch it leaves behind is gone either way.
@@ -326,15 +374,7 @@ impl EditJournal {
             self.redo.clear();
             self.revision = self.revision.wrapping_add(1);
         }
-    }
-
-    /// The batch a pending step was taken for changed nothing: drop the step
-    /// and close the window it opened, leaving both stacks as they were. A
-    /// batch that joined an open window has no pending step and keeps it open.
-    pub(crate) fn discard_pending_edit(&mut self) {
-        if self.pending.take().is_some() {
-            self.coalescing = false;
-        }
+        recorded
     }
 
     /// The stacks as they stand, for the session's recovery project. Oldest
@@ -358,7 +398,6 @@ impl EditJournal {
         self.redo = redo;
         self.base_id = None;
         self.coalescing = false;
-        self.pending = None;
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -425,7 +464,7 @@ impl EditJournal {
     /// when a step cannot be restored.
     #[cfg(test)]
     pub(crate) fn push_undo_bytes_for_test(&mut self, bytes: Vec<u8>, label: &str) {
-        self.push_capped(Snapshot::new(StepState::Bytes(Arc::new(bytes)), label.to_owned()));
+        self.push_capped(Snapshot::new(StepState::Bytes(Arc::new(bytes)), label.to_owned()), None);
     }
 
     pub(crate) fn can_redo(&self) -> bool {
@@ -435,40 +474,37 @@ impl EditJournal {
     /// Pop the most recent undo snapshot, recording `current` on the redo stack.
     /// Returns the state to restore and the action label.
     pub(crate) fn undo(&mut self, current: &impl JournalDocument) -> Option<(StepState, String)> {
-        let snapshot = self.undo.pop()?;
-        let current = current.snapshot_state();
-        self.opposite_lost = current.is_none();
-        if let Some(state) = current {
-            let mut redo = Snapshot::new(state, snapshot.label.clone());
-            redo.restores_as = Some(snapshot.id);
-            let _ = push_capped_into(&mut self.redo, self.limit, self.byte_limit, redo);
-        }
-        self.coalescing = false;
-        self.revision = self.revision.wrapping_add(1);
-        Some((snapshot.state, snapshot.label))
+        self.step(false, current, None).map(|snapshot| (snapshot.state, snapshot.label))
     }
 
     /// Pop the most recent redo snapshot, recording `current` on the undo stack.
     pub(crate) fn redo(&mut self, current: &impl JournalDocument) -> Option<(StepState, String)> {
-        let snapshot = self.redo.pop()?;
-        let current = current.snapshot_state();
-        self.opposite_lost = current.is_none();
-        if let Some(state) = current
-            && let Some(evicted) = push_capped_into(
-                &mut self.undo,
-                self.limit,
-                self.byte_limit,
-                match snapshot.restores_as {
-                    Some(id) => Snapshot::with_id(id, state, snapshot.label.clone()),
-                    None => Snapshot::new(state, snapshot.label.clone()),
-                },
-            )
-        {
-            self.base_id = Some(evicted);
+        self.step(true, current, None).map(|snapshot| (snapshot.state, snapshot.label))
+    }
+
+    /// [`Self::undo`] (`redo` false) or [`Self::redo`], giving the whole step
+    /// taken.
+    pub(super) fn step(
+        &mut self, redo: bool, current: &impl JournalDocument, restored: Option<&TagFile>,
+    ) -> Option<Snapshot> {
+        let snapshot = if redo { self.redo.pop() } else { self.undo.pop() }?;
+        let opposite = Snapshot::of(current, if redo { snapshot.restores_as } else { None }, snapshot.label.clone());
+        self.opposite_lost = opposite.is_none();
+        match opposite {
+            Some(undo) if redo => {
+                if let Some(evicted) = push_capped_into(&mut self.undo, self.limit, self.byte_limit, undo, restored) {
+                    self.base_id = Some(evicted);
+                }
+            }
+            Some(mut undone) => {
+                undone.restores_as = Some(snapshot.id);
+                let _ = push_capped_into(&mut self.redo, self.limit, self.byte_limit, undone, restored);
+            }
+            None => {}
         }
         self.coalescing = false;
         self.revision = self.revision.wrapping_add(1);
-        Some((snapshot.state, snapshot.label))
+        Some(snapshot)
     }
 
     /// Whether the last [`Self::undo`] or [`Self::redo`] could not snapshot
@@ -478,37 +514,77 @@ impl EditJournal {
         self.opposite_lost
     }
 
-    fn push_capped(&mut self, snapshot: Snapshot) {
-        if let Some(evicted) = push_capped_into(&mut self.undo, self.limit, self.byte_limit, snapshot) {
+    fn push_capped(&mut self, snapshot: Snapshot, live: Option<&TagFile>) {
+        if let Some(evicted) = push_capped_into(&mut self.undo, self.limit, self.byte_limit, snapshot, live) {
             self.base_id = Some(evicted);
         }
         self.revision = self.revision.wrapping_add(1);
     }
 }
 
+/// What each step of `stack` costs the budget. Neighboring tag steps share
+/// every block the edit between them left alone, so a block counts once, for
+/// the newest step that holds it: what a step is charged is what dropping it
+/// frees, once the older ones are gone. Seed the walk with the live tag so
+/// blocks still held by the document do not count against its history.
+fn budget_sizes(stack: &[Snapshot], live: Option<&TagFile>) -> Vec<usize> {
+    let mut seen = Default::default();
+    if let Some(live) = live {
+        live.heap_size_unseen(&mut seen);
+    }
+    let mut sizes: Vec<usize> = stack
+        .iter()
+        .rev()
+        .map(|step| {
+            step.bytes_size()
+                + match &step.state {
+                    StepState::Tag(tag) => tag.heap_size_unseen(&mut seen).data,
+                    StepState::Bytes(_) => 0,
+                }
+        })
+        .collect();
+    sizes.reverse();
+    sizes
+}
+
 /// Push `snapshot`, then bring the stack within both bounds: past the size
-/// budget, older tag steps whose bytes are already made (by the recovery
-/// file) keep only the bytes; still past either bound, the oldest entries
+/// budget, older tag steps whose bytes are cached keep only the bytes;
+/// still past either bound, the oldest entries
 /// go. Returns the id of the newest entry dropped, if any.
 fn push_capped_into(
     stack: &mut Vec<Snapshot>,
     limit: usize,
     byte_limit: usize,
     snapshot: Snapshot,
+    live: Option<&TagFile>,
 ) -> Option<u64> {
     stack.push(snapshot);
-    let mut total: usize = stack.iter().map(Snapshot::budget_size).sum();
+    // The newest step is always kept, so there is no need to walk its tag yet.
+    if stack.len() == 1 {
+        return None;
+    }
+    let mut sizes = budget_sizes(stack, live);
+    let mut total: usize = sizes.iter().sum();
     if total > byte_limit {
         // Never the newest: it is the step an undo takes next, and its tag
         // may still be the document's own.
         let newest = stack.len() - 1;
-        for step in &mut stack[..newest] {
+        // An older step that keeps its tag may hold what a compacted one was
+        // charged for: then the blocks are counted again.
+        let mut older_tag = false;
+        for index in 0..newest {
             if total <= byte_limit {
                 break;
             }
-            let before = step.budget_size();
-            if step.compact() {
-                total = total - before + step.budget_size();
+            if stack[index].compact() {
+                if older_tag {
+                    sizes = budget_sizes(stack, live);
+                } else {
+                    sizes[index] = stack[index].bytes_size();
+                }
+                total = sizes.iter().sum();
+            } else {
+                older_tag |= matches!(stack[index].state, StepState::Tag(_));
             }
         }
     }
@@ -516,7 +592,7 @@ fn push_capped_into(
     // would mean an edit that cannot be undone at all.
     let mut dropped = 0;
     while stack.len() - dropped > 1 && (stack.len() - dropped > limit || total > byte_limit) {
-        total -= stack[dropped].budget_size();
+        total -= sizes[dropped];
         dropped += 1;
     }
     let evicted = dropped.checked_sub(1).map(|newest| stack[newest].id);
@@ -604,7 +680,7 @@ mod tests {
         let mut stack = Vec::new();
         let budget = 1000;
         for i in 0..5 {
-            push_capped_into(&mut stack, 64, budget, bytes_step(vec![0; 400], &format!("edit {i}")));
+            push_capped_into(&mut stack, 64, budget, bytes_step(vec![0; 400], &format!("edit {i}")), None);
         }
         assert_eq!(stack.len(), 2, "400 x 2 fits in 1000, 400 x 3 does not");
         assert_eq!(stack.last().unwrap().label, "edit 4", "the newest survives");
@@ -612,27 +688,179 @@ mod tests {
         // One entry over budget on its own is still kept: losing it would mean
         // an edit with no way back.
         let mut lone = Vec::new();
-        push_capped_into(&mut lone, 64, budget, bytes_step(vec![0; budget * 4], "huge"));
+        push_capped_into(&mut lone, 64, budget, bytes_step(vec![0; budget * 4], "huge"), None);
         assert_eq!(lone.len(), 1);
     }
 
-    /// A tag step costs the budget its heap data, and past the budget an old
-    /// tag step whose bytes the recovery file already made keeps only the
-    /// bytes before anything is evicted; the newest step keeps its tag.
+    fn tag_step(tag: &Arc<TagFile>, label: &str) -> Snapshot {
+        Snapshot::new(StepState::Tag(Arc::clone(tag)), label.to_owned())
+    }
+
+    /// Past the budget an old tag step whose bytes the recovery file already
+    /// made keeps only the bytes before anything is evicted; the newest step
+    /// keeps its tag. The two tags are built apart, so they share nothing.
     #[test]
     fn past_the_budget_old_steps_with_bytes_made_give_up_their_tag() {
         let tag = fresh_model();
         let heap = tag.heap_size().data;
-        let first = Snapshot::new(StepState::Tag(Arc::clone(&tag)), "first".to_owned());
+        let first = tag_step(&tag, "first");
         let encoded = first.bytes().expect("a model serializes");
         let mut stack = Vec::new();
-        let budget = heap + encoded.len() + 1;
-        push_capped_into(&mut stack, 64, budget, first);
-        push_capped_into(&mut stack, 64, budget, Snapshot::new(StepState::Tag(Arc::clone(&tag)), "second".to_owned()));
+        let budget = heap + encoded.capacity() + 1;
+        push_capped_into(&mut stack, 64, budget, first, None);
+        push_capped_into(&mut stack, 64, budget, tag_step(&fresh_model(), "second"), None);
         assert_eq!(stack.len(), 2, "compacting the first step made room for the second");
         assert!(matches!(stack[0].state, StepState::Bytes(_)), "the old step keeps only its bytes");
         assert_eq!(stack[0].bytes().as_deref(), Some(&*encoded), "the same bytes");
         assert!(matches!(stack[1].state, StepState::Tag(_)), "the newest keeps its tag");
+    }
+
+    /// Versions of one tag share the blocks the edits between them left
+    /// alone, and the budget counts a shared block once: charged as whole
+    /// tags, two steps of a 110 MB tag filled it.
+    #[test]
+    fn steps_that_share_their_blocks_are_charged_for_them_once() {
+        let mut tag = fresh_model();
+        for _ in 0..64 {
+            add_variant(Arc::make_mut(&mut tag));
+        }
+        let versions: Vec<Arc<TagFile>> = (1..=4)
+            .map(|value| {
+                let mut version = TagFile::clone(&tag);
+                crate::core::document::apply::apply_field_edit(&mut version, "disappear distance", &value.to_string())
+                    .expect("a model has a disappear distance");
+                Arc::new(version)
+            })
+            .collect();
+        let steps: Vec<Snapshot> = versions.iter().map(|version| tag_step(version, "edit")).collect();
+        let sizes = budget_sizes(&steps, None);
+        assert_eq!(sizes[3], versions[3].heap_size().data, "the newest is charged for all it holds");
+        assert!(sizes[..3].iter().all(|size| *size < sizes[3] / 2), "an older one for its own blocks: {sizes:?}");
+    }
+
+    #[test]
+    fn a_large_live_block_does_not_price_scalar_edits_out_of_undo() {
+        use crate::core::document::TagDocument;
+        use crate::core::document::apply::{DeferredOps, apply_deferred_ops};
+        use crate::core::document::ops::PendingFieldEdit;
+
+        let mut tag = fresh_model();
+        for _ in 0..512 {
+            add_variant(Arc::make_mut(&mut tag));
+        }
+        let mut doc = TagDocument::clean(Arc::unwrap_or_clone(tag));
+        let original = doc.share().0;
+        doc.journal.byte_limit = original.heap_size().data / 2;
+
+        for value in ["1", "2"] {
+            let ops = DeferredOps {
+                pending: vec![PendingFieldEdit {
+                    path: "disappear distance".to_owned(),
+                    input: value.to_owned(),
+                }],
+                ..Default::default()
+            };
+            assert!(apply_deferred_ops(&mut doc, ops, "Distance", None).committed.is_some());
+            doc.journal.end_edit_window();
+        }
+        let latest = doc.share().0;
+        let (undo, _) = doc.journal.stacks();
+        assert_eq!(undo.len(), 2);
+        assert!(budget_sizes(undo, None).into_iter().sum::<usize>() > doc.journal.byte_limit);
+        assert!(budget_sizes(undo, Some(&latest)).into_iter().sum::<usize>() < doc.journal.byte_limit);
+
+        for _ in 0..2 {
+            let _ = doc.step(false, unparsed).unwrap().unwrap();
+        }
+        assert!(Arc::ptr_eq(&doc.share().0, &original));
+        assert!(!doc.dirty.is_set());
+        for _ in 0..2 {
+            let _ = doc.step(true, unparsed).unwrap().unwrap();
+        }
+        assert!(Arc::ptr_eq(&doc.share().0, &latest));
+    }
+
+    #[test]
+    fn an_oversized_encoding_keeps_only_its_length_and_retries_when_it_can_fit() {
+        let cache = StepCache::default();
+        let len = MAX_CACHED_ENCODING;
+        let encode = || {
+            let mut bytes = Vec::with_capacity(len * 2);
+            bytes.resize(len, 1);
+            Some(bytes)
+        };
+
+        assert!(matches!(cache.bytes(len - 1, encode), Err(StepOverBudget)));
+        assert!(cache.recent.lock().unwrap().bytes.upgrade().is_none());
+        assert!(matches!(
+            cache.bytes(len - 1, || panic!("the length is already known")),
+            Err(StepOverBudget),
+        ));
+
+        let bytes = cache.bytes(len, encode).unwrap().unwrap();
+        assert_eq!(bytes.len(), len, "the disk budget is based on length, not capacity");
+        let shared = cache.bytes(len, || panic!("the bytes are still live")).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&bytes, &shared));
+    }
+
+    #[test]
+    fn repeated_recovery_encodings_do_not_keep_whole_large_tags_in_undo() {
+        use crate::core::document::TagDocument;
+
+        let mut tag = fresh_model();
+        for _ in 0..4096 {
+            add_variant(Arc::make_mut(&mut tag));
+        }
+        let mut doc = TagDocument::clean(Arc::unwrap_or_clone(tag));
+        let original = doc.share().0;
+        doc.journal.byte_limit = MAX_CACHED_ENCODING;
+
+        for value in 1..=4 {
+            let _ = doc.test_edit(|tag| {
+                crate::core::document::apply::apply_field_edit(
+                    tag, "disappear distance", &value.to_string(),
+                )
+                .expect("a model has a disappear distance");
+            });
+            let step = doc.journal.stacks().0.last().unwrap();
+            let capture = step.clone();
+            let bytes = capture.bytes().unwrap();
+            assert!(bytes.len() > MAX_CACHED_ENCODING);
+            assert!(Arc::ptr_eq(&step.bytes().unwrap(), &bytes));
+            assert!(!step.has_bytes(), "the next capture may need to encode again");
+            let weak = Arc::downgrade(&bytes);
+            drop(bytes);
+            drop(capture);
+            assert!(weak.upgrade().is_none(), "the journal must not pin the capture's bytes");
+        }
+
+        assert_eq!(doc.journal.stacks().0.len(), 4);
+        doc.test_saved();
+        let saved = doc.share().0;
+        for _ in 0..4 {
+            let _ = doc.step(false, unparsed).unwrap().unwrap();
+        }
+        assert!(Arc::ptr_eq(&doc.share().0, &original));
+        assert!(doc.dirty.is_set(), "undo went past the save");
+        for _ in 0..4 {
+            let _ = doc.step(true, unparsed).unwrap().unwrap();
+        }
+        assert!(Arc::ptr_eq(&doc.share().0, &saved));
+        assert!(!doc.dirty.is_set(), "redo returned to the saved state");
+    }
+
+    #[test]
+    fn a_deleted_block_still_counts_against_history() {
+        let mut original = fresh_model();
+        for _ in 0..64 {
+            add_variant(Arc::make_mut(&mut original));
+        }
+        let mut live = TagFile::clone(&original);
+        live.root_mut().field_mut("variants").unwrap().as_block_mut().unwrap().clear();
+        let steps = [tag_step(&original, "Delete variants")];
+        let removed = original.heap_size().data - live.heap_size().data;
+        assert!(removed > 0);
+        assert!(budget_sizes(&steps, Some(&live))[0] >= removed);
     }
 
     /// A tag that cannot be serialized still records its steps: undo and
@@ -660,16 +888,9 @@ mod tests {
         let mut doc = crate::core::document::TagDocument::clean(TagFile::clone(&fresh_model()));
         doc.journal.limit = 2;
         for _ in 0..3 {
-            doc.journal_begin_edit("Add variant");
-            add_variant(doc.tag_mut());
-            doc.dirty.touch();
-            doc.journal.end_edit_window();
+            let _ = doc.test_edit(add_variant);
         }
-        while let Some((state, _)) = doc.journal_undo() {
-            doc.replace(state.test_tag());
-            doc.dirty.touch();
-            doc.settle_after_step();
-        }
+        while doc.step(false, unparsed).is_some() {}
         assert!(!doc.journal.can_undo());
         assert!(doc.dirty.is_set(), "the first edit is still in the document");
     }
@@ -708,49 +929,10 @@ mod tests {
     fn a_recorded_step_stands_alone() {
         let mut journal = EditJournal::default();
         journal.begin_edit(&Bytes(vec![1]), "typing");
-        journal.record_step(StepState::Bytes(Arc::new(vec![2])), "Import");
+        journal.record_step(&Bytes(vec![2]), "Import");
         assert_eq!(peeked(&journal), Some(vec![2u8]));
         assert!(!journal.is_coalescing(), "the next edit starts a step of its own");
         assert_eq!(journal.stacks().0.len(), 2);
-    }
-
-    /// A pending step leaves both stacks alone until it is settled:
-    /// discarded, the redo branch survives and the next edit starts a step of
-    /// its own; committed, it is an ordinary step.
-    #[test]
-    fn a_pending_step_moves_nothing_until_it_is_committed() {
-        let mut journal = EditJournal::default();
-        journal.begin_edit(&Bytes(vec![1]), "first");
-        journal.end_edit_window();
-        assert!(journal.undo(&Bytes(vec![2])).is_some());
-        let revision = journal.revision();
-
-        assert!(journal.begin_pending_edit(&Bytes(vec![1]), "nothing"));
-        journal.discard_pending_edit();
-        assert!(journal.can_redo(), "a batch that changed nothing keeps the redo branch");
-        assert!(!journal.can_undo());
-        assert!(!journal.is_coalescing(), "the window it opened is closed");
-        assert_eq!(journal.revision(), revision);
-
-        assert!(journal.begin_pending_edit(&Bytes(vec![1]), "something"));
-        journal.commit_pending_edit();
-        assert!(!journal.can_redo());
-        assert_eq!(peeked(&journal), Some(vec![1u8]));
-
-        // Joining a window already open takes no step, so discarding keeps it.
-        assert!(journal.begin_pending_edit(&Bytes(vec![3]), "more"));
-        journal.discard_pending_edit();
-        assert!(journal.is_coalescing());
-        assert_eq!(journal.stacks().0.len(), 1);
-
-        // A step that could not be snapshotted still drops the redo branch
-        // once committed, and only then.
-        journal.end_edit_window();
-        assert!(journal.undo(&Bytes(vec![4])).is_some());
-        assert!(!journal.begin_pending_edit(&Unserializable, "unrecorded"));
-        assert!(journal.can_redo());
-        journal.commit_pending_edit();
-        assert!(!journal.can_redo());
     }
 
     #[test]
@@ -818,23 +1000,19 @@ mod tests {
     #[test]
     fn undo_then_redo_back_to_the_saved_state_leaves_the_tag_unmodified() {
         let mut doc = crate::core::document::TagDocument::clean(TagFile::clone(&fresh_model()));
-        doc.journal_begin_edit("Add variant");
-        add_variant(doc.tag_mut());
-        doc.dirty.touch();
-        doc.journal.end_edit_window();
-        doc.mark_saved();
+        let _ = doc.test_edit(add_variant);
+        doc.test_saved();
         assert!(!doc.dirty.is_set());
 
-        let (state, _) = doc.journal_undo().expect("an undo step");
-        doc.replace(state.test_tag());
-        doc.dirty.touch();
-        doc.settle_after_step();
+        assert!(doc.step(false, unparsed).is_some_and(|stepped| stepped.is_ok()), "an undo step");
         assert!(doc.dirty.is_set(), "undone past the save");
 
-        let (state, _) = doc.journal_redo().expect("a redo step");
-        doc.replace(state.test_tag());
-        doc.dirty.touch();
-        doc.settle_after_step();
+        assert!(doc.step(true, unparsed).is_some_and(|stepped| stepped.is_ok()), "a redo step");
         assert!(!doc.dirty.is_set(), "redone back to exactly what was saved");
+    }
+
+    /// For stepping a document whose steps all hold their tag.
+    fn unparsed(_: &[u8]) -> Result<TagFile, String> {
+        Err("a step of this session holds its tag".to_owned())
     }
 }

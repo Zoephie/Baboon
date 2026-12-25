@@ -24,6 +24,7 @@
 //! run on workers in the app.
 
 use super::*;
+use crate::app::editor::shader::grid_forms::{GridForms, load_grid_forms};
 
 /// The timed rows of one test, printed and written as they come.
 struct Rows {
@@ -247,10 +248,15 @@ fn io_timings_halo3() {
     // Settled, so each pane's own tree is built as on screen.
     h.idle(5);
     let refreshed = loaded.entries.clone();
-    let error = rows.time("install_complete_entry_set, 8 folder tabs (WP11b-13)", label, "whole kit", |_| None, || {
-        h.app.install_complete_entry_set(active, refreshed)
+    // Made on the scan's worker in the app; the UI thread only installs it.
+    let catalog = rows.time("PreparedCatalog::new (worker; WP11b-13)", label, "whole kit", |_| None, || {
+        crate::app::kits::loading::PreparedCatalog::new(refreshed, &[])
     });
-    assert!(error.is_none(), "the refresh failed: {error:?}");
+    rows.time("install_catalog, 8 folder tabs (WP11b-13)", label, "whole kit", |_| None, || {
+        h.app.install_catalog(active, catalog)
+    });
+    let installed = h.app.model.kits[active].source.as_ref().expect("the kit's source").all_entries.len();
+    assert_eq!(installed, loaded.entries.len(), "the refresh installed another list");
 
     drop(h);
     let definitions = locate_definitions_root();
@@ -261,20 +267,19 @@ fn io_timings_halo3() {
         templates.ensure("halo3_mcc", &root, &definitions)
     });
 
-    // WP06b-06: a cold shader editor model, every cache empty, for a shader of
-    // shaders\shader, the definition with the most categories and options.
+    // WP06b-06: a cold shader grid, nothing it refers to read yet, for a shader
+    // of shaders\shader, the definition with the most categories and options.
+    // The app reads its forms on a worker and builds the rows as it draws.
     let shader = walk_shaders(&root.join("objects/characters/masterchief")).expect("a masterchief .shader");
     let tag = crate::core::source::read_tag_at_path(&shader, Some(GameId::Halo3), Some(&definitions), u32::from_be_bytes(*b"rmsh")).unwrap();
-    let source = loose_source(&root, GameId::Halo3);
+    let group = tag.header.group_tag;
     let rel = shader.strip_prefix(&root).unwrap_or(&shader).display().to_string();
-    let model = rows.time("build_shader_editor_model, cold (WP06b-06)", label, &rel, |model: &Option<_>| Some(model.is_some() as usize), || {
-        crate::app::editor::shader::build_shader_editor_model(
-            &tag,
-            tag.header.group_tag,
-            Some(&source),
-            &mut Default::default(),
-            None,
-        )
+    let tags = crate::core::source::store::loose_tags(&root, GameId::Halo3, &definitions);
+    let forms = rows.time("load_grid_forms, cold (worker; WP06b-06)", label, &rel, |forms: &GridForms| Some(forms.options.len()), || {
+        load_grid_forms(&tags, &tag, group)
+    });
+    let model = rows.time("build_shader_editor_model (WP06b-06)", label, &rel, |model: &Option<_>| Some(model.is_some() as usize), || {
+        crate::app::editor::shader::build_shader_editor_model(&tag, group, &forms)
     });
     assert!(model.is_some(), "{rel} built no shader model");
 }

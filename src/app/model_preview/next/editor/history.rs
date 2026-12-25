@@ -1,5 +1,4 @@
 //! Navigation history: back and forward through the selections (H2 on).
-//! Owned by P1-C.
 //!
 //! Sapien keeps two deques in its editor facade (ODST `+184` / `+224`,
 //! Halo 4 `+0xB8` / `+0xE0`). Back pops the back deque, pushes the current
@@ -7,13 +6,14 @@
 //! the mirror (ODST `editor_facade_navigate_back_mcc` 0x1400F9B30 /
 //! `_forward_mcc` 0x1400F9C30; Reach 0x140104640; Halo 4 0x1401dc440 /
 //! 0x1401dc540). A new selection goes onto the back deque and empties the
-//! forward one, as every browser history does: the census does not show
-//! Sapien's push site, so that rule is Baboon's reading of "history".
+//! forward one, as every browser history does: Sapien's push site was not
+//! found, so that rule is Baboon's reading of "history".
 
 use std::collections::VecDeque;
 
-use super::selection::Selection;
 use blam_sim::scenario::scenario_subjects::SubjectRef;
+
+use super::selection::Selection;
 
 /// The two deques.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -23,7 +23,7 @@ pub struct NavigationHistory {
 }
 
 impl NavigationHistory {
-    /// Entries kept each way. Sapien's bound is not in the census.
+    /// Entries kept each way. Sapien's bound is not known.
     pub const LIMIT: usize = 64;
 
     /// A new selection replaced `previous`: `previous` goes onto the back
@@ -68,8 +68,8 @@ impl NavigationHistory {
         !self.forward.is_empty()
     }
 
-    /// Every entry through an edit's remap (see
-    /// [`SubjectRef::after_delete`]); an entry left empty is dropped.
+    /// Follow every entry to the corresponding rows in the current scenario.
+    /// An entry whose rows were all deleted is dropped.
     pub fn remap(&mut self, mut f: impl FnMut(SubjectRef) -> Option<SubjectRef>) {
         for deque in [&mut self.back, &mut self.forward] {
             for entry in deque.iter_mut() {
@@ -84,10 +84,10 @@ impl NavigationHistory {
 mod tests {
     use super::*;
     use blam_sim::objects::object_placement::ObjectType;
-    use blam_sim::scenario::scenario_subjects::SubjectSource;
+    use blam_sim::scenario::scenario::PlacementSource;
 
     fn one(i: u32) -> Selection {
-        Selection::single(SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Scenery, block_index: i })
+        Selection::single(SubjectRef::Placement { source: PlacementSource::Scenario, kind: ObjectType::Scenery, block_index: i })
     }
 
     /// A → B → C, back twice gives B then A, forward gives B again. Control:
@@ -119,9 +119,14 @@ mod tests {
         }
         assert_eq!(history.back.len(), NavigationHistory::LIMIT);
         assert_eq!(history.back.front(), Some(&one(10)), "the oldest went first");
-        // Deleting scenery[10] drops that entry and shifts the rest down.
-        let gone = SubjectRef::Placement { source: SubjectSource::Scenario, kind: ObjectType::Scenery, block_index: 10 };
-        history.remap(|s| s.after_delete(&gone));
+        history.remap(|subject| {
+            let block_index = subject.index()?;
+            (block_index > 10).then(|| SubjectRef::Placement {
+                source: PlacementSource::Scenario,
+                kind: ObjectType::Scenery,
+                block_index: block_index - 1,
+            })
+        });
         assert_eq!(history.back.len(), NavigationHistory::LIMIT - 1);
         assert_eq!(history.back.front(), Some(&one(10)), "scenery[11] is now scenery[10]");
     }

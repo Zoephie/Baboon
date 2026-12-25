@@ -3,7 +3,9 @@ use super::*;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::app) enum FolderColumn {
@@ -639,27 +641,7 @@ pub(in crate::app) fn table_order_folders(ui: &Ui, nodes: &[TagTreeNode]) -> Opt
 }
 
 pub(in crate::app) fn local_date(time: SystemTime) -> Option<String> {
-    let seconds: libc::time_t = time
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_secs()
-        .try_into()
-        .ok()?;
-    let mut calendar = std::mem::MaybeUninit::<libc::tm>::uninit();
-    // Both APIs write into caller-owned storage, avoiding localtime's shared static buffer.
-    #[cfg(windows)]
-    // SAFETY: both pointers refer to live locals for the whole call, and
-    // `localtime_s` only writes through the first.
-    let success = unsafe { libc::localtime_s(calendar.as_mut_ptr(), &seconds) == 0 };
-    #[cfg(not(windows))]
-    // SAFETY: both pointers refer to live locals for the whole call, and
-    // `localtime_r` only writes through the second.
-    let success = unsafe { !libc::localtime_r(&seconds, calendar.as_mut_ptr()).is_null() };
-    if !success {
-        return None;
-    }
-    // SAFETY: the call above succeeded, so it filled in every field of `calendar`.
-    let calendar = unsafe { calendar.assume_init() };
+    let calendar = crate::core::local_time::calendar(time)?;
     Some(format!(
         "{:04}-{:02}-{:02}  {:02}:{:02}",
         calendar.tm_year + 1900,

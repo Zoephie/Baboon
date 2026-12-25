@@ -1,7 +1,11 @@
 //! Confirm and recoverably delete a loose folder, without rebuilding the tag set.
 use super::*;
+use crate::app::documents::changes::ChangedTag;
+use crate::app::documents::commit::written_changes;
 use crate::app::shell::LockKind;
 use super::folder_rename::outside_referrer_paths;
+use blam_sim::tag_files::TagKit;
+use blam_tags::ChangeCause;
 
 pub(in crate::app) struct DeleteFolderConfirm {
     kit: KitId,
@@ -18,6 +22,8 @@ pub(in crate::app) struct DeletedFolder {
     root: PathBuf,
     relative: PathBuf,
     keys: HashSet<String>,
+    /// Every file that went, tags and others, for whoever showed one.
+    changes: Vec<ChangedTag>,
     destination: PathBuf,
     warning: Option<String>,
 }
@@ -168,6 +174,10 @@ impl Baboon {
             Err(error) => { self.model.error(error); return; }
         };
         let names = self.model.names().clone();
+        let Some(tags) = self.model.source().map(|source| source.tags.clone()) else {
+            self.model.warning("The source is no longer loaded");
+            return;
+        };
         let tx = self.tx.clone();
         // A new file operation: the last import can no longer be undone.
         self.forget_import_undo();
@@ -177,7 +187,7 @@ impl Baboon {
             phase: "Moving folder to deleted-tags".into(), progress: None,
         });
         self.spawn_job(move || WorkerMessage::FolderDeleteFinished { stamp,
-            result: delete_folder(confirm, game, &names, &recovery_target, &tx),
+            result: delete_folder(confirm, game, &names, &tags, &recovery_target, &tx),
         }, move |_| WorkerMessage::FolderDeleteFinished { stamp, result: Err("Folder deletion worker crashed".into()) });
         ctx.request_repaint();
     }
@@ -212,7 +222,7 @@ impl Baboon {
             let kit = &mut self.model.kits[index];
             if kit.selected_key.as_ref().is_some_and(|key| done.keys.contains(key)) { kit.selected_key = None; }
             for key in &done.keys {
-                kit.set_tag_references(key, None);
+                kit.forget_tag_row(key);
             }
             // In one pass: forgetting tag by tag scans every keyworded tag for
             // each one deleted.
@@ -230,8 +240,8 @@ impl Baboon {
                 source.all_entries.retain(|entry| !done.keys.contains(&entry.key));
                 source.group_tree = crate::core::source::build_group_tree(source.full_entry_set());
             }
-            kit.generation = kit.generation.wrapping_add(1);
-            kit.field_index.invalidate();
+            kit.entries_changed();
+            self.queue_changes(stamp.kit, done.changes);
             self.refresh_favorite_entries_for(index);
             let browser = &mut self.views[self.model.kits[index].id].browser;
             for view in browser.views_mut() {
@@ -252,15 +262,22 @@ fn prune_folder(children: &mut Vec<crate::core::source::TagTreeNode>, relative: 
     for node in children { prune_folder(&mut node.children, relative); }
 }
 
-fn delete_folder(confirm: DeleteFolderConfirm, game: Option<GameId>, names: &TagNameIndex,
+fn delete_folder(confirm: DeleteFolderConfirm, game: Option<GameId>, names: &TagNameIndex, tags: &TagKit,
     recovery_target: &(PathBuf, crate::core::recovery::RecoveryOrigin),
     tx: &Sender<WorkerMessage>) -> Result<DeletedFolder, String> {
-    checked_folder(&confirm.root, &confirm.relative)?;
+    let folder = checked_folder(&confirm.root, &confirm.relative)?;
     let current = scan_folder_subtree_entries(&confirm.root, &confirm.relative, names).map_err(|error| error.to_string())?;
     let keys: HashSet<_> = current.into_iter().map(|entry| entry.key).collect();
     if keys != confirm.entries.iter().map(|entry| entry.key.clone()).collect() {
         return Err("Folder contents changed. Open Delete Folder again to review the new tag count.".into());
     }
+    // Listed while they are still there to list.
+    let files: Vec<PathBuf> = walkdir::WalkDir::new(&folder)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|item| !item.file_type().is_dir())
+        .map(walkdir::DirEntry::into_path)
+        .collect();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let destination = crate::core::recovery::prepare_batch(&recovery_target.0, &recovery_target.1,
         &confirm.relative, "delete folder", now.as_secs())?;
@@ -270,6 +287,7 @@ fn delete_folder(confirm: DeleteFolderConfirm, game: Option<GameId>, names: &Tag
         super::delete::discard_unused_recovery_batch(&destination, &confirm.relative);
         return Err(error);
     }
+    let changes = written_changes(tags, &files, ChangeCause::Delete);
     // A failed cache write must not hide the completed deletion from the UI.
     let warning = game.and_then(|game| (|| -> anyhow::Result<()> {
         if let Some(mut writer) = crate::core::source::EntryIndexWriter::open(game.as_str(), &confirm.root)? {
@@ -277,7 +295,7 @@ fn delete_folder(confirm: DeleteFolderConfirm, game: Option<GameId>, names: &Tag
         }
         Ok(())
     })().err().map(|error| format!("Could not update the saved index: {error}")));
-    Ok(DeletedFolder { root: confirm.root, relative: confirm.relative, keys, destination, warning })
+    Ok(DeletedFolder { root: confirm.root, relative: confirm.relative, keys, changes, destination, warning })
 }
 
 fn move_folder_to_trash(root: &Path, relative: &Path, destination: &Path,
@@ -388,7 +406,7 @@ mod tests {
         assert!(destination.join("sub/collision.collision_model").exists());
         assert!(!kit.root.join("doomed").exists());
         app.handle_folder_delete_finished(stamp, Ok(DeletedFolder {
-            root: kit.root.clone(), relative: "doomed".into(), keys, destination, warning: None,
+            root: kit.root.clone(), relative: "doomed".into(), keys, changes: Vec::new(), destination, warning: None,
         }), &ctx());
         assert!(!app.model.kits[0].parsed_tags.contains_key(&internal));
         assert!(app.model.kits[0].parsed_tags.contains_key(&outside));
@@ -418,10 +436,10 @@ mod tests {
             let (tx, _rx) = mpsc::channel();
             move_folder_to_trash(&kit.root, Path::new("doomed"), &destination, &tx).unwrap();
             // An index refresh landing mid-job.
-            app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+            app.model.kits[0].entries_changed();
             let root = if root_moved { kit.root.join("elsewhere") } else { kit.root.clone() };
             app.handle_folder_delete_finished(stamp, Ok(DeletedFolder {
-                root, relative: "doomed".into(), keys, destination, warning: None,
+                root, relative: "doomed".into(), keys, changes: Vec::new(), destination, warning: None,
             }), &ctx());
             assert_eq!(
                 !app.model.kits[0].parsed_tags.contains_key(&internal),
@@ -441,7 +459,8 @@ mod tests {
         kit.write_mcc("doomed/new", "model", |_| {});
         let (tx, _rx) = mpsc::channel();
         let target = app.loose_recovery_context(0).unwrap();
-        assert!(delete_folder(confirm, Some(GameId::Halo3), &kit.names(), &target, &tx).is_err());
+        let tags = app.model.source().unwrap().tags.clone();
+        assert!(delete_folder(confirm, Some(GameId::Halo3), &kit.names(), &tags, &target, &tx).is_err());
         assert!(kit.root.join("doomed").exists());
         let occupied = kit.root.parent().unwrap().join("occupied");
         fs::create_dir_all(&occupied).unwrap();

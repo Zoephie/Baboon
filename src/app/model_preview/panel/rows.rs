@@ -26,7 +26,7 @@ pub(in crate::app::model_preview) struct CardRows {
 }
 
 impl CardRows {
-    /// A row of `add`, laid out left to right and centred on the row.
+    /// A row of `add`, laid out left to right and centered on the row.
     pub(in crate::app::model_preview) fn row<R>(
         &mut self,
         ui: &mut Ui,
@@ -118,7 +118,11 @@ pub(in crate::app::model_preview) fn value_slider(
         let spacing = ui.spacing().item_spacing.x;
         ui.spacing_mut().interact_size.x = VALUE_WIDTH;
         ui.spacing_mut().slider_width = (ui.available_width() - VALUE_WIDTH - spacing).max(40.0);
-        let slider = egui::Slider::new(value, 0.0..=1.0).fixed_decimals(3);
+        // Always-clamp also rounds untouched live inputs and reports them
+        // as edits, pinning the simulation to a three-decimal override.
+        let slider = egui::Slider::new(value, 0.0..=1.0)
+            .clamping(egui::SliderClamping::Edits)
+            .fixed_decimals(3);
         railed_slider(ui, slider, enabled, |_| Vec::new())
     })
     .inner

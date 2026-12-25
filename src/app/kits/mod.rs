@@ -10,8 +10,6 @@ use crate::app::shell::{
 };
 use crate::app::import::BlamUiState;
 use crate::app::documents::{DiskNotice, DiskWatch};
-use crate::app::references::read_entry_dependencies;
-use crate::app::search::FieldValueIndex;
 use crate::app::compare::GitReviewState;
 use crate::app::chimp::{ChimpState, ChimpView, KitSurface};
 use crate::core::document::value::is_saveable_tag;
@@ -20,6 +18,7 @@ use crate::app::editor::{
     ToolImportRequest, bitmap_reimport_data_path, bitmap_reimport_plan,
     geometry_import_verb, model_source_dir,
 };
+use crate::app::model_preview::load::job::drop_off_thread;
 use crate::app::ui_kit::wheel::{combo_box_with_wheel_step, combo_scroll_next_index};
 use crate::app::browser::{
     Bitmaps, DraggedTagRef, FilterCache, KitBrowser, Models,

@@ -1,18 +1,25 @@
 use super::*;
+use crate::core::document::apply::{DeferredOps, UndoStep};
 
 // An open tag's pane hands its edits on every frame, an empty set included,
 // because applying none is what ends the undo step that typing coalesces
 // into. Were the empty frames skipped, every edit after the first would fold
 // into one step that undo could only take back whole.
 
-fn steps(h: &mut Harness, key: &str) -> usize {
-    let kit = h.app.model.active;
-    let doc = h.app.model.kits[kit].parsed_tags.get_mut(key).expect("the tag is open");
-    let mut count = 0;
-    while doc.journal_undo().is_some() {
-        count += 1;
-    }
-    count
+fn steps(h: &Harness, key: &str) -> usize {
+    h.app.model.kits[h.app.model.active].parsed_tags[key].journal.stacks().0.len()
+}
+
+/// Set the shader's `material name`, as a pane hands over what its row
+/// committed.
+fn set_material_name(h: &mut Harness, key: &str, name: &str) {
+    let ops = DeferredOps {
+        pending: vec![PendingFieldEdit { path: "material name".to_owned(), input: name.to_owned() }],
+        ..Default::default()
+    };
+    let applied = h.app.apply_doc_ops(h.app.model.active, key, "Edit", ops, UndoStep::Coalesce)
+        .expect("the tag is open and can be edited");
+    assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_ok()), "{:?}", applied.status);
 }
 
 #[test]
@@ -27,13 +34,10 @@ fn a_drawn_frame_with_no_edits_ends_the_undo_step() {
     h.frame(Vec::new());
 
     // Two edits a frame apart, as typing makes them.
-    let kit = h.app.model.active;
-    let doc = h.app.model.kits[kit].parsed_tags.get_mut(&key).unwrap();
-    doc.journal_begin_edit("first");
+    set_material_name(&mut h, &key, "first");
     h.frame(Vec::new());
-    let doc = h.app.model.kits[kit].parsed_tags.get_mut(&key).unwrap();
-    doc.journal_begin_edit("second");
-    assert_eq!(steps(&mut h, &key), 2, "the frame between them ended the first");
+    set_material_name(&mut h, &key, "second");
+    assert_eq!(steps(&h, &key), 2, "the frame between them ended the first");
 }
 
 /// The check can fail: with no frame drawn between them, the two edits are
@@ -49,11 +53,9 @@ fn edits_with_no_frame_between_them_are_one_step() {
     let key = fixture::open_document(&mut h.app, path, tag);
     h.frame(Vec::new());
 
-    let kit = h.app.model.active;
-    let doc = h.app.model.kits[kit].parsed_tags.get_mut(&key).unwrap();
-    doc.journal_begin_edit("first");
-    doc.journal_begin_edit("second");
-    assert_eq!(steps(&mut h, &key), 1);
+    set_material_name(&mut h, &key, "first");
+    set_material_name(&mut h, &key, "second");
+    assert_eq!(steps(&h, &key), 1);
 }
 
 /// An open tag that nobody touches does not keep the window drawing. The
@@ -424,15 +426,14 @@ fn a_pasted_reference_takes_its_group_from_the_kits_game() {
     h.idle(2);
     let active = h.app.model.active;
     let block = "item/object/attachments";
-    crate::core::document::apply::add_block_element(
-        h.app.model.kits[active]
-            .parsed_tags
-            .get_mut(&key)
-            .unwrap()
-            .tag_mut(),
-        block,
-    )
-    .unwrap();
+    let committed = h.app.model.kits[active]
+        .parsed_tags
+        .get_mut(&key)
+        .unwrap()
+        .test_edit(|tag| {
+            crate::core::document::apply::add_block_element(tag, block).unwrap();
+        });
+    h.app.commit_documents(active, vec![(key.clone(), committed)]);
     h.app.dialogs.open(TsvPasteState {
         kit: h.app.model.kits[active].id,
         tag_key: key.clone(),

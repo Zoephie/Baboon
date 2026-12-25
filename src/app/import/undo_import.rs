@@ -9,6 +9,10 @@
 //! why, once an imported file has changed or is open with unsaved edits.
 
 use super::*;
+use blam_sim::tag_files::TagKit;
+use blam_tags::ChangeCause;
+use crate::app::documents::changes::ChangedTag;
+use crate::app::documents::commit::written_changes;
 use crate::app::shell::FolderRefactorUiState;
 use crate::core::folder_merge::Undoable;
 use crate::core::tag_key::{file_entry_key, file_key_path, key_identity};
@@ -23,6 +27,15 @@ pub(in crate::app) struct ImportUndo {
     pub(in crate::app) recovery_batch: Option<PathBuf>,
     /// What it did: "142 imported · 3 replaced (in recovery folder)".
     pub(in crate::app) summary: String,
+}
+
+/// An import that was taken back.
+pub(in crate::app) struct UndoneImport {
+    /// The kit it had gone into.
+    pub(in crate::app) kit: KitId,
+    /// What whoever shows one of its tags is told: which came out again, and
+    /// which hold what they held before.
+    pub(in crate::app) written: Vec<ChangedTag>,
 }
 
 impl Baboon {
@@ -91,15 +104,17 @@ impl Baboon {
             progress: None,
         });
         self.model.info("Undoing the port");
+        let source = self.model.kit(undo.kit).and_then(|kit| kit.source.as_ref());
+        let tags = source.map(|source| source.tags.clone());
         self.spawn_job(
-            move || WorkerMessage::ImportUndone(undo_import_job(undo)),
+            move || WorkerMessage::ImportUndone(undo_import_job(undo, tags.as_ref())),
             |error| WorkerMessage::ImportUndone(Err((format!("Undoing the port crashed: {error}"), None))),
         );
     }
 
     pub(in crate::app) fn handle_import_undone(
         &mut self,
-        result: Result<KitId, (String, Option<Box<ImportUndo>>)>,
+        result: Result<UndoneImport, (String, Option<Box<ImportUndo>>)>,
         ctx: &egui::Context,
     ) {
         self.import.undoing = false;
@@ -114,7 +129,7 @@ impl Baboon {
             self.tag_ops.folder_refactor = None;
         }
         match result {
-            Ok(kit) => {
+            Ok(UndoneImport { kit, written }) => {
                 self.model.info("Port undone: the tags it added were taken out and any it replaced put back");
                 if let Some(dialog) = self
                     .dialogs
@@ -125,9 +140,7 @@ impl Baboon {
                     dialog.copy.summary = Some(PORT_UNDONE.to_owned());
                     dialog.error = None;
                 }
-                if self.model.kit_index(kit).is_some() {
-                    self.refresh_after_import(kit, ctx);
-                }
+                self.import_landed(kit, written, ctx);
             }
             Err((error, back)) => {
                 // Another file operation ran meanwhile, so undoing later
@@ -164,15 +177,19 @@ impl Baboon {
     }
 }
 
-/// Undo `undo`'s import: the kit it was in, or why not, handing it back
-/// when it can be tried again.
-fn undo_import_job(undo: ImportUndo) -> Result<KitId, (String, Option<Box<ImportUndo>>)> {
+/// Undo `undo`'s import, or say why not, handing it back when it can be tried
+/// again. `tags` is the reader of the kit it was in, if that is still open.
+fn undo_import_job(
+    undo: ImportUndo,
+    tags: Option<&TagKit>,
+) -> Result<UndoneImport, (String, Option<Box<ImportUndo>>)> {
     let ImportUndo {
         kit,
         journal,
         recovery_batch,
         summary,
     } = undo;
+    let files: Vec<PathBuf> = journal.paths().map(Path::to_path_buf).collect();
     match journal.undo() {
         Ok(()) => {
             // The undo itself succeeded; a recovery folder left behind is
@@ -182,7 +199,8 @@ fn undo_import_job(undo: ImportUndo) -> Result<KitId, (String, Option<Box<Import
             {
                 eprintln!("Port undone, but its recovery copies at {} could not be removed: {error}", batch.display());
             }
-            Ok(kit)
+            let written = tags.map_or_else(Vec::new, |tags| written_changes(tags, &files, ChangeCause::Import));
+            Ok(UndoneImport { kit, written })
         }
         Err((error, journal)) => Err((
             error,

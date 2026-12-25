@@ -9,6 +9,7 @@ mod tests {
     use blam_render::render::render_lightmap_shadows_halo1::shadow_map_source;
     use blam_render::render::render_mesh::MeshId;
     use blam_render::render::render_mesh::MeshPart;
+    use blam_render::render::render_mesh::PartKind;
     use blam_render::render::render_scene::Scene;
     use blam_render::render_methods::render_method_submit::MaterialId;
     use blam_render::render_methods::render_method_submit_halo1::materials::CeLighting;
@@ -152,7 +153,8 @@ mod tests {
                 placed.insert(i as usize, instance);
             }
         }
-        let full_lights: Vec<CeDynamicLight> = ce.objects.lights.iter().map(|l| (**l).clone()).collect();
+        // The objects' own: an effect's lights join after the objects are lit.
+        let full_lights: Vec<CeDynamicLight> = ce.objects.lights.iter().filter(|l| l.live.is_none()).map(|l| (**l).clone()).collect();
         let tag_source = source.tag_source();
         let mut provider = crate::core::source::store::loose_tags(&source.tags_root, source.game, &source.definitions_root);
         let mut builder = CeObjectBuilder::new(&crate::app::model_preview::load::render_host::render_host(), &tag_source);
@@ -179,7 +181,7 @@ mod tests {
                 (a, f) => panic!("object {index}: alone drew {}, the level build drew {}", a.is_some(), f.is_some()),
             }
             let mut value = alone.value.clone();
-            value.points = ce_object_point_lights(&full_lights, index, alone.sphere.0, alone.sphere.1, 0.0);
+            value.level_points = Some(ce_object_point_lights(&full_lights, index, alone.sphere.0, alone.sphere.1, 0.0, &ce.objects.hidden));
             assert_eq!(format!("{value:?}"), format!("{:?}", ce.objects.values[index]), "object {index}: its values");
             assert_eq!(alone.sphere, ce.objects.spheres[index], "object {index}: its sphere");
             let full_own: Vec<String> = ce.objects.lights.iter().filter(|l| l.object == index).map(|l| format!("{:?} {:?} {:?}", l.position, l.forward, l.definition.tag)).collect();
@@ -282,6 +284,16 @@ mod tests {
         let barricades = of("scenery\\h_barricade_large\\h_barricade_large");
         assert!(!barricades.is_empty(), "a10 places large barricades");
         assert!(barricades.iter().all(|&i| ce.objects.values[i].animation.is_none()), "no graph: no animation");
+        // A transparent part of a looping scenery sorts where its node is, and
+        // nothing else's sort point moves.
+        let scene = &built.scene;
+        for at in ce.objects.instances.clone() {
+            let instance = &scene.instances[at as usize];
+            let sorts = scene.meshes[instance.mesh.0 as usize].desc.parts.iter().any(|part| part.kind == PartKind::Transparent && part.sort.is_some());
+            let animates = (0..level.objects.len()).any(|i| instance.pick == PickId::object(i as u32) && ce.objects.values[i].animation.is_some());
+            assert_eq!(scene.moving.contains_key(&at), animates && sorts, "instance {at}");
+            assert_eq!(scene.placed(at), Some(instance.transform), "instance {at} stays put");
+        }
     }
 
     /// What reads an animated scenery's shape follows its pose, not the

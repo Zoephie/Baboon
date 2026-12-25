@@ -1,21 +1,22 @@
 //! Open tags as documents: selecting and loading them, saving, undo and redo,
-//! and closing tabs or the app with the save-changes prompt.
+//! closing tabs or the app with the save-changes prompt, and telling everybody
+//! who shows a tag what changed.
 
 use super::*;
 use crate::app::shell::{OperationNotice, WorkerMessage, spawn_worker};
-use crate::app::kits::{
-    KitId, KitStamp, document_edits_are_saveable, is_shader_grid_template_group, is_render_method_layout_group,
-};
+use crate::app::kits::{KitId, KitStamp, document_edits_are_saveable};
 use crate::app::tag_ops::NewTagGroup;
 use crate::app::browser::tag_file_name;
 use crate::app::mods::OverwriteConfirm;
 use crate::app::chimp::ChimpLevelPhase;
 use crate::core::document::value::unsaveable_reason;
-use crate::core::source::reads::Changed;
 use crate::core::source::watch::{FolderWatch, WATCH_QUIET};
 use crate::app::editor::{ColorPopupWindow, DeferredFileAction, FunctionPopupWindow, format_byte_count};
 use crate::app::export::ContainerDumpReport;
 
+pub(in crate::app) mod changes;
+pub(in crate::app) use changes::ChangeQueue;
+pub(in crate::app) mod commit;
 pub(in crate::app) mod selection;
 pub(in crate::app) mod disk_changes;
 pub(in crate::app) mod disk_save_confirm;
@@ -30,8 +31,8 @@ pub(in crate::app) use undo::claim_history_target;
 pub(in crate::app) mod state;
 pub(in crate::app) use state::*;
 
-/// Documents: the close in progress. Its save-changes prompt is a dialog in
-/// the host.
+/// Documents: the close in progress, whose save-changes prompt is a dialog in
+/// the host, and the changes nobody was told of yet.
 pub(in crate::app) struct DocumentsFeature {
     /// Let the next request to close the app through without the prompt: set
     /// once the prompt has been answered and the app is closing for real. See
@@ -40,6 +41,8 @@ pub(in crate::app) struct DocumentsFeature {
     /// Whether the window had focus last frame, so regaining it can be told
     /// apart: that is when open tags are checked for changes on disk.
     pub(in crate::app) window_focused: bool,
+    /// What changed since the last frame ([`Baboon::publish_changes`]).
+    pub(in crate::app) changes: ChangeQueue,
 }
 
 /// What the document windows can be asked to do.

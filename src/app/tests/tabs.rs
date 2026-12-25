@@ -82,10 +82,10 @@ fn tab_geometry_stays_fixed_when_a_document_becomes_dirty_and_clean_again() {
     let rects = |h: &Harness| ids.iter().map(|id| h.ctx.read_response(*id).expect("tab response").rect).collect::<Vec<_>>();
     let clean = rects(&h);
     for key in &keys {
-        h.app.model.kits[h.app.model.active].parsed_tags.get_mut(key).unwrap().dirty.touch();
+        h.app.model.kits[h.app.model.active].parsed_tags.get_mut(key).unwrap().test_touch();
         h.idle(4);
         assert_eq!(rects(&h), clean, "marking a tab dirty must not move its close button or neighboring tabs");
-        h.app.model.kits[h.app.model.active].parsed_tags.get_mut(key).unwrap().dirty.clear();
+        h.app.model.kits[h.app.model.active].parsed_tags.get_mut(key).unwrap().test_saved();
         h.idle(4);
         assert_eq!(rects(&h), clean, "clearing the dirty state must not resize tabs");
     }
@@ -118,7 +118,7 @@ fn split_page_gaps_and_browser_edges_remain_resizable() {
 #[test]
 fn dirty_tag_tabs_are_amber_and_inactive_neighbors_have_dividers() {
     let (mut h, keys) = three_tabs();
-    h.app.model.kits[0].parsed_tags.get_mut(&keys[0]).unwrap().dirty.touch();
+    h.app.model.kits[0].parsed_tags.get_mut(&keys[0]).unwrap().test_touch();
     h.frame(Vec::new());
     let shapes = h.frame_shapes();
     let kit = h.app.model.kits[0].id;
@@ -188,7 +188,7 @@ fn home_tab_preserves_dirty_documents_and_split_layout_and_returns_to_the_kit() 
     let (mut h, keys) = three_tabs();
     let kit = h.app.model.kits[h.app.model.active].id;
     *h.app.views[kit].tag_trees.home_tree_mut() = egui_tiles::Tree::new_horizontal(crate::app::kits::tag_tree_id(kit, crate::app::shell::WindowId(0)), keys.clone());
-    h.app.model.kits[0].parsed_tags.get_mut(&keys[0]).unwrap().dirty.touch();
+    h.app.model.kits[0].parsed_tags.get_mut(&keys[0]).unwrap().test_touch();
     h.idle(4);
     let layout = |h: &Harness| h.app.views[kit].tag_trees.home_tree().unwrap().tiles.iter().filter_map(|(id, tile)| {
         match tile { egui_tiles::Tile::Container(container) => Some((*id, container.children_vec())), _ => None }

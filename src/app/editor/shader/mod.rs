@@ -3,6 +3,8 @@
 use super::*;
 use blam_tags::render_method::Halo2ShaderParameterType;
 
+pub(in crate::app) mod grid_forms;
+pub(in crate::app) use grid_forms::*;
 mod h2;
 pub(in crate::app) use h2::*;
 mod classic_rows;
@@ -14,7 +16,7 @@ pub(in crate::app) use rows::*;
 mod editing;
 pub(in crate::app) use editing::*;
 mod material_tag;
-pub(in crate::app) use material_tag::{build_embedded_material_editor_model, build_material_tag_editor_model};
+pub(in crate::app) use material_tag::{build_embedded_material_editor_model, build_material_editor_model};
 mod widgets;
 pub(in crate::app) use widgets::*;
 mod function_clipboard;
@@ -535,16 +537,10 @@ pub(in crate::app) struct ShaderFlagOption {
     label: String,
 }
 
-pub(in crate::app) fn build_shader_editor_model(
-    tag: &TagFile,
-    group_tag: u32,
-    source: Option<&TagSource>,
-    caches: &mut RenderMethodCaches,
-    open_tags: Option<&dyn OpenTags>,
-) -> Option<ShaderEditorModel> {
+pub(in crate::app) fn build_shader_editor_model(tag: &TagFile, group_tag: u32, forms: &GridForms) -> Option<ShaderEditorModel> {
     let render_method = RenderMethod::from_tag(tag).ok()?;
     let edit_prefix = render_method_edit_prefix(tag);
-    build_render_method_grid(tag, render_method, &edit_prefix, group_tag, false, source, caches, open_tags)
+    build_render_method_grid(tag, render_method, &edit_prefix, group_tag, false, forms)
 }
 
 /// The shader grid of a render method a tag embeds at `struct_path` (a Halo 3 to Reach
@@ -555,49 +551,32 @@ pub(in crate::app) fn build_embedded_shader_editor_model(
     tag: &TagFile,
     struct_path: &str,
     shader_group: u32,
-    source: Option<&TagSource>,
-    caches: &mut RenderMethodCaches,
-    open_tags: Option<&dyn OpenTags>,
+    forms: &GridForms,
 ) -> Option<ShaderEditorModel> {
     let embedded = tag.root().field_path(struct_path)?.as_struct()?;
     let mut render_method = RenderMethod::from_struct(&embedded).ok()?;
     render_method.group_tag = shader_group;
     render_method.class =
         blam_tags::render_method::RenderMethodClass::from_group_tag_or_other(shader_group.to_be_bytes());
-    build_render_method_grid(tag, render_method, struct_path, shader_group, true, source, caches, open_tags)
+    build_render_method_grid(tag, render_method, struct_path, shader_group, true, forms)
 }
 
 /// The grid of the render method at `edit_prefix` in `tag`: a shader tag's own, or one
 /// the tag `embedded` (which has no material names of its own).
-#[allow(clippy::too_many_arguments)]
 fn build_render_method_grid(
     tag: &TagFile,
     render_method: RenderMethod,
     edit_prefix: &str,
     group_tag: u32,
     embedded: bool,
-    source: Option<&TagSource>,
-    caches: &mut RenderMethodCaches,
-    open_tags: Option<&dyn OpenTags>,
+    forms: &GridForms,
 ) -> Option<ShaderEditorModel> {
-    let RenderMethodCaches { rmdf: rmdf_cache, rmop: rmop_cache, templates, .. } = caches;
-    let source = source?;
-    // No `catch_unwind` here, and that is worth keeping straight: this used to be
-    // guarded because a recompiled shader's animated-parameter type names made
-    // blam-tags' enum resolver panic mid-frame. The resolver reports an unresolved
-    // value now (`TagStruct::enum_value` gives `EnumRead::Unknown`), so a tag that names an
-    // option this build does not map reads with that field defaulted instead of
-    // taking the pane down. `ok()` is only for a genuine parse error.
-    if render_method.definition_path.is_empty() {
-        return None;
-    }
-    let definition =
-        cached_render_method_definition(source, &render_method.definition_path, rmdf_cache)?;
+    let definition = forms.definition(&render_method.definition_path)?.ok()?;
     // Reach's template fields; Halo 3 and ODST have none.
     let has_template_fields =
         tag.root().field_path(&append_field_path(edit_prefix, "is template")).is_some();
     let link = if has_template_fields {
-        template_link(&render_method, source, templates, open_tags)
+        template_link(&render_method, forms)
     } else {
         TemplateLink::None
     };
@@ -609,11 +588,18 @@ fn build_render_method_grid(
 
     let mut active_names = std::collections::HashSet::new();
     let mut options_loaded = true;
+    // Why an option the shader builds with shows no rows.
+    let mut notes = Vec::new();
     if !definition.global_options_path.is_empty() {
-        if let Some(option) = cached_render_method_option(source, &definition.global_options_path, rmop_cache) {
-            active_names.extend(option.parameters.iter().map(|parameter| parameter.parameter_name.clone()));
-        } else {
-            options_loaded = false;
+        match forms.option(&definition.global_options_path) {
+            Some(Ok(option)) => {
+                active_names.extend(option.parameters.iter().map(|parameter| parameter.parameter_name.clone()));
+            }
+            Some(Err(why)) => {
+                options_loaded = false;
+                notes.push(missing_form_note("global options", why));
+            }
+            None => options_loaded = false,
         }
     }
     let mut categories = Vec::new();
@@ -667,11 +653,17 @@ fn build_render_method_grid(
         if selected_option.option_path.is_empty() {
             continue;
         }
-        let Some(option) =
-            cached_render_method_option(source, &selected_option.option_path, rmop_cache)
-        else {
-            options_loaded = false;
-            continue;
+        let option = match forms.option(&selected_option.option_path) {
+            Some(Ok(option)) => option,
+            Some(Err(why)) => {
+                options_loaded = false;
+                notes.push(missing_form_note(&category.category_name, why));
+                continue;
+            }
+            None => {
+                options_loaded = false;
+                continue;
+            }
         };
         active_names.extend(option.parameters.iter().map(|parameter| parameter.parameter_name.clone()));
         let row_template = match template {
@@ -679,7 +671,7 @@ fn build_render_method_grid(
             None if authoring_locks => RowTemplateContext::Template { category: index },
             None => RowTemplateContext::None,
         };
-        let rows = shader_rows_from_option(tag, &render_method, &option, edit_prefix, row_template);
+        let rows = shader_rows_from_option(tag, &render_method, option, edit_prefix, row_template);
         if rows.is_empty() {
             continue;
         }
@@ -822,15 +814,16 @@ fn build_render_method_grid(
         _ => None,
     };
 
-    let mode_names = rmop_cache.values().flatten()
-        .find(|option| !option.filter_mode_names.is_empty() || !option.address_mode_names.is_empty())
-        .cloned();
+    // Every option carries the game's lists; one without parameters has none.
+    let mode_names = option_paths(definition)
+        .filter_map(|path| forms.option(path)?.ok())
+        .find(|option| !option.filter_mode_names.is_empty() || !option.address_mode_names.is_empty());
     let mut unused_parameters = if options_loaded {
-        unused_render_method_parameters(tag, &render_method, edit_prefix, &active_names, mode_names.as_deref())
+        unused_render_method_parameters(tag, &render_method, edit_prefix, &active_names, mode_names.map(|option| &**option))
     } else {
         Vec::new()
     };
-    place_unused_parameters_in_categories(source, &definition, rmop_cache, &mut unused_parameters);
+    place_unused_parameters_in_categories(definition, forms, &mut unused_parameters);
     for (index, category) in definition.categories.iter().enumerate() {
         let title = category.category_name.to_ascii_uppercase();
         if unused_parameters.iter().any(|parameter| parameter.category.as_ref() == Some(&title)) && !sections.iter().any(|section| section.title == title) {
@@ -869,7 +862,7 @@ fn build_render_method_grid(
         categories,
         sections,
         unused_parameters,
-        top_rows: Vec::new(),
+        top_rows: notes,
         atmosphere_flags,
         custom_fog_setting_index,
         sort_layer,
@@ -879,10 +872,14 @@ fn build_render_method_grid(
     .with_template_marks())
 }
 
+/// The row above the grid that says why `what` is missing from it.
+fn missing_form_note(what: &str, why: &blam_tags::TagLoadError) -> ShaderGridRow {
+    shader_plain_value_row(what.to_owned(), String::new(), why.to_string(), Some(RowType::plain("note")))
+}
+
 fn place_unused_parameters_in_categories(
-    source: &TagSource,
     definition: &RenderMethodDefinition,
-    cache: &mut RenderMethodOptionCache,
+    forms: &GridForms,
     unused: &mut [UnusedShaderParameter],
 ) {
     if unused.is_empty() {
@@ -895,8 +892,7 @@ fn place_unused_parameters_in_categories(
             if option.option_path.is_empty() {
                 continue;
             }
-            let Some(option) = cached_render_method_option(source, &option.option_path, cache)
-            else {
+            let Some(Ok(option)) = forms.option(&option.option_path) else {
                 complete = false;
                 continue;
             };

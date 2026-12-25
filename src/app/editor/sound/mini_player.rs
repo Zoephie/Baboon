@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use super::{DeckPlay, PlayerDeck, deck_id, random_other};
+use super::{PlayerDeck, deck_id, random_other};
 
 use egui::{Align2, CornerRadius, Frame, RichText, Sense, Vec2};
 
@@ -97,7 +97,7 @@ pub(in crate::app) fn draw_sound_mini_player(cx: &Ctx<'_>, audio: &AudioState) {
 
     // The tab's clips, when its player left them, and which one plays.
     let deck = ctx
-        .data(|data| data.get_temp::<Arc<PlayerDeck>>(deck_id(&owner.key)))
+        .data(|data| data.get_temp::<Arc<PlayerDeck>>(deck_id((Some(owner.kit), &owner.key))))
         .filter(|deck| deck.belongs_to(Some(owner.kit)));
     let current = deck.as_ref().and_then(|deck| {
         let id = playback.clip.as_deref()?;
@@ -299,7 +299,7 @@ pub(super) fn skip_to(
     if Some(to) == current {
         return;
     }
-    let (id, action) = &deck.clips[to];
+    let (id, start) = &deck.clips[to];
     // A region belongs to the clip it was drawn on.
     if let Some((from, _)) = current.and_then(|current| deck.clips.get(current))
         && ctx.data(|data| data.get_temp::<(String, f64, f64)>(deck.region_id)).is_some()
@@ -308,10 +308,8 @@ pub(super) fn skip_to(
         requests.push_for_clip(SoundAction::SetRegion(None), from.clone());
     }
     super::player::select_clip(ctx, requests, deck.selection_id, id);
-    // A referenced sound is read here, when it is skipped to, rather than
-    // when the deck was built.
-    if let Some(action) = action.as_ref().and_then(DeckPlay::action) {
-        requests.play_clip(action, id.clone());
+    if let Some(start) = start.clone() {
+        requests.play_clip(start.into_action(), id.clone());
     }
 }
 

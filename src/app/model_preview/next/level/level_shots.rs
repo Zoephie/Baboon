@@ -21,7 +21,8 @@ use blam_render::render::render_mesh::MeshId;
 #[cfg(target_os = "macos")]
 use blam_render::render::render_visibility::{camera_ray, instance_sphere};
 
-
+#[cfg(any(target_os = "macos", windows))]
+mod reach_cutouts;
 
 /// Omit this placement's draw only. Other instances may share the mesh;
 /// keep all instance and part indices stable for picking and comparison.
@@ -45,6 +46,11 @@ fn omit_part(scene: &mut blam_render::render::render_scene::Scene, instance: usi
 /// `BABOON_LEVEL_LAYERS_OFF=<comma list>` hides layers as the
 /// panel's Layers menu does (`host::layers::Layer::key` names: `sky`,
 /// `structure`, `objects`, `fog`, `post`…; `+visr` shows ODST's VISR).
+/// `BABOON_LEVEL_DROP=<comma list>` removes the named stages verbatim.
+/// On Reach, dropping `reach mask onto single pass` (entry 144) omits the
+/// transfer from albedo to HDR. To isolate the mask, keep 144 and suppress
+/// its mask writers; to inspect the forward draw before 144, read albedo
+/// and normal rather than scene HDR.
 /// `BABOON_LEVEL_SELECT=<subjects>` (`scenery:0`, `scenery[12]`, `pick:<n>`)
 /// draws the editor's selection boxes over the shot, and
 /// `BABOON_LEVEL_OVERLAYS=placements,opaque` every placement's box / no
@@ -603,6 +609,18 @@ mod level_shot {
         }
     }
 
+    fn linear_srgb_texel([r, g, b, a]: [f32; 4]) -> [f32; 4] {
+        use blam_tags::math::color_math::srgb_to_linear;
+        [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a]
+    }
+
+    fn rgb10a2_texel(bytes: &[u8]) -> ([u32; 4], [f32; 4]) {
+        let word = u32::from_le_bytes(bytes.try_into().expect("a packed RGB10A2 texel"));
+        let codes = [word & 1023, (word >> 10) & 1023, (word >> 20) & 1023, word >> 30];
+        let [r, g, b, a] = codes.map(|code| code as f32);
+        (codes, [r / 1023.0, g / 1023.0, b / 1023.0, a / 3.0])
+    }
+
     /// `BABOON_LEVEL_PICK_TERMS` (see its use in [`level_shot`]).
     #[allow(clippy::too_many_arguments)]
     fn pick_terms(
@@ -642,21 +660,13 @@ mod level_shot {
                 F::Rgba16Float => b.as_chunks::<2>().0.iter().map(|h| half_to_f32(u16::from_le_bytes(*h))).collect(),
                 F::Rgba16Unorm => b.as_chunks::<2>().0.iter().map(|v| f32::from(u16::from_le_bytes(*v)) / 65535.0).collect(),
                 F::Rgba32Float | F::R32Float | F::Rg32Float => b.as_chunks::<4>().0.iter().map(|f| f32::from_le_bytes(*f)).collect(),
-                F::Rgba8Unorm | F::Bgra8Unorm | F::R8Unorm | F::Rg8Unorm => b.iter().map(|&c| f32::from(c) / 255.0).collect(),
+                F::Rgba8Unorm | F::R8Unorm | F::Rg8Unorm => b.iter().map(|&c| f32::from(c) / 255.0).collect(),
+                F::Bgra8Unorm => [b[2], b[1], b[0], b[3]].map(|c| f32::from(c) / 255.0).to_vec(),
                 // As a shader's fetch reads it: the colour linear, the alpha
                 // as stored.
-                F::Rgba8UnormSrgb | F::Bgra8UnormSrgb => b
-                    .iter()
-                    .enumerate()
-                    .map(|(k, &c)| {
-                        let v = f32::from(c) / 255.0;
-                        if k == 3 { v } else if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-                    })
-                    .collect(),
-                F::Rgb10a2Unorm => {
-                    let w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                    vec![(w & 1023) as f32 / 1023.0, ((w >> 10) & 1023) as f32 / 1023.0, ((w >> 20) & 1023) as f32 / 1023.0, (w >> 30) as f32 / 3.0]
-                }
+                F::Rgba8UnormSrgb => linear_srgb_texel([b[0], b[1], b[2], b[3]].map(|c| f32::from(c) / 255.0)).to_vec(),
+                F::Bgra8UnormSrgb => linear_srgb_texel([b[2], b[1], b[0], b[3]].map(|c| f32::from(c) / 255.0)).to_vec(),
+                F::Rgb10a2Unorm => rgb10a2_texel(b).1.to_vec(),
                 other => return Err(format!("{other:?} unread")),
             })
         };
@@ -915,6 +925,22 @@ mod level_shot {
         }
         let time: f32 = std::env::var("BABOON_LEVEL_TIME").ok().map_or(0.0, |t| t.trim().parse().expect("BABOON_LEVEL_TIME: seconds"));
         advance_level(&loaded.scene, &camera, size, LevelMoment::still(time));
+        // A still holds effects and exposure fixed. To isolate the H4
+        // sheet history, evaluate the same stationary view for an explicit
+        // number of game ticks, leaving all other clocks at the still time.
+        if let Ok(ticks) = std::env::var("BABOON_LEVEL_PATCHY_TICKS") {
+            let ticks: u32 = ticks.parse().expect("BABOON_LEVEL_PATCHY_TICKS: unsigned tick count");
+            let layer = loaded.scene.halo4.as_ref().and_then(|part| part.patchy_fog.as_ref()).expect("a level with H4 patchy fog");
+            let view = camera.view(size);
+            let cluster = visible.start.map(|c| (c.bsp, c.cluster));
+            let dt = 1.0 / blam_sim::game::game_rules::game_tick_rate(loaded.level.scenario.game).unwrap();
+            layer.constants(&view, cluster).expect("active fog at the camera");
+            for _ in 0..ticks {
+                layer.advance(dt);
+                layer.constants(&view, cluster).expect("active fog at the camera");
+            }
+            println!("patchy fog: {ticks} stationary ticks of {dt}s");
+        }
         let mut timed = scene_at(&loaded.scene.scene, time);
         // Inspect a specific draw even when the CPU ray hits another part
         // first. Omission zeroes only the selected part's draw range in a
@@ -1207,9 +1233,12 @@ mod level_shot {
         // F15 H2-BRIDGE diagnostic: `BABOON_LEVEL_TEXELS=x,y[;x,y…]` prints
         // each pixel's texel in the HDR and LDR targets and in every frame
         // target of the frame's size (rows as the targets store them).
+        // sRGB also shows the shader's decoded value, and RGB10A2 shows
+        // both the normalized lanes and their integer codes.
         if let Ok(spec) = std::env::var("BABOON_LEVEL_TEXELS") {
             use blam_tags::math::floating_point_tools::half_to_f32;
             use blam_render::rasterizer::rasterizer_readback::read_back;
+            use wgpu::TextureFormat as F;
             let pixels: Vec<[u32; 2]> = spec
                 .split(';')
                 .map(|p| {
@@ -1217,26 +1246,37 @@ mod level_shot {
                     [v[0], v[1]]
                 })
                 .collect();
-            let texels = |texture: &GpuTexture| -> Option<Vec<f32>> {
-                let read = || read_back(gpu, &texture.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
-                Some(match texture.format {
-                    wgpu::TextureFormat::Rg11b10Ufloat | wgpu::TextureFormat::Rgba16Float => read_back_hdr(gpu, texture).into_iter().map(half_to_f32).collect(),
-                    wgpu::TextureFormat::Rgba32Float => read().as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
-                    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => read().iter().map(|&b| f32::from(b) / 255.0).collect(),
-                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => read().as_chunks::<4>().0.iter().flat_map(|b| [b[2], b[1], b[0], b[3]]).map(|b| f32::from(b) / 255.0).collect(),
-                    _ => return None,
-                })
-            };
             let report = |name: &str, texture: &GpuTexture| {
                 let format = texture.format;
-                let Some(all) = texels(texture) else {
-                    println!("texels {name}: format {format:?} not read");
-                    return;
+                let decode: fn(&[u8]) -> [f32; 4] = match format {
+                    F::Rg11b10Ufloat => |b| unpack_rg11b10(u32::from_le_bytes([b[0], b[1], b[2], b[3]])).map(half_to_f32),
+                    F::Rgba16Float => |b| std::array::from_fn(|lane| half_to_f32(u16::from_le_bytes([b[lane * 2], b[lane * 2 + 1]]))),
+                    F::Rgba32Float => |b| std::array::from_fn(|lane| f32::from_le_bytes(b[lane * 4..lane * 4 + 4].try_into().unwrap())),
+                    F::Rgba8Unorm | F::Rgba8UnormSrgb => |b| [b[0], b[1], b[2], b[3]].map(|c| f32::from(c) / 255.0),
+                    F::Bgra8Unorm | F::Bgra8UnormSrgb => |b| [b[2], b[1], b[0], b[3]].map(|c| f32::from(c) / 255.0),
+                    F::Rgb10a2Unorm => |b| rgb10a2_texel(b).1,
+                    _ => {
+                        println!("texels {name}: format {format:?} not read");
+                        return;
+                    }
                 };
-                let width = texture.texture.width();
-                for [x, y] in &pixels {
-                    let at = (*y * width + *x) as usize * 4;
-                    println!("texel {name} ({format:?}) at ({x}, {y}): {:?}", all.get(at..at + 4));
+                let stride = format.block_copy_size(None).expect("a colour texel size") as usize;
+                let bytes = read_back(gpu, &texture.texture, wgpu::TextureAspect::All, 0, 0).expect("the texture reads back");
+                let (width, height) = (texture.texture.width(), texture.texture.height());
+                for &[x, y] in &pixels {
+                    let texel = (x < width && y < height).then(|| {
+                        let at = (y as usize * width as usize + x as usize) * stride;
+                        &bytes[at..at + stride]
+                    });
+                    let values = texel.map(decode);
+                    println!("texel {name} ({format:?}) at ({x}, {y}): {values:?}");
+                    if let (Some(b), Some(stored)) = (texel, values) {
+                        match format {
+                            F::Rgba8UnormSrgb | F::Bgra8UnormSrgb => println!("  stored bytes: {b:?}; shader-linear RGBA: {:?}", linear_srgb_texel(stored)),
+                            F::Rgb10a2Unorm => println!("  stored RGBA codes: {:?}", rgb10a2_texel(b).0),
+                            _ => {}
+                        }
+                    }
                 }
             };
             report("scene hdr", &targets.hdr);
@@ -1705,10 +1745,15 @@ mod start_stills {
         let scene = scene_at(&loaded.scene.scene, 0.0);
         let frame = layered_frame(&loaded.scene, DebugColour::Game, LevelLayers::ALL_ON);
         let targets = SceneTargets::for_frame(gpu, SIZE, &frame);
-        if matches!(game, GameId::Halo4 | GameId::Halo2Amp) {
-            let expected = if gpu.packed_hdr_targets() { wgpu::TextureFormat::Rg11b10Ufloat } else { wgpu::TextureFormat::Rgba16Float };
-            assert_eq!(frame.hdr_format(gpu), expected, "{scenario}: device-resolved H4/H2AMP HDR preference");
-            assert_eq!(targets.hdr.texture.format(), expected, "{scenario}: actual H4/H2AMP HDR attachment");
+        let expected = match game {
+            GameId::Halo3 | GameId::Halo3Odst => Some(wgpu::TextureFormat::Rgba8UnormSrgb),
+            GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp if gpu.packed_hdr_targets() => Some(wgpu::TextureFormat::Rg11b10Ufloat),
+            GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp => Some(wgpu::TextureFormat::Rgba16Float),
+            _ => None,
+        };
+        if let Some(expected) = expected {
+            assert_eq!(frame.hdr_format(gpu), expected, "{scenario}: device-resolved {game:?} HDR preference");
+            assert_eq!(targets.hdr.texture.format(), expected, "{scenario}: actual {game:?} HDR attachment");
         }
         let mut caches = ResourceCaches::new(gpu, Budget::default());
         let stats = draw_until_ready(gpu, &frame, &scene, &visible.visible, &mut caches, &camera.view(SIZE), &targets);
@@ -1737,7 +1782,7 @@ mod start_stills {
         advance_level(&loaded.scene, &camera, size, LevelMoment::still(0.0));
         let scene = scene_at(&loaded.scene.scene, 0.0);
         let frame = layered_frame(&loaded.scene, DebugColour::Game, layers);
-        let targets = SceneTargets::new(gpu, size);
+        let targets = SceneTargets::for_frame(gpu, size, &frame);
         let mut caches = ResourceCaches::new(gpu, Budget::default());
         let stats = draw_until_ready(gpu, &frame, &scene, &visible.visible, &mut caches, &camera.view(size), &targets);
         assert_eq!(stats.draws_waiting, 0, "every draw ready");

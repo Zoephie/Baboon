@@ -1,101 +1,101 @@
-//! The card framework, headless: a tab per card and per scenario tab,
-//! cards a game lacks are absent, the left pane, folding to the tab strip,
-//! the order and hide actions, and the game sets.
+//! The card framework, headless: a tab per card and per page, cards a game
+//! lacks are absent, the left pane, folding to the tab strip, the order and
+//! hide actions, and the game sets.
 
 use super::*;
 use crate::app::ui_kit::dock::TAB_RAIL_WIDTH;
 use crate::app::ui_kit::pane_grid::TabDrop;
 
-fn alpha_body(ui: &mut Ui, _cx: &mut CardCx<'_, '_>) {
+type TestBody = fn(&mut Ui, &mut TestPage);
+type TestMenu = fn(&mut Ui, ToolbarMenu, &mut TestPage);
+type TestCheck = fn(&TestPage) -> bool;
+type TestCard = CardDef<TestBody, TestMenu, TestCheck>;
+
+#[derive(Default)]
+struct TestPage {
+    key: String,
+    sidebar: SidebarState,
+    game: Option<GameId>,
+    ready: bool,
+}
+
+impl SidebarCx for TestPage {
+    type Body = TestBody;
+    type Menu = TestMenu;
+    type Check = TestCheck;
+
+    fn sidebar(&mut self) -> &mut SidebarState {
+        &mut self.sidebar
+    }
+
+    fn key(&self) -> &str {
+        &self.key
+    }
+
+
+    fn ready(&self) -> bool {
+        self.ready
+    }
+
+    fn draw(&mut self, ui: &mut Ui, body: Self::Body) {
+        body(ui, self);
+    }
+
+    fn menu(&mut self, ui: &mut Ui, at: ToolbarMenu, menu: Self::Menu) {
+        menu(ui, at, self);
+    }
+
+    fn check(&self, check: Self::Check) -> bool {
+        check(self)
+    }
+}
+
+fn alpha_body(ui: &mut Ui, _cx: &mut TestPage) {
     ui.label("alpha body");
 }
 
-fn beta_body(ui: &mut Ui, _cx: &mut CardCx<'_, '_>) {
+fn beta_body(ui: &mut Ui, _cx: &mut TestPage) {
     ui.label("beta body");
 }
 
-fn halo4_body(ui: &mut Ui, _cx: &mut CardCx<'_, '_>) {
+fn halo4_body(ui: &mut Ui, _cx: &mut TestPage) {
     ui.label("halo 4 body");
 }
 
-const ALPHA: CardDef = CardDef {
-    id: CardId("alpha"),
-    title: "Alpha",
-    icon: ButtonIcon::Home,
-    games: GameSet::ALL,
-    needs_level: false,
-    header: None,
-    body: alpha_body,
-    menu: None,
-};
-
-const BETA: CardDef = CardDef {
-    id: CardId("beta"),
-    title: "Beta",
-    icon: ButtonIcon::View,
-    games: GameSet::ALL,
-    needs_level: false,
-    header: None,
-    body: beta_body,
-    menu: None,
-};
-
-/// A card only Halo 4's Sapien (and H2AMP's, which is Halo 4's) has.
-const HALO4_ONLY: CardDef = CardDef {
-    id: CardId("halo4-only"),
-    title: "Halo 4 only",
-    icon: ButtonIcon::Tag,
-    games: GameSet::H4,
-    needs_level: false,
-    header: None,
-    body: halo4_body,
-    menu: None,
-};
-
-/// A card that waits for the level.
-const WAITS: CardDef = CardDef {
-    id: CardId("waits"),
-    title: "Waits",
-    icon: ButtonIcon::Recent,
-    games: GameSet::ALL,
-    needs_level: true,
-    header: None,
-    body: beta_body,
-    menu: None,
-};
-
-fn left_body(ui: &mut Ui, _cx: &mut CardCx<'_, '_>) {
+fn left_body(ui: &mut Ui, _cx: &mut TestPage) {
     ui.label("left body");
 }
 
-/// A stand-in for the Hierarchy: the left pane's card.
-const LEFT: CardDef = CardDef {
-    id: CardId::HIERARCHY,
-    title: "Left",
-    icon: ButtonIcon::Group,
-    games: GameSet::ALL,
-    needs_level: false,
-    header: None,
-    body: left_body,
-    menu: None,
-};
-
-const REGISTRY_UNDER_TEST: &[CardDef] = &[ALPHA, BETA, HALO4_ONLY];
-
-fn scenario() -> TagFile {
-    TagFile::new(crate::core::bundled::locate_definitions_root().join("halo3_mcc").join("scenario.json")).unwrap()
+const fn test_card(id: CardId, title: &'static str, icon: ButtonIcon, games: GameSet, needs_level: bool, body: TestBody) -> TestCard {
+    CardDef { id, title, icon, games, needs_level, header: None, body, menu: None, reset: None, shown: None }
 }
 
-/// A headless sidebar for one tab, its clock and its document.
+const ALPHA: TestCard = test_card(CardId("alpha"), "Alpha", ButtonIcon::Home, GameSet::ALL, false, alpha_body);
+const BETA: TestCard = test_card(CardId("beta"), "Beta", ButtonIcon::View, GameSet::ALL, false, beta_body);
+/// A card only Halo 4's Sapien (and H2AMP's, which is Halo 4's) has.
+const HALO4_ONLY: TestCard = test_card(CardId("halo4-only"), "Halo 4 only", ButtonIcon::Tag, GameSet::H4, false, halo4_body);
+/// A card that waits for the level.
+const WAITS: TestCard = test_card(CardId("waits"), "Waits", ButtonIcon::Recent, GameSet::ALL, true, beta_body);
+/// A stand-in for the Hierarchy: the left pane's card.
+const LEFT: TestCard = test_card(CardId::HIERARCHY, "Left", ButtonIcon::Group, GameSet::ALL, false, left_body);
+
+const REGISTRY_UNDER_TEST: &[TestCard] = &[ALPHA, BETA, HALO4_ONLY];
+
+/// `registry`'s cards for `game`, on a level's sidebar.
+fn cards(registry: &[TestCard], game: Option<GameId>) -> Cards<'_, TestBody, TestMenu, TestCheck> {
+    Cards { registry, spec: &LEVEL_SIDEBAR, game, absent: &[], least_widths: &[] }
+}
+
+/// A headless sidebar with page-owned state.
 struct Harness {
     ctx: egui::Context,
     time: f64,
-    tag: TagFile,
+    pages: HashMap<String, TestPage>,
 }
 
 impl Harness {
     fn new() -> Self {
-        Harness { ctx: egui::Context::default(), time: 0.0, tag: scenario() }
+        Harness { ctx: egui::Context::default(), time: 0.0, pages: HashMap::new() }
     }
 
     /// One pass of `key`'s sidebar of `registry` for `game` on a page
@@ -104,50 +104,44 @@ impl Harness {
         &mut self,
         key: &str,
         game: Option<GameId>,
-        registry: &[CardDef],
+        registry: &[TestCard],
         width: f32,
         events: Vec<egui::Event>,
     ) -> (egui::FullOutput, SidebarOutput, GridLayout) {
         self.time += 1.0 / 60.0;
         let mut out = SidebarOutput::default();
         let mut layout_out = None;
-        let mut view = LevelViewInner::default();
-        let mut requests = PanelRequests::default();
-        let tag = &self.tag;
+        let Harness { ctx, time, pages } = self;
+        let page = pages.entry(key.to_owned()).or_insert_with(|| TestPage { key: key.to_owned(), ..TestPage::default() });
+        page.game = game;
         let output = crate::app::run_ui_test(
-            &self.ctx,
+            ctx,
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 700.0))),
-                time: Some(self.time),
+                time: Some(*time),
                 focused: true,
                 events,
                 ..Default::default()
             },
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    let page = ui.max_rect();
-                    let layout = with_tab_state::<SidebarState, _>(ui.ctx(), key, |state| layout(state, page, registry, game));
-                    let mut cx = CardCx {
-                        ctx: ui.ctx().clone(),
-                        tab_key: key,
-                        game,
-                        tag,
-                        loaded: None,
-                        view: &mut view,
-                        edit: None,
-                        revealed: false,
-                        requests: &mut requests,
-                    };
-                    out = draw_sidebar(ui, &layout, registry, &mut cx);
-                    layout_out = Some(layout);
+                    ui.push_id(key, |ui| {
+                        let layout = layout(&mut page.sidebar, ui.max_rect(), cards(registry, game));
+                        out = draw_sidebar(ui, &layout, cards(registry, game), page);
+                        layout_out = Some(layout);
+                    });
                 });
             },
         );
         (output, out, layout_out.expect("the sidebar drew"))
     }
 
+    fn page(&mut self, key: &str) -> &mut TestPage {
+        self.pages.entry(key.to_owned()).or_insert_with(|| TestPage { key: key.to_owned(), ..TestPage::default() })
+    }
+
     /// A drag with the left button from `from` to `to`, a step a pass.
-    fn drag(&mut self, key: &str, game: Option<GameId>, registry: &[CardDef], width: f32, from: egui::Pos2, to: egui::Pos2) {
+    fn drag(&mut self, key: &str, game: Option<GameId>, registry: &[TestCard], width: f32, from: egui::Pos2, to: egui::Pos2) {
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -165,7 +159,7 @@ impl Harness {
     }
 
     /// A left click at `at`: moved, pressed and released over three passes.
-    fn click(&mut self, key: &str, game: Option<GameId>, registry: &[CardDef], width: f32, at: egui::Pos2) {
+    fn click(&mut self, key: &str, game: Option<GameId>, registry: &[TestCard], width: f32, at: egui::Pos2) {
         self.frame(key, game, registry, width, vec![egui::Event::PointerMoved(at)]);
         let press = |pressed| egui::Event::PointerButton {
             pos: at,
@@ -179,15 +173,19 @@ impl Harness {
 
     /// Passes enough for a collapse's animation and an area's first sizing
     /// pass to finish.
-    fn settle(&mut self, key: &str, game: Option<GameId>, registry: &[CardDef], width: f32) -> egui::FullOutput {
+    fn settle(&mut self, key: &str, game: Option<GameId>, registry: &[TestCard], width: f32) -> egui::FullOutput {
         for _ in 0..30 {
             self.frame(key, game, registry, width, Vec::new());
         }
         self.frame(key, game, registry, width, Vec::new()).0
     }
 
-    fn state(&self, key: &str) -> SidebarState {
-        with_tab_state::<SidebarState, _>(&self.ctx, key, |state| state.clone())
+    fn state(&self, key: &str) -> &SidebarState {
+        &self.pages[key].sidebar
+    }
+
+    fn state_mut(&mut self, key: &str) -> &mut SidebarState {
+        &mut self.page(key).sidebar
     }
 }
 
@@ -247,21 +245,21 @@ fn the_hierarchy_sits_in_the_left_pane_beside_the_tabs() {
     let names: Vec<_> = right(&layout).panes[0].tabs.iter().map(|tab| tab.id).collect();
     assert_eq!(names, [ALPHA.id.0, BETA.id.0], "not a tab of the right column");
     // Control: hidden, the pane goes and the view takes the room.
-    with_tab_state::<SidebarState, _>(&h.ctx, "a", |state| state.set_hidden(CardId::HIERARCHY, true));
+    { let state = h.state_mut("a"); state.set_hidden(CardId::HIERARCHY, true); }
     let (_, _, hidden) = h.frame("a", H3, registry, WIDE, Vec::new());
     assert!(hidden.column(Side::Left).is_none() && hidden.main.left() < layout.main.left());
 }
 
 #[test]
 fn a_card_the_game_lacks_is_absent() {
-    let ids = |game| SidebarState::default().every_tab(REGISTRY_UNDER_TEST, game).iter().map(|tab| tab.id).collect::<Vec<_>>();
+    let ids = |game| SidebarState::default().every_tab(cards(REGISTRY_UNDER_TEST, game)).iter().map(|tab| tab.id).collect::<Vec<_>>();
     assert_eq!(ids(H3), [ALPHA.id.0, BETA.id.0], "absent on Halo 3, not greyed");
     // Control: Halo 4 and H2AMP have it, and draw it on its tab.
     let mut h = Harness::new();
     for game in [GameId::Halo4, GameId::Halo2Amp] {
         assert!(ids(Some(game)).contains(&HALO4_ONLY.id.0), "{game:?} has it");
         let key = format!("{game:?}");
-        with_tab_state::<SidebarState, _>(&h.ctx, &key, |state| state.show_tab(REGISTRY_UNDER_TEST, Some(game), HALO4_ONLY.id.0, WIDE));
+        { let state = h.state_mut(&key); state.show_tab(cards(REGISTRY_UNDER_TEST, Some(game)), HALO4_ONLY.id.0, WIDE); }
         let output = h.settle(&key, Some(game), REGISTRY_UNDER_TEST, WIDE);
         assert!(painted(&output, "Halo 4 only") && painted(&output, "halo 4 body"), "{game:?} shows it");
     }
@@ -273,10 +271,10 @@ fn a_card_the_game_lacks_is_absent() {
 fn a_card_that_needs_the_level_waits_for_it() {
     let mut h = Harness::new();
     let output = h.settle("a", H3, &[WAITS, ALPHA], WIDE);
-    assert!(painted(&output, "Waiting for the level…"));
+    assert!(painted(&output, "Loading…"));
     assert!(!painted(&output, "beta body"), "its body waits");
     // Control: the card that does not need the level draws its body.
-    with_tab_state::<SidebarState, _>(&h.ctx, "a", |state| state.show_tab(&[WAITS, ALPHA], H3, ALPHA.id.0, WIDE));
+    { let state = h.state_mut("a"); state.show_tab(cards(&[WAITS, ALPHA], H3), ALPHA.id.0, WIDE); }
     let output = h.settle("a", H3, &[WAITS, ALPHA], WIDE);
     assert!(painted(&output, "alpha body"));
 }
@@ -286,7 +284,7 @@ fn a_narrow_page_folds_to_the_tab_strip_unless_the_tab_says_otherwise() {
     let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(NARROW, 600.0));
     let wide = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIDE, 600.0));
     let mut state = SidebarState::default();
-    let layout = |state: &mut SidebarState, page| super::layout(state, page, REGISTRY, H3);
+    let layout = |state: &mut SidebarState, page| super::layout(state, page, Cards::level(H3));
     let narrow = layout(&mut state, area);
     assert!(right(&narrow).folded);
     assert_eq!(right(&narrow).rect.width(), TAB_RAIL_WIDTH);
@@ -307,44 +305,44 @@ fn a_folded_sidebar_shows_no_card_and_a_revealed_one_unfolds_it() {
     let mut h = Harness::new();
     let output = h.settle("a", H3, REGISTRY_UNDER_TEST, NARROW);
     assert!(!painted(&output, "Alpha") && !painted(&output, "alpha body"), "only the tab strip");
-    reveal(&h.ctx, "a", BETA.id);
+    h.state_mut("a").reveal = Some(BETA.id);
     let output = h.settle("a", H3, REGISTRY_UNDER_TEST, NARROW);
     assert!(painted(&output, "beta body"), "unfolded on its tab");
-    assert!(!h.state("a").rail_on(NARROW));
+    assert!(!h.state("a").rail_on(&LEVEL_SIDEBAR, NARROW));
     assert_eq!(h.state("a").grid.picked_beside(BETA.id.0), Some(BETA.id.0));
 }
 
 #[test]
 fn a_revealed_card_is_shown_on_its_tab() {
     let mut h = Harness::new();
-    with_tab_state::<SidebarState, _>(&h.ctx, "a", |state| state.set_hidden(BETA.id, true));
+    { let state = h.state_mut("a"); state.set_hidden(BETA.id, true); }
     let output = h.settle("a", H3, REGISTRY_UNDER_TEST, WIDE);
     assert!(!painted(&output, "Beta") && painted(&output, "alpha body"));
-    reveal(&h.ctx, "a", BETA.id);
+    h.state_mut("a").reveal = Some(BETA.id);
     let output = h.settle("a", H3, REGISTRY_UNDER_TEST, WIDE);
     assert!(painted(&output, "beta body"), "a hidden card comes back when revealed, on its tab");
     assert!(!painted(&output, "alpha body"));
-    reveal(&h.ctx, "a", ALPHA.id);
+    h.state_mut("a").reveal = Some(ALPHA.id);
     let output = h.settle("a", H3, REGISTRY_UNDER_TEST, WIDE);
     assert!(painted(&output, "alpha body"));
 }
 
 #[test]
 fn a_groups_cards_share_one_tab_where_its_first_card_is() {
-    fn body(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
-        ui.label(format!("{} body", cx.tab_key));
+    fn body(ui: &mut Ui, cx: &mut TestPage) {
+        ui.label(format!("{} body", cx.key));
     }
-    let card = |id: CardId, title: &'static str| CardDef { id, title, body, ..ALPHA };
+    let card = |id: CardId, title: &'static str| CardDef { id, title, body: body as TestBody, ..ALPHA };
     let registry =
         &[card(CardId::LEVEL, "Level"), ALPHA, card(CardId::LAYERS, "Layers"), card(CardId::LOG, "Log")];
     let mut state = SidebarState::default();
-    let tabs = state.every_tab(registry, H3);
+    let tabs = state.every_tab(cards(registry, H3));
     let ids: Vec<_> = tabs.iter().map(|tab| (tab.id, tab.cards.iter().map(|card| card.id.0).collect::<Vec<_>>())).collect();
     assert_eq!(ids, [("view", vec!["level", "layers"]), ("alpha", vec!["alpha"]), ("log", vec!["log"])]);
     assert_eq!(tabs[0].title, "View");
     // A hidden card leaves its group's tab to the rest, where it was.
     state.set_hidden(CardId::LEVEL, true);
-    let layout = layout(&mut state, Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIDE, 600.0)), registry, H3);
+    let layout = layout(&mut state, Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIDE, 600.0)), cards(registry, H3));
     assert_eq!(right(&layout).panes[0].tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), ["view", "alpha", "log"]);
     // Both draw, stacked, in the one tab.
     let mut h = Harness::new();
@@ -388,7 +386,7 @@ fn the_registry_has_one_card_per_id_level_first_and_log_last() {
     }
 }
 
-fn ids(tabs: &[SidebarTab<'_>]) -> Vec<&'static str> {
+fn ids(tabs: &[SidebarTab<'_, TestBody, TestMenu, TestCheck>]) -> Vec<&'static str> {
     tabs.iter().map(|tab| tab.id).collect()
 }
 
@@ -397,17 +395,17 @@ fn tabs_move_within_a_pane_and_between_panes() {
     let registry = &[LEFT, ALPHA, BETA];
     let mut state = SidebarState::default();
     // Reordered in its strip; the Hierarchy starts on the left.
-    state.move_tab(registry, H3, "beta", into(Side::Right, 0));
+    state.move_tab(cards(registry, H3), "beta", into(Side::Right, 0));
     assert_eq!(state.grid.ids(), [[["hierarchy"].as_slice()], [["beta", "alpha"].as_slice()]]);
     // Moved to the left pane, where it shows.
-    state.move_tab(registry, H3, "alpha", into(Side::Left, 1));
+    state.move_tab(cards(registry, H3), "alpha", into(Side::Left, 1));
     assert_eq!(state.grid.ids(), [[["hierarchy", "alpha"].as_slice()], [["beta"].as_slice()]]);
     assert_eq!(state.grid.picked_beside("alpha"), Some("alpha"));
     // Down its own strip: before the tab now past its end.
-    state.move_tab(registry, H3, "hierarchy", into(Side::Left, 2));
+    state.move_tab(cards(registry, H3), "hierarchy", into(Side::Left, 2));
     assert_eq!(state.grid.ids()[0], [["alpha", "hierarchy"]]);
     // The Hierarchy to the right, after the rest.
-    state.move_tab(registry, H3, "hierarchy", into(Side::Right, 9));
+    state.move_tab(cards(registry, H3), "hierarchy", into(Side::Right, 9));
     assert_eq!(state.grid.ids(), [[["alpha"].as_slice()], [["beta", "hierarchy"].as_slice()]]);
 }
 
@@ -421,11 +419,11 @@ fn every_tab_keeps_its_hidden_cards_in_the_panes_order() {
     state.set_hidden(CardId::LEVEL, true);
     state.set_hidden(CardId::LAYERS, true);
     let page = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIDE, 600.0));
-    let layout = layout(&mut state, page, registry, H3);
+    let layout = layout(&mut state, page, cards(registry, H3));
     assert!(right(&layout).panes[0].tabs.iter().all(|tab| tab.id != "view"), "every View card hidden: its tab goes");
-    let every = state.every_tab(registry, H3);
-    let cards = |tab: &SidebarTab<'_>| tab.cards.iter().map(|card| card.id.0).collect::<Vec<_>>();
-    let listed: Vec<_> = every.iter().map(|tab| (tab.id, cards(tab))).collect();
+    let every = state.every_tab(cards(registry, H3));
+    let card_ids = |tab: &SidebarTab<'_, TestBody, TestMenu, TestCheck>| tab.cards.iter().map(|card| card.id.0).collect::<Vec<_>>();
+    let listed: Vec<_> = every.iter().map(|tab| (tab.id, card_ids(tab))).collect();
     assert_eq!(
         listed,
         [("hierarchy", vec!["hierarchy"]), ("view", vec!["level", "layers"]), ("alpha", vec!["alpha"])],
@@ -433,8 +431,8 @@ fn every_tab_keeps_its_hidden_cards_in_the_panes_order() {
     );
     assert_eq!(every[1].title, "View");
     // A tab dragged to the left pane is listed with it.
-    state.move_tab(registry, H3, "alpha", into(Side::Left, 0));
-    assert_eq!(ids(&state.every_tab(registry, H3)), ["alpha", "hierarchy", "view"]);
+    state.move_tab(cards(registry, H3), "alpha", into(Side::Left, 0));
+    assert_eq!(ids(&state.every_tab(cards(registry, H3))), ["alpha", "hierarchy", "view"]);
 }
 
 #[test]
@@ -443,15 +441,15 @@ fn a_column_with_no_tabs_goes() {
     let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIDE, 600.0));
     let mut state = SidebarState::default();
     // Every tab on the right: no left column.
-    state.move_tab(registry, H3, "hierarchy", into(Side::Right, 9));
-    let right_only = layout(&mut state, area, registry, H3);
+    state.move_tab(cards(registry, H3), "hierarchy", into(Side::Right, 9));
+    let right_only = layout(&mut state, area, cards(registry, H3));
     assert!(right_only.column(Side::Left).is_none() && right_only.main.left() == area.left());
     // Control: every tab on the left, and the view reaches the right edge.
-    state.move_tab(registry, H3, "alpha", TabDrop::Column(Side::Left));
+    state.move_tab(cards(registry, H3), "alpha", TabDrop::Column(Side::Left));
     for tab in ["beta", "hierarchy"] {
-        state.move_tab(registry, H3, tab, into(Side::Left, 9));
+        state.move_tab(cards(registry, H3), tab, into(Side::Left, 9));
     }
-    let left_only = layout(&mut state, area, registry, H3);
+    let left_only = layout(&mut state, area, cards(registry, H3));
     assert!(left_only.column(Side::Right).is_none() && left_only.main.right() == area.right());
 }
 
@@ -460,7 +458,7 @@ fn a_drop_lands_by_where_it_is_let_go() {
     let registry = &[LEFT, ALPHA, BETA];
     let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIDE, 600.0));
     let mut state = SidebarState::default();
-    let start = layout(&mut state, area, registry, H3);
+    let start = layout(&mut state, area, cards(registry, H3));
     let drop = |state: &SidebarState, layout: &GridLayout, at| state.grid.drop_target(layout, "alpha", at);
     // On the right's strip: before the tab under the pointer's lower half.
     let second = right(&start).panes[0].tab_rect(1).center();
@@ -472,8 +470,8 @@ fn a_drop_lands_by_where_it_is_let_go() {
     assert_eq!(drop(&state, &start, start.main.center()), None);
     assert_eq!(drop(&state, &start, start.main.left_center() + egui::vec2(10.0, 0.0)), None);
     // With no left column, the view's left edge makes one.
-    state.move_tab(registry, H3, "hierarchy", into(Side::Right, 9));
-    let no_left = layout(&mut state, area, registry, H3);
+    state.move_tab(cards(registry, H3), "hierarchy", into(Side::Right, 9));
+    let no_left = layout(&mut state, area, cards(registry, H3));
     assert_eq!(drop(&state, &no_left, no_left.main.left_center() + egui::vec2(10.0, 0.0)), Some(TabDrop::Column(Side::Left)));
     assert_eq!(drop(&state, &no_left, no_left.main.center()), None);
 }
@@ -530,7 +528,7 @@ fn the_fold_button_collapses_every_pane_stacked_on_its_side() {
     let mut h = Harness::new();
     let registry = &[LEFT, ALPHA, BETA];
     let under_the_hierarchy = TabDrop::Split { side: Side::Left, pane: 0, below: true };
-    with_tab_state::<SidebarState, _>(&h.ctx, "a", |state| state.move_tab(registry, H3, "alpha", under_the_hierarchy));
+    { let state = h.state_mut("a"); state.move_tab(cards(registry, H3), "alpha", under_the_hierarchy); }
     let output = h.settle("a", H3, registry, WIDE);
     assert!(painted(&output, "left body") && painted(&output, "alpha body"), "two panes of one tab on the left");
     let (_, _, layout) = h.frame("a", H3, registry, WIDE, Vec::new());
@@ -563,22 +561,22 @@ fn a_level_layout_keeps_another_games_tabs() {
     let page = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIDE, 600.0));
     let halo4 = Some(GameId::Halo4);
     let mut on_halo4 = SidebarState::default();
-    super::layout(&mut on_halo4, page, REGISTRY_UNDER_TEST, halo4);
+    super::layout(&mut on_halo4, page, cards(REGISTRY_UNDER_TEST, halo4));
     let mut saved = on_halo4.saved_layout();
     saved.hidden.push("another_builds_card".to_owned());
     let named = |arrangement: &Arrangement| arrangement.columns.iter().flat_map(|column| &column.panes).flat_map(|pane| pane.tabs.clone()).collect::<Vec<_>>();
     assert!(named(&saved).iter().any(|tab| tab == HALO4_ONLY.id.0), "Halo 4's tab saved: {saved:?}");
 
     let mut on_halo3 = SidebarState::default();
-    on_halo3.apply_layout(LayoutChange::Apply(saved.clone()), REGISTRY_UNDER_TEST, H3);
-    super::layout(&mut on_halo3, page, REGISTRY_UNDER_TEST, H3);
+    on_halo3.apply_layout(LayoutChange::Apply(saved.clone()), cards(REGISTRY_UNDER_TEST, H3));
+    super::layout(&mut on_halo3, page, cards(REGISTRY_UNDER_TEST, H3));
     assert!(on_halo3.matches_layout(&saved), "as applied");
     let mut again = on_halo3.saved_layout();
     again.hidden.sort_unstable();
     saved.hidden.sort_unstable();
     assert_eq!(again, saved, "saved again, nothing lost");
     // Control: Standard lets them go.
-    on_halo3.apply_layout(LayoutChange::Standard, REGISTRY_UNDER_TEST, H3);
-    super::layout(&mut on_halo3, page, REGISTRY_UNDER_TEST, H3);
+    on_halo3.apply_layout(LayoutChange::Standard, cards(REGISTRY_UNDER_TEST, H3));
+    super::layout(&mut on_halo3, page, cards(REGISTRY_UNDER_TEST, H3));
     assert!(!named(&on_halo3.saved_layout()).iter().any(|tab| tab == HALO4_ONLY.id.0));
 }
