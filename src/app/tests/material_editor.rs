@@ -842,3 +842,64 @@ fn a_saved_layout_keeps_its_own_right_width() {
     h.idle(4);
     assert_eq!(right(&h), shared + 60.0 + crate::app::ui_kit::dock::TAB_RAIL_WIDTH, "Standard follows the shared width");
 }
+
+/// Textured shading reads none of a Halo 3 model's shader tags, but the
+/// Materials tab stays: it says to switch to Game Shaders, and its button
+/// does, for the page and the shading new pages open with. With
+/// `BLAM_TEST_H3EK` naming the kit's tags.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn the_materials_tab_offers_game_shaders_while_textured() {
+    let root = crate::core::test_kits::kit_tags(GameId::Halo3);
+    let folder = "objects/vehicles/warthog";
+    if !root.join(folder).exists() {
+        return crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &root.join(folder));
+    }
+    if super::shots::wgpu_render_state().is_none() {
+        eprintln!("skip: no wgpu adapter");
+        return;
+    }
+    let mut h = Harness::shooting();
+    h.frame(Vec::new());
+    let entries = super::shots::install_kit_subtree(&mut h, &root, GameId::Halo3, folder);
+    let key = super::shots::open_model_page(&mut h, &entries, &format!("{folder}/warthog.model"));
+    assert!(!page(&h, &key).object.game_shaders, "the page opens textured");
+    h.pick_setup_tab("materials");
+    assert!(h.painted.iter().any(|text| text == "Use Game Shaders"), "the tab offers Game Shaders: {:?}", h.painted);
+    h.click("Use Game Shaders", 0);
+    h.idle(4);
+    assert!(page(&h, &key).object.game_shaders, "the button switches the page to Game Shaders");
+    assert_eq!(h.app.model.prefs.viewport.shading, crate::app::model_preview::state::ModelShading::GameShaders);
+}
+
+/// The Model Preview's Windows menu has a checkbox per card the object
+/// has: unticked, the card and its tab go; ticked again, both come back.
+#[test]
+fn the_windows_menu_hides_and_shows_a_card() {
+    let mut h = Harness::new();
+    let (_kit, model) = switch_card(&mut h, "windows_menu", "objects\\smoke.render_model", &[(b"rmsh", "shaders\\smoke")]);
+    let id = h.app.model.kits[h.app.model.active].id;
+    h.idle(4);
+    let hidden = |h: &Harness| h.app.views[id].caches.model_previews[&model].object.sidebar.hidden.contains(&crate::app::model_preview::next::host::sidebar::CardId("materials"));
+    assert!(!hidden(&h), "Materials shows at first");
+
+    h.click("Windows", 0);
+    h.idle(2);
+    // The menu's row: drawn last, over the card's title.
+    let row = h.painted.iter().filter(|text| *text == "Materials").count() - 1;
+    h.click("Materials", row);
+    h.idle(4);
+    assert!(hidden(&h), "unticked, Materials is hidden");
+
+    // The menu stays open for the next row; the hidden card's title is gone,
+    // so its row is the one "Materials" left.
+    if !h.painted.iter().any(|text| text == "Materials") {
+        h.click("Windows", 0);
+        h.idle(2);
+    }
+    // The menu's row: drawn last, over the card's title.
+    let row = h.painted.iter().filter(|text| *text == "Materials").count() - 1;
+    h.click("Materials", row);
+    h.idle(4);
+    assert!(!hidden(&h), "ticked again, Materials shows");
+}

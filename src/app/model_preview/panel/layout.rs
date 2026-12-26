@@ -36,13 +36,14 @@ use crate::app::editor::{FieldEditContext, is_previewable_geometry_group_for_gam
 use crate::app::kits::kit::KitId;
 use crate::app::model_preview::frame::object_feed::note_mesh;
 use crate::app::model_preview::next::host::panel::{draw_panel, is_scenario};
+use crate::app::ui_kit::dock::RailIcon;
 use crate::app::model_preview::next::host::present::draw_failure;
 use crate::app::model_preview::next::host::sidebar::{self, Cards, GridLayout, Side, SidebarSpec, SidebarState, TabGroup, draw_sidebar};
 use crate::app::model_preview::prefs::ViewportPrefs;
 use crate::app::model_preview::state::{
     MAX_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelPreviewState, PreviewHelp, PreviewTab,
 };
-use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button, icon_text_button};
+use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button, icon_text_button, text_dropdown_button};
 use crate::app::ui_kit::dock::{SidebarLimits, TAB_RAIL_WIDTH, in_rect};
 use crate::app::ui_kit::pane_grid::{ColumnSpec, GridSpec};
 use crate::app::ui_kit::pane_layouts::{LayoutKind, draw_in_menu_strip, split_menu_strip};
@@ -131,6 +132,9 @@ fn draw_object_page(ui: &mut Ui, page: Rect, cx: &mut ObjectCardCx<'_, '_>) {
     draw_in_menu_strip(ui, rects.menus, "model_preview_menus", |ui| {
         if !loading {
             sidebar::draw_layout_picker(ui, &mut cx.tab.object.sidebar, LayoutKind::Model, false);
+            // The cards this object has, to show or hide (a card's Hide
+            // card points here).
+            text_dropdown_button(ui, "Windows", None, |ui| sidebar::windows_menu_rows(ui, &mut cx.tab.object.sidebar, cards));
         }
     });
     in_rect(ui, rects.setup.main, "model_preview_viewport_card", |ui| {
@@ -162,12 +166,18 @@ fn draw_object_page(ui: &mut Ui, page: Rect, cx: &mut ObjectCardCx<'_, '_>) {
 pub(in crate::app::model_preview) const OBJECT_SIDEBAR: SidebarSpec = SidebarSpec { groups: OBJECT_GROUPS, grid: SETUP_GRID, kind: LayoutKind::Model };
 
 /// The object's tabs of several cards.
-const OBJECT_GROUPS: &[TabGroup] = &[TabGroup {
-    id: "decorators",
-    title: "Decorators",
-    icon: ButtonIcon::Model,
-    cards: &[DECORATOR_TYPES.id, DECORATOR_LAYOUT.id, DECORATOR_DISTANCE.id, DECORATOR_LIGHTING.id, DECORATOR_WIND.id],
-}];
+///
+/// Materials is a tab of one card for its icon: the shader tag's, as the
+/// tab had before cards named only button icons.
+const OBJECT_GROUPS: &[TabGroup] = &[
+    TabGroup {
+        id: "decorators",
+        title: "Decorators",
+        icon: RailIcon::Button(ButtonIcon::Model),
+        cards: &[DECORATOR_TYPES.id, DECORATOR_LAYOUT.id, DECORATOR_DISTANCE.id, DECORATOR_LIGHTING.id, DECORATOR_WIND.id],
+    },
+    TabGroup { id: "materials", title: "Materials", icon: RailIcon::Tag(*b"rmsh"), cards: &[MATERIALS.id] },
+];
 
 /// Where each card of the panel goes in `page`.
 #[derive(Clone, Debug)]

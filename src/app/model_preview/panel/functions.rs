@@ -20,7 +20,7 @@ use blam_sim::objects::object_states::ObjectStates;
 use blam_sim::tag_files::Tags;
 use blam_tags::game::GameId;
 use blam_tags::math::matrix_math::IDENTITY_TRANSFORM;
-use eframe::egui::Ui;
+use eframe::egui::{RichText, Ui};
 
 use super::cards::{EVERY_GAME, ObjectCard, ObjectCardCx};
 use super::games::draws_textures;
@@ -34,7 +34,9 @@ use crate::app::model_preview::functions::{
 use crate::app::model_preview::load::job::{JobKind, LoadJob};
 use crate::app::model_preview::material_editor::{MATERIAL_SLOT_PICKER_HEIGHT, editor_materials_of, read_slots, shaders_of_objects};
 use crate::app::model_preview::next::host::sidebar::{CardDef, CardId, CardReset};
-use crate::app::ui_kit::button_icons::ButtonIcon;
+use crate::app::model_preview::state::ModelShading;
+use crate::app::ui_kit::button_icons::{ButtonIcon, icon_text_button};
+use crate::app::ui_kit::style::materials_warning_text;
 use crate::core::tag_path;
 
 /// What the object cards keep from one frame to the next. It goes with the
@@ -97,8 +99,20 @@ enum MaterialsDrawn {
     Drawn,
 }
 
+/// Whether the object draws with any shader tag; or, with another shading
+/// than Game Shaders, which may read none of them, whether it has a model or
+/// a mesh naming shaders, so the card stays there to switch from.
 fn has_materials(cx: &ObjectCardCx<'_, '_>) -> bool {
-    draws_textures(cx.game) && cx.tab.shown().is_some_and(|shown| !editor_materials_of(shown).is_empty())
+    draws_textures(cx.game)
+        && cx.tab.shown().is_some_and(|shown| {
+            if !editor_materials_of(shown).is_empty() {
+                return true;
+            }
+            !cx.tab.object.game_shaders && shown.object.as_ref().is_some_and(|object| {
+                object.objects.model_of(ObjectIndex(0)).is_some()
+                    || object.mesh.as_ref().is_some_and(|mesh| mesh.materials.iter().any(|material| !material.shader_path.trim().is_empty()))
+            })
+        })
 }
 
 /// The editor follows the card, after the sidebar drew (`shown`: the card
@@ -132,6 +146,14 @@ pub(super) fn follow_card(ui: &Ui, cx: &mut ObjectCardCx<'_, '_>, shown: bool) {
 }
 
 fn draw_materials(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    if !cx.tab.object.game_shaders {
+        draw_shading_note(ui, cx);
+        if cx.tab.shown().is_none_or(|shown| editor_materials_of(shown).is_empty()) {
+            cx.tab.object.material_slot = None;
+            return;
+        }
+        ui.add_space(6.0);
+    }
     let waiting = cx.tags.zip(cx.tab.shown()).is_some_and(|(tags, shown)| !read_slots(ui.ctx(), shown, tags));
     let state = &mut cx.tab.object;
     if ui.is_enabled() {
@@ -148,6 +170,21 @@ fn draw_materials(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
     // has drawn.
     let height = state.material_content_height.unwrap_or(MATERIAL_SLOT_PICKER_HEIGHT);
     state.material_slot = Some(CardSlot::reserve(ui, height));
+}
+
+/// Over the card while the preview draws without the game's shaders: a note
+/// saying so, and a button to switch to them. With no shaders listed, the
+/// card is this alone.
+fn draw_shading_note(ui: &mut Ui, cx: &mut ObjectCardCx<'_, '_>) {
+    ui.label(
+        RichText::new("Switch to Game Shaders to see this object's shaders, and your changes to them, as the game draws them.")
+            .color(materials_warning_text()),
+    );
+    ui.add_space(4.0);
+    if icon_text_button(ui, ButtonIcon::MaterialsLookup, "Use Game Shaders", ui.is_enabled()).clicked() {
+        cx.prefs.shading = ModelShading::GameShaders;
+        cx.tab.object.set_shading(ModelShading::GameShaders);
+    }
 }
 
 // ------------------------------------------------ what the objects do

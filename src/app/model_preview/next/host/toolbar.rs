@@ -367,19 +367,7 @@ fn file_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
 
 /// One toggle per card the game has; the cards add their windows after it.
 fn windows_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
-    let state = &mut cx.tab.sidebar;
-    let tabs = state.every_tab(sidebar::Cards::level(cx.page.game));
-    // Tabs of one card first, under no heading (their card is the tab),
-    // then each tab of several under its name, in the panes' order.
-    let (lone, grouped): (Vec<_>, Vec<_>) = tabs.iter().partition(|tab| tab.cards.len() == 1);
-    for tab in lone {
-        sidebar::card_checkboxes(ui, tab, &mut state.hidden);
-    }
-    for tab in grouped {
-        ui.separator();
-        sidebar::menu_heading(ui, tab.title);
-        sidebar::card_checkboxes(ui, tab, &mut state.hidden);
-    }
+    sidebar::windows_menu_rows(ui, &mut cx.tab.sidebar, sidebar::Cards::level(cx.page.game));
 }
 
 /// The sidebar's fold, Reset layout, and a snapshot of the view; the cards

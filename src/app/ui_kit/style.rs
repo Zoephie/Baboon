@@ -922,6 +922,8 @@ color_accessors! {
     material_panel_edge => ShaderPanelBorder,
     material_ref_row => ShaderRowReferenceBackground,
     material_text => ShaderText,
+    /// The Materials card's note that the preview isn't drawing game shaders.
+    materials_warning_text => StatusWarning,
     menu_bar => MenuBarBackground,
     /// Hover wash behind a row of a custom menu.
     menu_row_hover => MenuBarItemHover,

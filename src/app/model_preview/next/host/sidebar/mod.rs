@@ -116,28 +116,28 @@ pub const LEFT_LIMITS: SidebarLimits = SidebarLimits { min: 234.0, max: 514.0, m
 pub struct TabGroup {
     pub id: &'static str,
     pub title: &'static str,
-    pub icon: ButtonIcon,
+    pub icon: RailIcon,
     pub cards: &'static [CardId],
 }
 
 /// The level's tabs, by theme. A tab sits where its first card is in the
 /// cards' order.
 pub const TAB_GROUPS: &[TabGroup] = &[
-    TabGroup { id: "view", title: "View", icon: ButtonIcon::View, cards: &[CardId::LEVEL, CardId::LAYERS, ov::CARD_CLUSTERS] },
+    TabGroup { id: "view", title: "View", icon: RailIcon::Button(ButtonIcon::View), cards: &[CardId::LEVEL, CardId::LAYERS, ov::CARD_CLUSTERS] },
     TabGroup {
         id: "tools",
         title: "Tools",
-        icon: ButtonIcon::ToolMove,
+        icon: RailIcon::Button(ButtonIcon::ToolMove),
         cards: &[CardId::CAMERA, tool_options::CARD_TOOL_OPTIONS, ov::CARD_MEASURE],
     },
     TabGroup {
         id: "markers",
         title: "Markers",
-        icon: ButtonIcon::Markers,
+        icon: RailIcon::Button(ButtonIcon::Markers),
         cards: &[ov::CARD_NETGAME, ov::CARD_VOLUMES, ov::CARD_CINEMATICS, ov::CARD_COMMENTS],
     },
-    TabGroup { id: "environment", title: "Environment", icon: ButtonIcon::Shading, cards: &[ov::CARD_LIGHTING, ov::CARD_SOUND] },
-    TabGroup { id: "ai", title: "AI", icon: ButtonIcon::Objectives, cards: &[ov::CARD_AI, ov::CARD_AI_OBJECTIVES] },
+    TabGroup { id: "environment", title: "Environment", icon: RailIcon::Button(ButtonIcon::Shading), cards: &[ov::CARD_LIGHTING, ov::CARD_SOUND] },
+    TabGroup { id: "ai", title: "AI", icon: RailIcon::Button(ButtonIcon::Objectives), cards: &[ov::CARD_AI, ov::CARD_AI_OBJECTIVES] },
 ];
 
 /// One of the sidebar's tabs, for a tab's cards: its group's, or a lone
@@ -145,7 +145,7 @@ pub const TAB_GROUPS: &[TabGroup] = &[
 pub struct SidebarTab<'r, F = CardFn, M = CardMenuFn, C = CardCheck> {
     pub id: &'static str,
     pub title: &'static str,
-    pub icon: ButtonIcon,
+    pub icon: RailIcon,
     pub cards: Vec<&'r CardDef<F, M, C>>,
 }
 
@@ -694,7 +694,7 @@ impl<'r, F, M, C> Cards<'r, F, M, C> {
         let mut tabs: Vec<SidebarTab<'r, F, M, C>> = Vec::new();
         for card in self.registry.iter().filter(|card| card.games.admits(self.game) && !self.absent.contains(&card.id)) {
             let group = self.spec.groups.iter().find(|group| group.cards.contains(&card.id));
-            let (id, title, icon) = group.map_or((card.id.0, card.title, card.icon), |group| (group.id, group.title, group.icon));
+            let (id, title, icon) = group.map_or((card.id.0, card.title, RailIcon::Button(card.icon)), |group| (group.id, group.title, group.icon));
             match tabs.iter_mut().find(|tab| tab.id == id) {
                 Some(tab) => tab.cards.push(card),
                 None => tabs.push(SidebarTab { id, title, icon, cards: vec![card] }),
@@ -877,7 +877,7 @@ impl SidebarState {
                     .filter(|(card, _)| tab.cards.iter().any(|held| held.id == *card && !self.is_hidden(*card)))
                     .map(|(_, width)| *width)
                     .fold(0.0, f32::max);
-                GridTab { id: tab.id, title: tab.title, icon: RailIcon::Button(tab.icon), home: home(tab.id), shown, least_width }
+                GridTab { id: tab.id, title: tab.title, icon: tab.icon, home: home(tab.id), shown, least_width }
             })
             .collect()
     }
@@ -920,6 +920,22 @@ pub fn card_checkboxes<F, M, C>(ui: &mut Ui, tab: &SidebarTab<'_, F, M, C>, hidd
         if ui.baboon_checkbox(&mut shown, card.title).changed() {
             set_hidden(hidden, card.id, !shown);
         }
+    }
+}
+
+/// A Windows menu's rows: a checkbox per card `cards` has this pass, tabs
+/// of one card first under no heading (their card is the tab), then each
+/// tab of several under its name, in the panes' order.
+pub fn windows_menu_rows<F, M, C>(ui: &mut Ui, state: &mut SidebarState, cards: Cards<'_, F, M, C>) {
+    let tabs = state.every_tab(cards);
+    let (lone, grouped): (Vec<_>, Vec<_>) = tabs.iter().partition(|tab| tab.cards.len() == 1);
+    for tab in lone {
+        card_checkboxes(ui, tab, &mut state.hidden);
+    }
+    for tab in grouped {
+        ui.separator();
+        menu_heading(ui, tab.title);
+        card_checkboxes(ui, tab, &mut state.hidden);
     }
 }
 
