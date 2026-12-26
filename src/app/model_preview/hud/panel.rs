@@ -3312,6 +3312,7 @@ fn value_label(input: &str) -> &str {
         "weapon barrel error scale" => "Bloom",
         "hud_elite" => "Elite (Dervish colours)",
         "hud_unit_shield" => "Shield (shader)",
+        "unit integrated light" => "Flashlight",
         _ => input,
     }
 }

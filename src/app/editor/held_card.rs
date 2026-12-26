@@ -53,8 +53,15 @@ impl HeldCard {
         }
     }
 
-    /// Whether the document at `key`, held for a page, is this card's.
-    fn holds(self, kit: &crate::app::kits::Kit, key: &str) -> bool {
+    /// Whether the document at `key`, held for `page`, is this card's. A
+    /// scenario's page has neither card: what it holds are the tags its
+    /// placements live in, held until it closes. Counted as a card's, they
+    /// were let go of and read again every frame.
+    fn holds(self, kit: &crate::app::kits::Kit, page: &str, key: &str) -> bool {
+        const SCENARIO: u32 = u32::from_be_bytes(*b"scnr");
+        if kit.entry_for_key(page).is_some_and(|entry| entry.group_tag == SCENARIO) {
+            return false;
+        }
         let hud = kit.entry_for_key(key).is_some_and(|entry| HUD_GROUPS.contains(&entry.group_tag));
         hud == (self == Self::HudDetails)
     }
@@ -63,7 +70,7 @@ impl HeldCard {
     /// let go of. The other card's don't count: letting go of nothing every
     /// frame would keep the app repainting.
     pub(super) fn has_clean(self, kit: &crate::app::kits::Kit, page: &str) -> bool {
-        kit.holds_clean_document_for(page, |key| self.holds(kit, key))
+        kit.holds_clean_document_for(page, |key| self.holds(kit, page, key))
     }
 }
 
@@ -142,7 +149,7 @@ impl Baboon {
         let held: Vec<String> =
             kit.held_documents.iter().filter(|(_, holders)| holders.contains(page)).map(|(key, _)| key.clone()).collect();
         let keep: Vec<&str> =
-            held.iter().map(String::as_str).filter(|key| keep.contains(key) || !card.holds(kit, key)).collect();
+            held.iter().map(String::as_str).filter(|key| keep.contains(key) || !card.holds(kit, page, key)).collect();
         self.kit_and_view(index).release_clean_documents_held_by(page, &keep);
     }
 }

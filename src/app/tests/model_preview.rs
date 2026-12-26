@@ -978,3 +978,63 @@ fn a_level_of_detail_switch_keeps_the_page_steady() {
     assert_eq!(shown(&drawn.h), before, "after the switch");
     assert_eq!(page.of(&drawn.h).object.detail_level, Some(0));
 }
+
+/// The tag a scenario's Properties card reads its fields from is held by the
+/// scenario's page: neither the Materials nor the Details card lets go of it.
+/// Let go of, it was read again every frame, and every frame drawn twice.
+#[test]
+fn a_tag_a_scenario_holds_stays_open() {
+    use crate::app::tests::smoke::bases::{loose_kit, loose_path, smoke_scenario_key};
+    let mut h = Harness::new();
+    loose_kit(&mut h);
+    let page = smoke_scenario_key(&h);
+    let held = crate::core::tag_key::file_entry_key(&loose_path(&h, "objects\\weapons\\rifle\\rifle.scenery"));
+    let active = h.app.model.active;
+    let kit = h.app.model.kits[active].id;
+    h.app.kit_and_view(active).open_tag_pane(&page);
+    let ctx = h.ctx.clone();
+    assert!(h.app.load_tag_in(active, page.clone(), &ctx, false), "the scenario is in the kit");
+    h.app.views[kit].caches.model_previews.entry(page.clone()).or_default().active_tab = ModelTagPanelTab::ModelPreview;
+    frames_until(&mut h, "the scenario", |h| h.app.model.kits[active].parsed_tags.contains_key(&page));
+    h.app.model.kits[active].hold_document(&held, &page);
+    assert!(h.app.load_tag_in(active, held.clone(), &ctx, false), "the scenery is in the kit");
+    frames_until(&mut h, "the held tag", |h| h.app.model.kits[active].parsed_tags.contains_key(&held));
+    let read = h.app.model.kits[active].parsed_tags[&held].id;
+    for frame in 0..10 {
+        h.idle(1);
+        let kit = &h.app.model.kits[active];
+        assert_eq!(kit.parsed_tags.get(&held).map(|document| document.id), Some(read), "frame {frame}: the same document");
+        assert!(kit.held_documents.get(&held).is_some_and(|holders| holders.contains(&page)), "frame {frame}: held");
+    }
+}
+
+/// A frame egui draws twice has its input in the first pass alone, the one
+/// whose widgets are hidden: the level's view takes it there.
+#[test]
+fn a_frame_drawn_twice_still_turns_the_levels_camera() {
+    use crate::app::tests::smoke::bases::{level_tab, open_level_view, scenario_panel_kit};
+    if wgpu_render_state().is_none() {
+        eprintln!("skipping: no graphics device");
+        return;
+    }
+    let mut h = Harness::recording();
+    scenario_panel_kit(&mut h);
+    let key = open_level_view(&mut h);
+    h.idle(4);
+    let view = h.paint_callback_rects()[0];
+    h.ctx.on_begin_pass("draw every frame twice", Arc::new(|ui: &mut egui::Ui| {
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("test");
+        }
+    }));
+    let yaw = |h: &mut Harness| match level_tab(h, &key).and_then(|level| level.camera.as_ref()) {
+        Some(crate::app::model_preview::next::camera::ViewCamera::Fly(camera)) => camera.yaw,
+        other => panic!("a level's camera flies: {other:?}"),
+    };
+    let passes = h.ctx.cumulative_pass_nr();
+    h.idle(2);
+    assert_eq!(h.ctx.cumulative_pass_nr() - passes, 4, "each frame is drawn twice");
+    let before = yaw(&mut h);
+    h.drag(view.center(), egui::vec2(120.0, 0.0));
+    assert!((yaw(&mut h) - before).abs() > 0.01, "the drag turned the camera from {before}");
+}

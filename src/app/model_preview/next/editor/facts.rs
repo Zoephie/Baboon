@@ -183,6 +183,12 @@ fn element_bounds(element: &SubjectElement) -> Aabb {
     }
 }
 
+/// Beside `subjects`, why an edit cannot move each. `None`: it can.
+pub(in crate::app) fn why_not_moved(scenario: &ScenarioModel, subjects: &[SubjectRef]) -> Vec<Option<String>> {
+    let mut lookup = SubjectLookup::of(scenario, subjects.iter().copied());
+    subjects.iter().map(|subject| lookup.why_not_moved(subject)).collect()
+}
+
 /// Many subjects of one scenario, found in one pass over its rows.
 pub(super) struct SubjectLookup<'a> {
     scenario: &'a ScenarioModel,
@@ -273,6 +279,15 @@ impl<'a> SubjectLookup<'a> {
             SubjectRef::Placement { .. } | SubjectRef::Element { .. } => "no longer in the scenario",
         };
         format!("{}: {why}", subject.label())
+    }
+
+    /// Why no edit can give it another place. `None`: one can.
+    fn why_not_moved(&mut self, subject: &SubjectRef) -> Option<String> {
+        if self.target(subject).is_none() {
+            return Some(self.why_not_written(subject));
+        }
+        let row = row(self.scenario.game, subject.block_id()?)?;
+        row.position.is_none().then(|| format!("{}: it stores no position, only the points of its shape", subject.label()))
     }
 
     /// Its own or its object name, else its kind and number.
@@ -373,5 +388,9 @@ mod tests {
         assert_eq!(lookup.target(&scenery(0)).map(|target| target.source), Some(PlacementSource::Scenario));
         assert_eq!(lookup.target(&scenery(7)), None);
         assert_eq!(lookup.target(&scenery(1 << 16)), None);
+        let why = why_not_moved(&scenario, &[scenery(0), scenery(7), scenery(1 << 16)]);
+        assert_eq!(why[0], None);
+        assert!(why[1].as_deref().is_some_and(|why| why.contains("no longer in the scenario")), "{why:?}");
+        assert!(why[2].is_some(), "{why:?}");
     }
 }

@@ -265,7 +265,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use blam_render::render::{render_scene::Scene, render_world::RenderWorld};
+    use blam_render::render::{render_scene::Scene, render_scene_patch::PlacementPose, render_world::RenderWorld};
+    use blam_sim::objects::object_placement::ObjectType;
+    use blam_sim::scenario::scenario::PlacementSource;
+    use blam_sim::scenario::scenario_subjects::SubjectRef;
     use blam_tags::{StoreId, TagFileName, TagKey, TagVersion};
 
     fn blank_preview() -> LoadedPreview {
@@ -279,6 +282,23 @@ mod tests {
             steps: Vec::new(),
             notes: Vec::new(),
         }
+    }
+
+    /// The gizmo is done and its edit was thrown away while the rows were
+    /// others: what the drag left is let go of, or no change would be taken in
+    /// again and nothing could be picked.
+    #[test]
+    fn picking_that_stops_lets_go_of_a_drag_that_is_already_over() {
+        let mut shown = blank_preview();
+        let mut tab = LevelTab::default();
+        let subject = SubjectRef::Placement { source: PlacementSource::Scenario, kind: ObjectType::Scenery, block_index: 0 };
+        let pose = PlacementPose { position: [1.0, 0.0, 0.0], rotation: Default::default(), scale: 1.0 };
+        tab.live.drag(&mut shown, &[(subject, pose)]);
+        tab.shown = Some(shown);
+        assert!(tab.gizmo.drag.is_none() && tab.live.is_dragging());
+        assert!(tab.suspend_picking());
+        assert!(!tab.live.is_dragging());
+        assert!(!tab.suspend_picking(), "nothing is left to let go of");
     }
 
     /// Cancel before the new level landed: the old one never left, so nothing is announced again. Control: a tab without a switch keeps its failure text.

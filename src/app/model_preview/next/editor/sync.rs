@@ -107,6 +107,9 @@ pub(in crate::app) struct LiveSync {
     released: Places,
     /// Another world came in: put the dragged objects where they were.
     place_again: bool,
+    /// Why the world on show could not put something elsewhere: it may be
+    /// drawn no more, and only another one can take its place.
+    unplaced: Option<String>,
 }
 
 /// The job on its way.
@@ -161,6 +164,7 @@ impl LiveSync {
         if !self.has_work() && self.asked.is_empty() {
             self.released.clear();
         }
+        self.unplaced = None;
         self.place_again = !self.drag.is_empty() || !self.released.is_empty();
         self.generation += 1;
         self.shown = Some(Arc::new(ShownLevel { level: Arc::clone(level), index, generation: self.generation }));
@@ -261,9 +265,12 @@ impl LiveSync {
         if self.running.is_none() {
             self.sort_out(&mut shown.reads);
             // The load that is asked for reads everything that waits.
-            if self.drag.is_empty() && !matches!(done, Some(LiveStep::Reload(_))) {
+            if self.drag.is_empty() && self.unplaced.is_none() && !matches!(done, Some(LiveStep::Reload(_))) {
                 self.start(shown, cx);
             }
+        }
+        if let Some(why) = self.unplaced.take() {
+            return LiveStep::Reload(why);
         }
         done.unwrap_or(if self.has_work() { LiveStep::Working } else { LiveStep::Idle })
     }
@@ -273,7 +280,13 @@ impl LiveSync {
         self.drag.extend(places.iter().copied());
         let Some(level) = &shown.level else { return };
         let rows: Vec<_> = places.iter().filter_map(|(subject, pose)| Some((level.scenario.slot_of(subject)?, *pose))).collect();
-        show_at(shown, &rows);
+        self.show_at(shown, &rows);
+    }
+
+    /// Something is held where a drag has or left it. No change is taken in
+    /// before [`Self::cancel_drag`], or the change of its commit, ends that.
+    pub(in crate::app) fn is_dragging(&self) -> bool {
+        !self.drag.is_empty()
     }
 
     /// The drag ended without a commit: back to the document's places.
@@ -282,7 +295,7 @@ impl LiveSync {
         let Some(level) = &shown.level else { return };
         let rows: Vec<_> =
             dropped.keys().filter_map(|subject| Some((level.scenario.slot_of(subject)?, self.pose_of(subject)?))).collect();
-        show_at(shown, &rows);
+        self.show_at(shown, &rows);
     }
 
     /// Where `subject` stands in the view: the dragged place, else that of the
@@ -666,18 +679,32 @@ impl LiveSync {
     }
 
     /// Show what is dragged, or waits for its edit, where it was left.
-    fn place_held(&self, shown: &mut LoadedPreview) {
+    fn place_held(&mut self, shown: &mut LoadedPreview) {
         let Some(level) = &shown.level else { return };
         let held = self.released.iter().filter(|(subject, _)| !self.drag.contains_key(*subject)).chain(&self.drag);
         let rows: Vec<_> = held.filter_map(|(subject, pose)| Some((level.scenario.slot_of(subject)?, *pose))).collect();
-        show_at(shown, &rows);
+        self.show_at(shown, &rows);
     }
 
     /// Show the placements in `slots` where the document has them.
-    fn put_back(&self, slots: impl Iterator<Item = PlacementSlot>, shown: &mut LoadedPreview) {
+    fn put_back(&mut self, slots: impl Iterator<Item = PlacementSlot>, shown: &mut LoadedPreview) {
         let Some(level) = &shown.level else { return };
         let rows: Vec<_> = slots.filter_map(|slot| Some((slot, pose_in(&level.scenario, slot)?))).collect();
-        show_at(shown, &rows);
+        self.show_at(shown, &rows);
+    }
+
+    fn show_at(&mut self, shown: &mut LoadedPreview, places: &[(PlacementSlot, PlacementPose)]) {
+        if let Err(why) = show_at(shown, places) {
+            self.not_placed(why);
+        }
+    }
+
+    /// The world refused a move. What was held goes with it: in the next world
+    /// the same place would be refused again.
+    fn not_placed(&mut self, why: String) {
+        self.drag.clear();
+        self.released.clear();
+        self.unplaced = Some(why);
     }
 }
 
@@ -908,12 +935,13 @@ fn world_ref(world: &RenderWorld) -> WorldRef<'_> {
     WorldRef { assets: &world.assets, instances: &world.instances, objects: &world.objects }
 }
 
-/// Show placements at `places`; nothing but the drawn world changes.
-fn show_at(shown: &mut LoadedPreview, places: &[(PlacementSlot, PlacementPose)]) {
+/// Show placements at `places`; nothing but the drawn world changes. After an
+/// error the world may never be drawn again (`RenderWorld::edit`).
+fn show_at(shown: &mut LoadedPreview, places: &[(PlacementSlot, PlacementPose)]) -> Result<(), String> {
     if places.is_empty() {
-        return;
+        return Ok(());
     }
-    let Some(editor) = shown.world.game.editor() else { return };
+    let Some(editor) = shown.world.game.editor() else { return Ok(()) };
     let edit = {
         // Gone before the edit is applied, or the world would copy what this
         // still shares.
@@ -925,18 +953,34 @@ fn show_at(shown: &mut LoadedPreview, places: &[(PlacementSlot, PlacementPose)])
         };
         editor.moved(&view, places)
     };
-    // A refused move leaves the world as it was, and the next frame of the
-    // drag or the edit of its commit places the objects again.
-    let _ = shown.world.edit(edit);
+    shown.world.edit(edit).map(drop)
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
+    use blam_render::render::render_game_frame::{ExposureRule, FrameContext, GameFrame, StepContext, ViewContext};
+    use blam_render::render::render_layer_filter::AvailableLayers;
+    use blam_render::render::render_scene::Scene;
+    use blam_render::render::render_scene_patch::{EditRefused, WorldEdit, WorldEditor};
+    use blam_render::render::render_stages::FrameDesc;
+    use blam_render::render::render_visibility::VisibleLevel;
+    use blam_render::render::render_world::SimWorld;
+    use blam_render::render::views::render_view_frame::{ExposureValue, GameView, GameViewState, OwnerId};
+    use blam_render::render_methods::render_method_submit::MaterialTexture;
+    use blam_shade::interface::TextureKind;
+    use blam_sim::objects::object_placement::{CreationOptions, ObjectType};
+    use blam_sim::scenario::level_edit::ScenarioChange;
+    use blam_sim::scenario::scenario_zone_state::LevelInputs;
+    use blam_sim::tag_files::Tags;
+    use blam_sim::visibility::visibility_collection::CameraClusterState;
     use blam_tags::StoreId;
 
     use super::*;
+    use crate::app::kits::kit::KitId;
+    use crate::app::model_preview::next::host::panel::PanelTag;
+    use crate::core::document::ContentStamp;
 
     fn scenario() -> TagKey {
         let store = StoreId::of(Path::new("live level tests"), Some(GameId::Halo3), None);
@@ -1090,6 +1134,122 @@ mod tests {
         assert!(moves("scenario resources[0]/new split resources"));
         assert!(moves_rows(&ChangedParts::Whole, GameId::HaloReach));
         assert!(!moves_rows(&ChangedParts::Nothing, GameId::HaloReach));
+    }
+
+    /// Every move is an edit without content.
+    struct EmptyMoves;
+
+    impl WorldEditor for EmptyMoves {
+        fn prepare(&self, _: &EditView, _: &ScenarioChange, _: &Tags) -> Result<WorldEdit, EditRefused> {
+            Ok(WorldEdit::default())
+        }
+
+        fn complete(&self, _: &EditView, _: &Tags) -> Result<Option<WorldEdit>, EditRefused> {
+            Ok(None)
+        }
+
+        fn moved(&self, _: &EditView, _: &[(PlacementSlot, PlacementPose)]) -> WorldEdit {
+            WorldEdit::default()
+        }
+    }
+
+    /// The frame of a world that breaks as soon as something in it is moved.
+    struct BreaksWhenMoved(Box<dyn GameFrame>);
+
+    impl GameFrame for BreaksWhenMoved {
+        fn step(&mut self, cx: &StepContext<'_>, sim: &mut SimWorld) {
+            self.0.step(cx, sim);
+        }
+
+        fn visible(&self, cx: &ViewContext<'_>, cluster: &mut CameraClusterState, state: &mut GameViewState) -> VisibleLevel {
+            self.0.visible(cx, cluster, state)
+        }
+
+        fn view(&self, cx: &ViewContext<'_>, visible: &VisibleLevel, state: &mut GameViewState, exposure: ExposureValue) -> GameView {
+            self.0.view(cx, visible, state, exposure)
+        }
+
+        fn frame(&self, cx: &FrameContext<'_>) -> FrameDesc {
+            self.0.frame(cx)
+        }
+
+        fn warm(&self, cx: &FrameContext<'_>, images: &mut dyn FnMut(MaterialTexture, TextureKind)) -> FrameDesc {
+            self.0.warm(cx, images)
+        }
+
+        fn exposure_rule(&self) -> Option<Box<dyn ExposureRule>> {
+            self.0.exposure_rule()
+        }
+
+        fn new_view_state(&self) -> GameViewState {
+            self.0.new_view_state()
+        }
+
+        fn editor(&self) -> Option<Arc<dyn WorldEditor>> {
+            Some(Arc::new(EmptyMoves))
+        }
+
+        fn layers(&self) -> AvailableLayers {
+            self.0.layers()
+        }
+
+        fn edited(&mut self, _: &StepContext<'_>, _: &EditReport) {
+            panic!("a feature cannot follow the move");
+        }
+
+        fn notes(&self) -> Vec<String> {
+            self.0.notes()
+        }
+    }
+
+    /// The world never draws another picture after it broke, so the page loads
+    /// a new one, once, and holds nothing that would break that one too.
+    #[test]
+    fn a_drag_that_breaks_the_world_asks_for_another_one() {
+        let path = r"levels\test\test";
+        let layout = crate::core::bundled::locate_definitions_root().join("halo3_mcc/scenario.json");
+        let mut tag = blam_tags::TagFile::new(layout).expect("the scenario definition");
+        tag.root_mut().field_mut("scenery").expect("scenery").as_block_mut().expect("a block").add_element();
+        let kit = blam_sim::tag_files::test_kits::documents(GameId::Halo3, vec![(b"scnr", path, tag.clone())]);
+        let level = LoadedLevel::load(&kit.tags(), &LevelInputs {
+            scenario: path, selection: None, creation: CreationOptions::default(), previous: None, threads: 1,
+        }).expect("a level without a BSP");
+        let mut world = RenderWorld::of_scene(Some(GameId::Halo3), Scene::default());
+        let bare = std::mem::replace(&mut world.game, RenderWorld::of_scene(Some(GameId::Halo3), Scene::default()).game);
+        world.game = Box::new(BreaksWhenMoved(bare));
+        let mut shown = LoadedPreview {
+            world,
+            level: Some(Arc::new(level)),
+            object: None,
+            index: None,
+            complete: true,
+            reads: TagReadList::default(),
+            steps: Vec::new(),
+            notes: Vec::new(),
+        };
+
+        let ctx = eframe::egui::Context::default();
+        let tag = Arc::new(tag);
+        let page = PanelTag {
+            kit: KitId(0),
+            key: path,
+            display_path: path,
+            tag: &tag,
+            stamp: ContentStamp { document: 1, revision: 0 },
+            tags: &kit,
+            game: Some(GameId::Halo3),
+        };
+        let cx = LevelPageCx { ctx: &ctx, tag: &page, owner: OwnerId(1) };
+        let (mut live, mut editor, mut hierarchy) = (LiveSync::default(), EditorTabState::default(), HierarchyState::default());
+        assert!(matches!(live.step(&mut shown, &cx, &mut editor, &mut hierarchy), LiveStep::Idle), "control: nothing was moved");
+
+        let subject = SubjectRef::Placement { source: PlacementSource::Scenario, kind: ObjectType::Scenery, block_index: 0 };
+        let pose = PlacementPose { position: [1.0, 0.0, 0.0], rotation: Default::default(), scale: 1.0 };
+        live.drag(&mut shown, &[(subject, pose)]);
+        assert!(!live.is_dragging(), "no later world is given the same move");
+        let LiveStep::Reload(why) = live.step(&mut shown, &cx, &mut editor, &mut hierarchy) else { panic!("the world stays broken") };
+        assert!(why.contains("cannot follow the move"), "{why}");
+        assert!(matches!(live.step(&mut shown, &cx, &mut editor, &mut hierarchy), LiveStep::Idle), "it is asked for once");
     }
 
     #[test]

@@ -71,6 +71,7 @@ use crate::app::editor::objectives::ObjectivesViewState;
 use crate::app::kits::kit::KitId;
 use crate::app::model_preview::next::camera::{Focus, ViewCamera};
 use crate::app::model_preview::next::editor::edit::EditRequests;
+use crate::app::model_preview::next::editor::facts::why_not_moved;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, ScreenRect, Selection, box_select};
 use crate::app::model_preview::next::editor::sync::{LiveStep, LiveSync, ShownLevel};
 use crate::app::model_preview::next::editor::{band_candidates, edit, subject_box};
@@ -270,7 +271,10 @@ impl<'e> LevelPage<'_, 'e> {
         }
         let rects = page_rects(&self.level.sidebar, area);
         self.draw_cards(ui, &rects);
-        if rects.view.width() >= 1.0 && rects.view.height() >= 1.0 && ui.is_rect_visible(rects.view) {
+        // A card that asked for this pass to be drawn again hides the rest of
+        // it, yet only this pass has the frame's input.
+        let seen = ui.is_rect_visible(rects.view) || (ctx.will_discard() && ui.clip_rect().intersects(rects.view));
+        if rects.view.width() >= 1.0 && rects.view.height() >= 1.0 && seen {
             let moments = self.clock.tick(now, number, interval(&ctx, Pace::MovingLevel));
             let pane = self.draw_view(ui, rects.view, PageFrame { number, moments, first });
             self.draw_strip(ui, rects.strip, &pane);
@@ -420,9 +424,11 @@ impl<'e> LevelPage<'_, 'e> {
     fn draw_level(&mut self, ui: &mut egui::Ui, pane: &Pane, frame: PageFrame) -> Option<PanePicture> {
         let ctx = ui.ctx().clone();
         let picking = self.level.rows_ready() && self.views.world_shown();
+        let read_only = edit::why_not_editable(self.edit.as_deref());
         let page_has_unadopted_zone = self.level.switch.as_ref().is_some_and(|switch| switch.previous.is_some());
-        if !picking {
-            self.level.suspend_picking();
+        if !picking && self.level.suspend_picking() {
+            // The changes that waited for it are taken in now.
+            ctx.request_repaint();
         }
         let LevelTab {
             shown, camera, picture, input, gizmo, tools, sidebar, log, cards, live, editor, edits, overlays, hierarchy, palettes, sound, page, ..
@@ -497,7 +503,7 @@ impl<'e> LevelPage<'_, 'e> {
             let keyboard = !ctx.egui_wants_keyboard_input() && (response.contains_pointer() || gizmo.drag.is_some());
             for intent in intents {
                 // The gizmo and the placement tools take theirs first.
-                let mut tab = GizmoTab { editor, edits, palettes, input, sidebar, log };
+                let mut tab = GizmoTab { editor, edits, palettes, input, sidebar, log, read_only };
                 let Some(intent) = with_gizmo(&ctx, &aim, eye, keyboard, &mut tab, |cx| gizmo::route(cx, gizmo, intent, &mut outputs)) else {
                     continue;
                 };
@@ -552,7 +558,7 @@ impl<'e> LevelPage<'_, 'e> {
                     | Intent::CreateAt { .. } => {}
                 }
             }
-            let mut tab = GizmoTab { editor, edits, palettes, input, sidebar, log };
+            let mut tab = GizmoTab { editor, edits, palettes, input, sidebar, log, read_only };
             with_gizmo(&ctx, &aim, eye, keyboard, &mut tab, |cx| gizmo::frame(cx, gizmo, &mut outputs));
         }
         for output in outputs {
@@ -657,7 +663,7 @@ impl<'e> LevelPage<'_, 'e> {
         if stands == PanePicture::Current {
             if picking {
                 let aim = Aim { level: &level, world: world_ref(&shown.world), live, markers: &markers, drawn: None, snap: OnceCell::new() };
-                let mut tab = GizmoTab { editor, edits, palettes, input, sidebar, log };
+                let mut tab = GizmoTab { editor, edits, palettes, input, sidebar, log, read_only };
                 with_gizmo(&ctx, &aim, eye, false, &mut tab, |cx| gizmo::draw(ui, cx, gizmo));
             }
             draw_labels(ui, &eye, pane.id, overlays, &lines);
@@ -702,12 +708,7 @@ impl<'e> LevelPage<'_, 'e> {
         let rect = pane.rect;
         // A load on its way is the answer to it.
         let problem = problem.filter(|_| self.level.job.is_none());
-        let failed = self.level.failed.clone().or(match problem {
-            Some(ViewProblem::Fatal(why)) if picture != PanePicture::Current => Some(why),
-            // It is tried again by itself, and an old picture stands meanwhile.
-            Some(ViewProblem::OutOfMemory(why)) if picture == PanePicture::None => Some(why),
-            Some(ViewProblem::Partial(_) | ViewProblem::Fatal(_) | ViewProblem::OutOfMemory(_)) | None => None,
-        });
+        let failed = self.level.failed.clone().or_else(|| failure_of(problem, picture));
         if let Some(why) = failed {
             let mut at = rect;
             if picture != PanePicture::None {
@@ -821,6 +822,18 @@ impl<'e> LevelPage<'_, 'e> {
     }
 }
 
+/// The problem that needs the failure card. After a fatal one the picture
+/// never changes again, whatever the camera does, so its Retry is there over
+/// the world's own last picture too.
+fn failure_of(problem: Option<ViewProblem>, picture: PanePicture) -> Option<String> {
+    match problem? {
+        ViewProblem::Fatal(why) => Some(why),
+        // It is tried again by itself, and an old picture stands meanwhile.
+        ViewProblem::OutOfMemory(why) => (picture == PanePicture::None).then_some(why),
+        ViewProblem::Partial(_) => None,
+    }
+}
+
 /// What a ray through the pane meets, and where the things stand that the
 /// gizmo moves.
 struct Aim<'a> {
@@ -867,6 +880,8 @@ struct GizmoTab<'a> {
     input: &'a mut ViewportState,
     sidebar: &'a mut SidebarState,
     log: &'a mut ScenarioLog,
+    /// Why nothing can be written, if so.
+    read_only: Option<&'static str>,
 }
 
 /// Run `run` with the gizmo's view of the pane. `keyboard`: the view has it.
@@ -874,6 +889,11 @@ fn with_gizmo<R>(ctx: &egui::Context, aim: &Aim<'_>, eye: Eye<'_>, keyboard: boo
     let scenario = &aim.level.level.scenario;
     let mode = tab.input.mode;
     let transform_of = |subject: &SubjectRef| aim.transform(subject);
+    let read_only = tab.read_only;
+    let why_fixed = |subjects: &[SubjectRef]| match read_only {
+        Some(why) => vec![Some(why.to_owned()); subjects.len()],
+        None => why_not_moved(scenario, subjects),
+    };
     let collision = gizmo::level_collision(&aim.level.level);
     let mut hit = |origin: [f32; 3], direction: [f32; 3]| {
         let hit = aim.hit(origin, direction);
@@ -893,6 +913,7 @@ fn with_gizmo<R>(ctx: &egui::Context, aim: &Aim<'_>, eye: Eye<'_>, keyboard: boo
         sidebar: tab.sidebar,
         log: tab.log,
         transform_of: &transform_of,
+        why_fixed: &why_fixed,
         collision: &collision,
         pick: &mut hit,
         snap: &snap,
@@ -1233,6 +1254,20 @@ mod tests {
         assert_eq!(names(&frame, false), ["seen"]);
         assert_eq!(names(&frame, true), ["seen", "covered"]);
         assert!(names(&FrameOverlay { labels: false, ..frame }, true).is_empty(), "labels are off");
+    }
+
+    /// A world that broke while it was on show leaves its last picture for
+    /// good, so the card with Retry has to come over that one too.
+    #[test]
+    fn a_broken_world_offers_retry_over_its_own_picture() {
+        let why = || "it broke".to_owned();
+        for picture in [PanePicture::None, PanePicture::Held, PanePicture::Current] {
+            assert_eq!(failure_of(Some(ViewProblem::Fatal(why())), picture), Some(why()), "{picture:?}");
+            assert_eq!(failure_of(Some(ViewProblem::Partial(why())), picture), None, "{picture:?}");
+        }
+        assert_eq!(failure_of(Some(ViewProblem::OutOfMemory(why())), PanePicture::None), Some(why()));
+        assert_eq!(failure_of(Some(ViewProblem::OutOfMemory(why())), PanePicture::Current), None);
+        assert_eq!(failure_of(None, PanePicture::Current), None);
     }
 
     #[test]

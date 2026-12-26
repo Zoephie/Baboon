@@ -529,6 +529,7 @@ impl ViewHost {
         if due && !moments.early && self.stepped != Some((world.id, app_frame)) {
             self.stepped = Some((world.id, app_frame));
             let eyes = self.eyes(index, input.view, app_frame);
+            world.every_cluster = input.all_clusters || self.panes.iter().filter_map(|pane| pane.input.as_ref()).any(|last| last.all_clusters);
             self.observed_revision = self.step(ctx, world, &moments, sound, &eyes, revision);
         }
         let same = !changed && self.panes[index].shows(world.id, self.observed_revision, &input.view);

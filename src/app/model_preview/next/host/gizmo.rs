@@ -863,6 +863,17 @@ pub(in crate::app) struct GizmoState {
     seed: u64,
 }
 
+impl GizmoState {
+    /// The gizmo stops as it is: nothing is held, and nothing is waited for.
+    /// Whoever calls this puts back what was held.
+    pub(in crate::app) fn forget(&mut self) {
+        self.drag = None;
+        self.hover = None;
+        self.refused = None;
+        self.settling = None;
+    }
+}
+
 /// What the gizmo works with in one pane (the page builds it).
 pub(in crate::app) struct GizmoCx<'a> {
     pub(in crate::app) ctx: &'a egui::Context,
@@ -879,6 +890,8 @@ pub(in crate::app) struct GizmoCx<'a> {
     /// Where a subject stands now: dragged, or as the document has it,
     /// unsaved edits and all.
     pub(in crate::app) transform_of: &'a dyn Fn(&SubjectRef) -> Option<SubjectTransform>,
+    /// Beside the subjects given, why no edit can move each; `None`: one can.
+    pub(in crate::app) why_fixed: &'a dyn Fn(&[SubjectRef]) -> Vec<Option<String>>,
     /// The level's collision ([`level_collision`]).
     pub(in crate::app) collision: &'a dyn Fn(V3, V3, Faces) -> Option<SurfaceHit>,
     /// What a pointer ray hits in the drawn view: the subject, if any, and
@@ -921,6 +934,28 @@ impl<'a> GizmoCx<'a> {
         let anchor = selection.anchor().filter(|anchor| selection.contains(anchor));
         let others = selection.iter().copied().filter(move |subject| Some(*subject) != anchor);
         anchor.into_iter().chain(others).filter_map(move |subject| Some((subject, self.transform(&subject)?)))
+    }
+
+    /// Those of `placed` that an edit can move. The log says why each of the
+    /// others stays; where that is all of them, the first one's reason comes
+    /// back.
+    fn movable(&mut self, placed: Vec<(SubjectRef, SubjectTransform)>) -> Result<Vec<(SubjectRef, SubjectTransform)>, String> {
+        let subjects: Vec<_> = placed.iter().map(|(subject, _)| *subject).collect();
+        let mut fixed = Vec::new();
+        let mut movable = Vec::with_capacity(placed.len());
+        for (thing, why) in placed.into_iter().zip((self.why_fixed)(&subjects)) {
+            match why {
+                Some(why) => fixed.push(why),
+                None => movable.push(thing),
+            }
+        }
+        if movable.is_empty() && !fixed.is_empty() {
+            return Err(format!("Not moved: {}.", fixed.swap_remove(0)));
+        }
+        for why in fixed {
+            self.say(LogLevel::Warning, format!("Not moved: {why}."));
+        }
+        Ok(movable)
     }
 
     /// Local axes: the option, or Tab held.
@@ -976,19 +1011,20 @@ impl<'a> GizmoCx<'a> {
     }
 }
 
-/// Begin a drag of `handle` from `press` on `selection`. Refused with the
-/// reason under Lock position, with nothing that has a place, and for Scale
-/// where nothing has a scale.
-fn begin_drag(cx: &GizmoCx<'_>, options: &GizmoOptions, handle: Handle, press: egui::Pos2, selection: &Selection) -> Result<Drag, &'static str> {
+/// Begin a drag of `handle` from `press` on the selection. Refused with the
+/// reason under Lock position, with nothing that has a place, with nothing
+/// that an edit can move, and for Scale where nothing has a scale.
+fn begin_drag(cx: &mut GizmoCx<'_>, options: &GizmoOptions, handle: Handle, press: egui::Pos2) -> Result<Drag, String> {
     if options.lock_position {
-        return Err(LOCKED);
+        return Err(LOCKED.to_owned());
     }
-    let start: Vec<_> = cx.placed(selection).collect();
+    let start = cx.placed(&cx.editor.selection).collect();
+    let start = cx.movable(start)?;
     let (Some((anchor, at)), Some(origin)) = (start.first(), center_of(start.iter().map(|(_, at)| at.position))) else {
-        return Err("The selection has no position to move.");
+        return Err("The selection has no position to move.".to_owned());
     };
     if handle == Handle::Scale && start.iter().all(|(_, at)| at.scale.is_none()) {
-        return Err("Nothing selected has a scale.");
+        return Err("Nothing selected has a scale.".to_owned());
     }
     let free_start = (handle == Handle::Center)
         .then(|| {
@@ -1031,7 +1067,7 @@ pub(in crate::app) fn route(cx: &mut GizmoCx<'_>, state: &mut GizmoState, intent
                     Some(Ok(drag)) => state.drag = Some(drag),
                     refusal => {
                         if let Some(Err(why)) = refusal {
-                            cx.say(LogLevel::Info, why.to_owned());
+                            cx.say(LogLevel::Info, why);
                         }
                         state.refused = Some(origin);
                         return None;
@@ -1059,14 +1095,14 @@ pub(in crate::app) fn route(cx: &mut GizmoCx<'_>, state: &mut GizmoState, intent
             if let Some(press) = &mut cx.input.gestures.press {
                 press.kind = PressKind::Tool;
             }
-            match begin_drag(cx, &options, handle, press.origin, &cx.editor.selection) {
+            match begin_drag(cx, &options, handle, press.origin) {
                 Ok(drag) => {
                     state.drag = Some(drag);
                     let pointer = cx.ctx.input(|input| input.pointer.latest_pos());
                     point_drag(state, pointer);
                 }
                 Err(why) => {
-                    cx.say(LogLevel::Info, why.to_owned());
+                    cx.say(LogLevel::Info, why);
                     state.refused = Some(press.origin);
                 }
             }
@@ -1100,9 +1136,9 @@ pub(in crate::app) fn route(cx: &mut GizmoCx<'_>, state: &mut GizmoState, intent
 /// selected (unless Lock selection keeps it out) and moves freely along the
 /// collision, as Sapien's left press on an object does. `None`: nothing to
 /// drag.
-fn start_tool_drag(cx: &mut GizmoCx<'_>, options: &GizmoOptions, press: egui::Pos2, modifiers: egui::Modifiers) -> Option<Result<Drag, &'static str>> {
+fn start_tool_drag(cx: &mut GizmoCx<'_>, options: &GizmoOptions, press: egui::Pos2, modifiers: egui::Modifiers) -> Option<Result<Drag, String>> {
     if let Some(handle) = cx.handle_under(options, press) {
-        return Some(begin_drag(cx, options, handle, press, &cx.editor.selection));
+        return Some(begin_drag(cx, options, handle, press));
     }
     if cx.mode != ToolMode::Move {
         return None;
@@ -1111,7 +1147,7 @@ fn start_tool_drag(cx: &mut GizmoCx<'_>, options: &GizmoOptions, press: egui::Po
     let hit = (cx.pick)(origin, direction)?.0?;
     if !cx.editor.selection.contains(&hit) {
         if cx.editor.lock_selection {
-            return Some(Err("Lock selection is on: only the selection can be dragged."));
+            return Some(Err("Lock selection is on: only the selection can be dragged.".to_owned()));
         }
         let next = match click_modifier(modifiers) {
             ClickModifier::Add => {
@@ -1123,7 +1159,7 @@ fn start_tool_drag(cx: &mut GizmoCx<'_>, options: &GizmoOptions, press: egui::Po
         };
         cx.editor.select(next);
     }
-    Some(begin_drag(cx, options, Handle::Center, press, &cx.editor.selection))
+    Some(begin_drag(cx, options, Handle::Center, press))
 }
 
 fn point_drag(state: &mut GizmoState, pointer: Option<egui::Pos2>) {
@@ -1194,7 +1230,7 @@ fn go_back(cx: &GizmoCx<'_>, state: &mut GizmoState, out: &mut Vec<GizmoOutput>)
     // one moved stays.
     let start: Vec<_> = drag.start.iter().map(|(_, before)| *before).collect();
     out.push(GizmoOutput::Preview(drag.edits(start)));
-    state.settling = Some(cx.ctx.cumulative_frame_nr() + SETTLE_FRAMES);
+    state.settling = Some(app_frame(cx.ctx) + SETTLE_FRAMES);
 }
 
 /// Place mode's click (and CE's Space): create the Palettes card's current
@@ -1318,13 +1354,29 @@ fn nudge(cx: &mut GizmoCx<'_>, state: &mut GizmoState, options: &GizmoOptions, c
         Some(drag) => drag.now().collect(),
         None => cx.placed(&cx.editor.selection).collect(),
     };
-    let Some((anchor, at)) = now.first() else { return };
+    if now.is_empty() {
+        return;
+    }
     if options.lock_position {
         if !change.repeat {
             cx.say(LogLevel::Info, LOCKED.to_owned());
         }
         return;
     }
+    let now = if state.drag.is_some() {
+        now
+    } else {
+        match cx.movable(now) {
+            Ok(now) => now,
+            Err(why) => {
+                if !change.repeat {
+                    cx.say(LogLevel::Info, why);
+                }
+                return;
+            }
+        }
+    };
+    let Some((anchor, at)) = now.first() else { return };
     let axes = if cx.local(options) { axes_of(cx.game, anchor, at) } else { WORLD_AXES };
     let Some(nudge) = nudge_for(change.key, change.modifiers, options, axes) else { return };
     match apply_nudge(nudge, &now, axes, cx.game, options, cx.collision) {
@@ -1749,6 +1801,8 @@ mod tests {
         mode: ToolMode,
         keyboard: bool,
         things: [(SubjectRef, SubjectTransform); 2],
+        /// Those that no edit can move.
+        fixed: Vec<SubjectRef>,
     }
 
     impl Page {
@@ -1767,6 +1821,7 @@ mod tests {
                 mode: ToolMode::Move,
                 keyboard: true,
                 things: [(subject(0), first), (others, SubjectTransform { position: [2.0, 2.0, 0.0], ..first })],
+                fixed: Vec::new(),
             }
         }
 
@@ -1780,8 +1835,11 @@ mod tests {
                 events: std::iter::once(egui::Event::ModifiersChanged(modifiers.unwrap_or_default())).chain(events).collect(),
                 ..egui::RawInput::default()
             };
-            let Page { ctx, view, state, editor, edits, input, log, mode, keyboard, things } = self;
+            let Page { ctx, view, state, editor, edits, input, log, mode, keyboard, things, fixed } = self;
             let transform_of = |s: &SubjectRef| things.iter().find(|(thing, _)| thing == s).map(|(_, at)| *at);
+            let why_fixed = |subjects: &[SubjectRef]| -> Vec<Option<String>> {
+                subjects.iter().map(|subject| fixed.contains(subject).then(|| format!("{} is fixed", subject.label()))).collect()
+            };
             let snap = SnapTargets::default();
             let mut out = Vec::new();
             let mut intents = Some(intents);
@@ -1800,6 +1858,7 @@ mod tests {
                     sidebar: &mut SidebarState::default(),
                     log: &mut *log,
                     transform_of: &transform_of,
+                    why_fixed: &why_fixed,
                     collision: &no_collision,
                     pick: &mut |_, _| None,
                     snap: &|| &snap,
@@ -1867,6 +1926,29 @@ mod tests {
         let cancelled = page.frame(vec![Intent::ToolCancelled { mode: ToolMode::Move }], Vec::new());
         assert_eq!(cancelled, [GizmoOutput::Cancel], "the preview goes");
         assert!(!page.edits.has_pending(), "a cancelled drag asks for no edit");
+    }
+
+    /// What no edit can move is not dragged or nudged, and the log says why.
+    /// What can be moved beside it still moves.
+    #[test]
+    fn what_cannot_be_moved_begins_no_drag_and_the_log_says_why() {
+        use egui::{Key, Modifiers};
+        let mut page = Page::new(subject(1));
+        page.fixed = vec![subject(0), subject(1)];
+        for finished in [false, false, true] {
+            assert!(page.frame(vec![page.drag([1.5, 0.0, 0.0], finished)], Vec::new()).is_empty());
+            assert!(page.state.drag.is_none() && !page.edits.has_pending());
+        }
+        assert!(page.log.lines.iter().all(|line| line.text.contains("is fixed")) && !page.log.lines.is_empty());
+        let lines = page.log.lines.len();
+        assert!(page.key(Key::ArrowRight, true, Modifiers::NONE).is_empty());
+        assert!(page.state.drag.is_none());
+        assert_eq!(page.log.lines.len(), lines + 1);
+
+        // Control: the other one alone still moves.
+        page.fixed = vec![subject(1)];
+        let out = page.frame(vec![page.drag([1.5, 0.0, 0.0], false)], Vec::new());
+        assert_eq!(shown(&out).iter().map(|edit| edit.subject).collect::<Vec<_>>(), [subject(0)]);
     }
 
     /// An edit that is refused leaves the queue and changes nothing: what the

@@ -213,15 +213,16 @@ impl LevelTab {
     }
 
     /// Forget what the pointer was doing over the shown level: its hits, menu and unfinished drag name rows that another level, or the document after an
-    /// edit, does not have. An unfinished drag's objects go back to where they stand in the document.
-    pub(super) fn suspend_picking(&mut self) {
+    /// edit, does not have. Dragged objects go back to where they stand in the document, also those of a drag that is over and whose edit has not arrived: the
+    /// gizmo does not run meanwhile, and no change is taken in while something is held. True: something was held.
+    pub(super) fn suspend_picking(&mut self) -> bool {
         super::input::cancel_picking(&mut self.input);
-        self.gizmo.hover = None;
-        if self.gizmo.drag.take().is_some()
-            && let Some(shown) = &mut self.shown
-        {
+        self.gizmo.forget();
+        let held = self.live.is_dragging();
+        if held && let Some(shown) = &mut self.shown {
             self.live.cancel_drag(shown);
         }
+        held
     }
 }
 
