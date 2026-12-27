@@ -127,7 +127,7 @@ pub const TAB_GROUPS: &[TabGroup] = &[
     TabGroup {
         id: "tools",
         title: "Tools",
-        icon: RailIcon::Button(ButtonIcon::ToolMove),
+        icon: RailIcon::Button(ButtonIcon::Tools),
         cards: &[CardId::CAMERA, tool_options::CARD_TOOL_OPTIONS, ov::CARD_MEASURE],
     },
     TabGroup {
@@ -136,8 +136,8 @@ pub const TAB_GROUPS: &[TabGroup] = &[
         icon: RailIcon::Button(ButtonIcon::Markers),
         cards: &[ov::CARD_NETGAME, ov::CARD_VOLUMES, ov::CARD_CINEMATICS, ov::CARD_COMMENTS],
     },
-    TabGroup { id: "environment", title: "Environment", icon: RailIcon::Button(ButtonIcon::Shading), cards: &[ov::CARD_LIGHTING, ov::CARD_SOUND] },
-    TabGroup { id: "ai", title: "AI", icon: RailIcon::Button(ButtonIcon::Objectives), cards: &[ov::CARD_AI, ov::CARD_AI_OBJECTIVES] },
+    TabGroup { id: "environment", title: "Environment", icon: RailIcon::Button(ButtonIcon::Map), cards: &[ov::CARD_LIGHTING, ov::CARD_SOUND] },
+    TabGroup { id: "ai", title: "AI", icon: RailIcon::Button(ButtonIcon::Ai), cards: &[ov::CARD_AI, ov::CARD_AI_OBJECTIVES] },
 ];
 
 /// One of the sidebar's tabs, for a tab's cards: its group's, or a lone

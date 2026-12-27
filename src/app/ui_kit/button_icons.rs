@@ -187,6 +187,13 @@ pub(in crate::app) enum ButtonIcon {
     Bitmap,
     View,
     Shading,
+    /// The level view's tabs: Tools, Palettes, the Log, Environment (a map)
+    /// and AI.
+    Tools,
+    TagPalette,
+    Log,
+    Map,
+    Ai,
     NavigationPane,
     /// A pane down the right: a sidebar folding to its tab strip.
     NavigationPaneRight,
@@ -331,6 +338,11 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
         ButtonIcon::Layout(_) => LAYOUT_FRAME_SVG,
         ButtonIcon::View => include_root_str!("assets/Button Icons/View.svg"),
         ButtonIcon::Shading => include_root_str!("assets/Button Icons/shading.svg"),
+        ButtonIcon::Tools => include_root_str!("assets/Button Icons/Tools.svg"),
+        ButtonIcon::TagPalette => include_root_str!("assets/Button Icons/Tag Palette.svg"),
+        ButtonIcon::Log => include_root_str!("assets/Button Icons/Log.svg"),
+        ButtonIcon::Map => include_root_str!("assets/Button Icons/Map.svg"),
+        ButtonIcon::Ai => include_root_str!("assets/Button Icons/AI.svg"),
         ButtonIcon::Bitmap => {
             // fixed: light themes draw a different picture, chosen by appearance
             if is_dark_mode() {
