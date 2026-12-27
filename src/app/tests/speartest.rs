@@ -159,10 +159,8 @@ fn a_model_and_its_animations_are_extracted_for_every_tools_version() {
     }
 }
 
-/// A model on its Model Preview tab, by the 1999 game's look and the plain
-/// one. `BABOON_APP_SHOTS` names a folder for pictures of the app.
-#[cfg(any(target_os = "macos", windows))]
-/// The page of `path`, previewed.
+/// The page of `path` on its Model Preview tab, by `shading`.
+/// `BABOON_APP_SHOTS` names a folder for pictures of the app.
 fn previewed(root: &Path, path: &str, shading: ModelShading) -> Option<(Drawn, PageOf)> {
     let mut drawn = Drawn::new()?;
     drawn.h.frame(Vec::new());
