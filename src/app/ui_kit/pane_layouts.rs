@@ -382,6 +382,10 @@ pub(in crate::app) struct LayoutPick {
     capture: bool,
     /// The page has taken its kind's default.
     started: bool,
+    /// How many of the library's renames the page has followed: each is
+    /// followed once, so a name renamed away and later saved again is a
+    /// layout of its own.
+    renames_seen: usize,
 }
 
 impl LayoutPick {
@@ -401,6 +405,12 @@ pub(in crate::app) enum LayoutChange {
 }
 
 impl LayoutPick {
+    /// Standard picked: what Reset layout leaves, which the kind's default
+    /// must not then replace.
+    pub(in crate::app) fn standard() -> Self {
+        Self { name: None, applied: None, capture: true, started: true, renames_seen: 0 }
+    }
+
     /// The first pass of a page: its kind's default, if the user set one.
     pub(in crate::app) fn start(&mut self, ctx: &egui::Context, kind: LayoutKind) -> Option<LayoutChange> {
         if std::mem::replace(&mut self.started, true) {
@@ -409,10 +419,12 @@ impl LayoutPick {
         self.capture = true;
         let default = with_library(ctx, |library| {
             let held = library.layouts.of(kind);
-            held.default.as_ref().and_then(|name| held.find(name)).map(|layout| (layout.name.clone(), layout.arrangement.clone()))
+            let renames = library.renamed.len();
+            held.default.as_ref().and_then(|name| held.find(name)).map(|layout| (layout.name.clone(), layout.arrangement.clone(), renames))
         });
-        let (name, arrangement) = default?;
+        let (name, arrangement, renames) = default?;
         self.name = Some(name);
+        self.renames_seen = renames;
         Some(LayoutChange::Apply(arrangement))
     }
 
@@ -536,21 +548,20 @@ pub(in crate::app) fn draw_layout_menu(ui: &mut Ui, page: &LayoutPage<'_>, pick:
     // A layout renamed since it was picked (in this page's menu or
     // another's) is followed to its new name; one deleted leaves the page
     // on Standard, changed.
-    if let Some(name) = pick.name.take() {
-        pick.name = with_library(&ctx, |library| {
-            let mut name = name;
-            // Each rename at most once, so a rename back and forth ends.
-            for (kind, from, to) in &library.renamed {
-                if *kind == page.kind && *from == name {
-                    name.clone_from(to);
-                }
+    with_library(&ctx, |library| {
+        let seen = std::mem::replace(&mut pick.renames_seen, library.renamed.len()).min(library.renamed.len());
+        let Some(mut name) = pick.name.take() else { return };
+        // Each rename once, in order, so a rename back and forth ends.
+        for (kind, from, to) in &library.renamed[seen..] {
+            if *kind == page.kind && *from == name {
+                name.clone_from(to);
             }
-            library.layouts.of(page.kind).find(&name).is_some().then_some(name)
-        });
+        }
+        pick.name = library.layouts.of(page.kind).find(&name).is_some().then_some(name);
         if pick.name.is_none() {
             pick.applied = None;
         }
-    }
+    });
     // Not before the page has laid out its first pass.
     let changed = pick.started && !pick.capture && pick.applied.as_ref().is_none_or(|applied| !(page.matches)(applied));
     let shown = pick.name.as_deref().unwrap_or(STANDARD);
@@ -857,6 +868,39 @@ mod tests {
         assert!(ctx.data(|data| data.get_temp::<Naming>(ids[0])).is_some_and(|naming| naming.text == "Half"), "kept");
         draw_pages(&ctx, &mut picks, |_, _| {});
         assert!(ctx.data(|data| data.get_temp::<Naming>(ids[0])).is_none(), "its own menu closed: gone");
+    }
+
+    /// A name renamed away and then saved again is a new layout: a page
+    /// showing it stays on it, the old rename followed once only.
+    #[test]
+    fn a_name_saved_again_after_a_rename_is_its_own_layout() {
+        let ctx = egui::Context::default();
+        library(&ctx, &["A"]);
+        let mut picks = [LayoutPick { name: Some("A".to_owned()), started: true, ..Default::default() }];
+        with_library(&ctx, |library| {
+            library.layouts.of_mut(LayoutKind::Model).rename("A", "B");
+            library.renamed.push((LayoutKind::Model, "A".into(), "B".into()));
+        });
+        draw_pages(&ctx, &mut picks, |_, _| {});
+        assert_eq!(picks[0].name.as_deref(), Some("B"), "followed the rename");
+        library(&ctx, &["A"]);
+        picks[0].name = Some("A".to_owned());
+        draw_pages(&ctx, &mut picks, |_, _| {});
+        draw_pages(&ctx, &mut picks, |_, _| {});
+        assert_eq!(picks[0].name.as_deref(), Some("A"), "the new A, not B");
+    }
+
+    /// Reset layout's Standard stays Standard: the kind's default isn't
+    /// taken again over it; control: a new page takes the default.
+    #[test]
+    fn standard_after_a_reset_keeps_the_default_away() {
+        let ctx = egui::Context::default();
+        library(&ctx, &["Mine"]);
+        with_library(&ctx, |library| library.layouts.of_mut(LayoutKind::Model).default = Some("Mine".into()));
+        assert!(LayoutPick::default().start(&ctx, LayoutKind::Model).is_some(), "a new page takes it");
+        let mut reset = LayoutPick::standard();
+        assert_eq!(reset.start(&ctx, LayoutKind::Model), None);
+        assert!(!reset.is_saved());
     }
 
     #[test]

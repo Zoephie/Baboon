@@ -1855,6 +1855,9 @@ fn draw_page(ui: &mut Ui, tab: &mut PreviewTab) {
         state.details_slot = None;
     }
     state.panes = if reset { new_grid() } else { grid };
+    if reset {
+        state.layout_pick = LayoutPick::standard();
+    }
 }
 
 /// Every tab a page can have, shown.

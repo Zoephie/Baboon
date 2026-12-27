@@ -105,7 +105,8 @@ impl Baboon {
     /// either all are changed or none. An op that one document alone refuses
     /// is said, and what the others of its ops did stands, as after any edit.
     pub(in crate::app) fn apply_labelled_step(&mut self, kit_index: usize, step: LabelledStep) -> Result<(), String> {
-        let LabelledStep { label, documents } = step;
+        let LabelledStep { label, documents, own } = step;
+        debug_assert!(own.is_empty(), "the pane adds its own ops to the documents");
         if self.model.editing_kit_is_read_only(kit_index) {
             return Err(crate::app::kits::tools::READ_ONLY_KIT_MESSAGE.to_owned());
         }
@@ -686,7 +687,7 @@ mod tests {
                     DeferredOps { pending, ..DeferredOps::default() },
                 )
             });
-            LabelledStep { label: "Move objects", documents: documents.collect() }
+            LabelledStep { label: "Move objects", documents: documents.collect(), own: DeferredOps::default() }
         };
         let values = |app: &Baboon| {
             keys.each_ref().map(|key| {

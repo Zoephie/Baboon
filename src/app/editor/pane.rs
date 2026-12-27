@@ -1035,7 +1035,12 @@ pub(in crate::app) fn draw_tag_body(
     })));
     // The scenario tab's whole actions, after the pane's own ops: refused if
     // those changed the blocks.
-    for step in labelled_steps {
+    for mut step in labelled_steps {
+        if !step.own.is_empty() {
+            let Some(source) = cx.model.kits[kit_index].source.as_ref() else { continue };
+            let tag = crate::core::source::store::tag_key(&source.tags, entry);
+            step.documents.insert(0, (tag, layout_stamp, std::mem::take(&mut step.own)));
+        }
         cx.send(EditorCommand::ApplyLabelledStep { kit: kit_id, step });
     }
     // Last, with the view free again: a model's Material Editor, in the room

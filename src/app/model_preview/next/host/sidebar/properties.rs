@@ -565,7 +565,7 @@ fn draw_custom_rows_editable(
             let shown = current.and_then(|i| object_name(root, i)).unwrap_or_else(|| "NONE".to_owned());
             if others.is_empty() {
                 ui.vertical(|ui| {
-                    let count = root.field("object names").and_then(|f| f.as_block()).map_or(0, |b| b.len());
+                    let count = root.field(names_block(root)).and_then(|f| f.as_block()).map_or(0, |b| b.len());
                     egui::ComboBox::from_id_salt("scenario-properties-name").selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
                         if ui.selectable_label(current.is_none(), "NONE").clicked() {
                             actions.push(("Name object", set_field_ops(&all, "name", "-1")));

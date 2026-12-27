@@ -243,10 +243,12 @@ pub(in crate::app) struct ObjectivesViewState {
     /// so the objectives tree shows the folders objectives are in, and these
     /// while they are still empty.
     new_folders: Vec<usize>,
-    /// The objective showing, by name, while a drag in the list moves it:
+    /// Where the objective showing lands when a drag in the list moves it:
     /// the move lands at the end of the frame, so the page goes on showing
-    /// its old index until then and finds it by name next frame.
-    follow: Option<String>,
+    /// its old index until then and moves to this one next frame, if the
+    /// objective there has its name (the move landed). By index and name:
+    /// shipped scenarios have unnamed and same-named objectives.
+    follow: Option<(usize, String)>,
     /// The #fps column's counts, taken once per edit of the scenario.
     firing_points: FiringPoints,
     /// Where each task's row and name were drawn last frame, for tests to
@@ -853,9 +855,9 @@ pub(in crate::app) fn draw_objectives_page(
     if edit.editable && !edit.structure_locked {
         edit.out.hold_documents.extend(objective_user_tags(tag, edit));
     }
-    if let Some(name) = state.follow.take()
-        && let Some(o) = (0..count).find(|&o| obj::objective(tag, o).is_some_and(|objective| string_id(&objective, "name") == name))
+    if let Some((o, name)) = state.follow.take()
         && o != state.objective
+        && obj::objective(tag, o).is_some_and(|objective| string_id(&objective, "name") == name)
     {
         // Its tasks, their folds and the selection are the same ones.
         if state.collapsed_for.0 == state.objective {
@@ -1066,17 +1068,28 @@ fn renumbered_objectives(resource: &TagFile, objectives: &str, new_index: &dyn F
     edits
 }
 
-/// Renumber the objectives the level's resource tags name (see
-/// [`OBJECTIVE_USERS`]) as `new_index` says, each tag's edits one `label`
-/// step in its own history. An error, and nothing queued, while one of them
-/// isn't open yet.
+/// `own`'s objective and block ops, with the pane's own: a step of the
+/// scenario alone.
+fn join_pane_ops(edit: &mut FieldEditContext<'_>, own: DeferredOps) {
+    edit.ops.objective_ops.extend(own.objective_ops);
+    edit.ops.block_ops.extend(own.block_ops);
+}
+
+/// Make `own`, the scenario's edit that moves or deletes objectives, with
+/// the objectives the level's resource tags name (see [`OBJECTIVE_USERS`])
+/// renumbered as `new_index` says: one `label` step over all of them, which
+/// one Undo takes back and which changes all or none. With nothing to
+/// renumber, `own` joins the pane's ops. An error, and nothing queued,
+/// while one of them isn't open yet.
 fn renumber_objective_users(
     tag: &TagFile,
     edit: &mut FieldEditContext<'_>,
     label: &'static str,
     new_index: &dyn Fn(usize) -> Option<usize>,
+    own: DeferredOps,
 ) -> Result<(), String> {
     let Some(objectives) = tag.root().field(obj::OBJECTIVES_BLOCK).and_then(|field| field.definition().as_block()).map(|block| block.name()) else {
+        join_pane_ops(edit, own);
         return Ok(());
     };
     let mut documents = Vec::new();
@@ -1091,8 +1104,10 @@ fn renumber_objective_users(
             documents.push((key, document.layout, crate::core::document::apply::DeferredOps { pending, ..Default::default() }));
         }
     }
-    if !documents.is_empty() {
-        edit.out.labelled_steps.push(crate::app::editor::LabelledStep { label, documents });
+    if documents.is_empty() {
+        join_pane_ops(edit, own);
+    } else {
+        edit.out.labelled_steps.push(crate::app::editor::LabelledStep { label, documents, own });
     }
     Ok(())
 }
@@ -1124,12 +1139,18 @@ fn apply_list_drop(tag: &TagFile, state: &mut ObjectivesViewState, edit: &mut Fi
         // Folders: each resource tag numbers its own copy of them. The
         // objectives a resource tag numbers follow here first, or nothing
         // moves.
-        if reordered && let Err(why) = renumber_objective_users(tag, edit, "Move Objective", &|old| Some(moved(old))) {
-            refuse_objective_edit(edit, why);
-            return;
-        }
+        let mut own = DeferredOps::default();
         if let Some(folder) = folder {
-            queue(edit, o, ObjectiveEdit::SetFolder { folder });
+            own.objective_ops.push(ObjectiveOp { objective: o, edit: ObjectiveEdit::SetFolder { folder } });
+        }
+        if reordered {
+            own.block_ops.push(BlockOp { path: path.to_owned(), kind: BlockEdit::Reorder { order: order.clone() } });
+            if let Err(why) = renumber_objective_users(tag, edit, "Move Objective", &|old| Some(moved(old)), own) {
+                refuse_objective_edit(edit, why);
+                return;
+            }
+        } else {
+            join_pane_ops(edit, own);
         }
     }
     if !reordered {
@@ -1137,10 +1158,10 @@ fn apply_list_drop(tag: &TagFile, state: &mut ObjectivesViewState, edit: &mut Fi
     }
     match dropped {
         ListDrop::Objective { .. } => {
-            // Followed by name once the move lands (next frame); this frame
-            // still draws the old order.
+            // Followed once the move lands (next frame); this frame still
+            // draws the old order.
             if moved(state.objective) != state.objective {
-                state.follow = obj::objective(tag, state.objective).map(|objective| string_id(&objective, "name"));
+                state.follow = obj::objective(tag, state.objective).map(|objective| (moved(state.objective), string_id(&objective, "name")));
             }
             state.renaming = None;
             state.renaming_objective = None;
@@ -1150,9 +1171,9 @@ fn apply_list_drop(tag: &TagFile, state: &mut ObjectivesViewState, edit: &mut Fi
             for folder in &mut state.new_folders {
                 *folder = moved(*folder);
             }
+            edit.ops.block_ops.push(BlockOp { path: path.to_owned(), kind: BlockEdit::Reorder { order } });
         }
     }
-    edit.ops.block_ops.push(BlockOp { path: path.to_owned(), kind: BlockEdit::Reorder { order } });
 }
 
 /// The objective list's rows: folders first, then objectives in none.
@@ -1805,9 +1826,12 @@ fn draw_list_dialog(ui: &Ui, tag: &TagFile, state: &mut ObjectivesViewState, edi
                     std::cmp::Ordering::Equal => None,
                     std::cmp::Ordering::Greater => Some(old - 1),
                 };
-                match renumber_objective_users(tag, edit, "Delete Objective", &new_index) {
+                let own = DeferredOps {
+                    objective_ops: vec![ObjectiveOp { objective: deleted, edit: ObjectiveEdit::DeleteObjective }],
+                    ..DeferredOps::default()
+                };
+                match renumber_objective_users(tag, edit, "Delete Objective", &new_index, own) {
                     Ok(()) => {
-                        queue(edit, deleted, ObjectiveEdit::DeleteObjective);
                         // The next objective takes its place; the page clamps past the end.
                         state.objective = deleted;
                         state.renaming_objective = None;
@@ -4648,7 +4672,7 @@ mod tests {
         apply_drop(&mut tag, &mut state, ListDrop::Objective { o: moved, before: 0, folder: Some(folder) });
         let new_names = names(&tag);
         assert_eq!(new_names[0], old_names[moved]);
-        assert_eq!(state.follow.as_deref(), Some(old_names[moved].as_str()));
+        assert_eq!(state.follow, Some((0, old_names[moved].clone())));
         assert_eq!(state.objective, moved, "the old order draws until the move lands");
         run(&tag, &mut state, vec![Vec::new()]);
         assert_eq!(state.objective, 0, "then the page follows it");
@@ -4713,7 +4737,14 @@ mod tests {
                     egui::CentralPanel::default().show(ui, |ui| draw_objectives_page(ui, &tag, &mut state, edit));
                 });
             }
-            queued = Some((edit.ops.objective_ops.clone(), edit.ops.block_ops.clone()));
+            // With the pane's own ops, or in one step with the performances
+            // it renumbers.
+            let mut ops = (edit.ops.objective_ops.clone(), edit.ops.block_ops.clone());
+            for step in std::mem::take(&mut edit.out.labelled_steps) {
+                ops.0.extend(step.own.objective_ops);
+                ops.1.extend(step.own.block_ops);
+            }
+            queued = Some(ops);
         });
         let (objective_ops, block_ops) = queued.unwrap();
         let first = (0..obj::objective_count(&tag)).find(|&o| string_id(&obj::objective(&tag, o).unwrap(), "name") == "obj_1stbowl_hum").unwrap();
@@ -4833,10 +4864,12 @@ mod tests {
             }
             let mut state = ObjectivesViewState { active: true, objective: 22, ..Default::default() };
             apply_list_drop(&tag, &mut state, &mut edit, ListDrop::Objective { o: 22, before: 0, folder: None });
+            let own = edit.out.labelled_steps.first().map(|step| (step.own.block_ops.len(), step.documents.len()));
             let queued = Some((edit.out.labelled_steps.len(), edit.ops.block_ops.len()));
             drop(edit);
             if opened {
-                assert_eq!(queued, Some((1, 1)));
+                assert_eq!(queued, Some((1, 0)), "the move and the renumbering are one step");
+                assert_eq!(own, Some((1, 1)), "the scenario's reorder, beside the resource's edits");
             } else {
                 assert_eq!(queued, Some((0, 0)), "refused");
                 assert!(format!("{status:?}").contains("still opening"), "{status:?}");

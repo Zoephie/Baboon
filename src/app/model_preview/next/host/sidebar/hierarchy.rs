@@ -449,9 +449,23 @@ fn hidden_folder_indices(folders: &[EditorFolder], hidden: &BTreeSet<String>) ->
     (0..folders.len()).filter_map(|index| u16::try_from(index).ok()).filter(|index| hidden.contains(&folder_path(folders, *index))).collect()
 }
 
-/// The hidden folder paths at or under `from`, moved to `to`.
+/// Whether folder path `path` is `folder` or a folder under it.
+fn is_at_or_under(path: &str, folder: &str) -> bool {
+    path == folder || path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Forget the hidden folder paths at or under `folder`: a folder deleted,
+/// or a name a new or renamed folder takes, which an old hidden path left
+/// over (by Undo, say) must not hide.
+fn forget_hidden_folders(hidden: &mut BTreeSet<String>, folder: &str) {
+    hidden.retain(|path| !is_at_or_under(path, folder));
+}
+
+/// The hidden folder paths at or under `from`, moved to `to`. Any left at
+/// `to` were another folder's, gone since.
 fn rename_hidden_folders(hidden: &mut BTreeSet<String>, from: &str, to: &str) {
-    let moved: Vec<String> = hidden.iter().filter(|path| path.as_str() == from || path.strip_prefix(from).is_some_and(|rest| rest.starts_with('/'))).cloned().collect();
+    let moved: Vec<String> = hidden.iter().filter(|path| is_at_or_under(path, from)).cloned().collect();
+    forget_hidden_folders(hidden, to);
     for path in moved {
         hidden.remove(&path);
         hidden.insert(format!("{to}{}", &path[from.len()..]));
@@ -1931,11 +1945,19 @@ fn draw_folder_tools(
                     Ok((label, ops)) => {
                         if submit(cx, source, label, ops, &format!("\"{}\"", tools.text.trim())) {
                             // A folder hidden in the view stays hidden renamed,
-                            // and so do the folders under it.
-                            if let (Naming::Rename, Some(folder)) = (naming, tools.picked.and_then(|index| folders.get(index))) {
-                                let parent = folder.parent.and_then(|parent| folders.get(parent));
-                                let to = parent.map_or_else(|| tools.text.trim().to_owned(), |parent| format!("{}/{}", parent.path, tools.text.trim()));
-                                rename_hidden_folders(hidden_folders, &folder.path, &to);
+                            // and so do the folders under it; a new folder
+                            // shows, whatever was hidden by its name before.
+                            let picked = tools.picked.and_then(|index| folders.get(index));
+                            let under = |parent: Option<&FolderInfo>| {
+                                parent.map_or_else(|| tools.text.trim().to_owned(), |parent| format!("{}/{}", parent.path, tools.text.trim()))
+                            };
+                            match (naming, picked) {
+                                (Naming::Rename, Some(folder)) => {
+                                    let to = under(folder.parent.and_then(|parent| folders.get(parent)));
+                                    rename_hidden_folders(hidden_folders, &folder.path, &to);
+                                }
+                                (Naming::New, parent) => forget_hidden_folders(hidden_folders, &under(parent)),
+                                (Naming::Rename, None) => {}
                             }
                             tools.naming = None;
                         }
@@ -1969,6 +1991,7 @@ fn draw_folder_tools(
                     Ok(ops) => {
                         if submit(cx, source, "Delete folder", ops, &format!("{name} ({mode:?})")) {
                             tools.picked = None;
+                            forget_hidden_folders(hidden_folders, &name);
                             if mode == FolderDelete::DeleteContents && elements > 0 {
                                 // Its elements went: the selection would
                                 // name the elements that moved into their
@@ -2328,6 +2351,22 @@ mod tests {
         hidden.insert("outermost".to_owned());
         rename_hidden_folders(&mut hidden, "outer", "shell");
         assert_eq!(hidden, BTreeSet::from(["shell/inner".to_owned(), "outermost".to_owned()]));
+    }
+
+    /// A hidden path left over once its folder is gone (deleted, or its
+    /// rename undone) hides no folder that later takes the name; control:
+    /// a hidden folder renamed still drops a stale path at its new name.
+    #[test]
+    fn a_stale_hidden_folder_hides_no_new_folder() {
+        let mut hidden = BTreeSet::from(["cover".to_owned(), "cover/inner".to_owned(), "covered".to_owned()]);
+        // Deleted: it and the folders under it forgotten, not its neighbour.
+        forget_hidden_folders(&mut hidden, "cover");
+        assert_eq!(hidden, BTreeSet::from(["covered".to_owned()]));
+        // Undo left "crates" hidden; a hidden folder renamed to it now.
+        hidden.insert("crates/old".to_owned());
+        hidden.insert("props".to_owned());
+        rename_hidden_folders(&mut hidden, "props", "crates");
+        assert_eq!(hidden, BTreeSet::from(["covered".to_owned(), "crates".to_owned()]));
     }
 
     #[test]

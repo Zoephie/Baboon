@@ -796,6 +796,7 @@ impl SidebarState {
     /// Every card shown, and every tab back in its pane and its place.
     pub fn reset(&mut self) {
         *self = SidebarState::new(self.start);
+        self.layout_pick = LayoutPick::standard();
     }
 
     /// The panes and the hidden cards, as a saved layout keeps them, with
@@ -1074,7 +1075,7 @@ pub fn draw_sidebar<X: SidebarCx>(ui: &mut Ui, layout: &GridLayout, cards: Cards
     }
     if reset {
         state.pending_layout = Some(LayoutChange::Standard);
-        state.layout_pick = LayoutPick::default();
+        state.layout_pick = LayoutPick::standard();
     }
     // Laid out from the next pass.
     if let Some(change) = state.pending_layout.take() {

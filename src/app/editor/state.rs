@@ -978,6 +978,10 @@ pub(in crate::app) struct EditOutputs {
 pub(in crate::app) struct LabelledStep {
     pub(in crate::app) label: &'static str,
     pub(in crate::app) documents: Vec<(TagKey, LayoutStamp, DeferredOps)>,
+    /// Ops for the pane's own document, made in the same step as the others
+    /// (one Undo takes them all back) rather than with the pane's own ops.
+    /// The pane adds them to `documents` with its tag's key and stamp.
+    pub(in crate::app) own: DeferredOps,
 }
 
 /// What a [`FieldEditContext`]'s string-list editor reads and sets. The

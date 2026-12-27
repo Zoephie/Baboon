@@ -1374,7 +1374,7 @@ pub(in crate::app) fn submit(cx: &mut CardCx<'_, '_>, batch: EditBatch) -> Resul
         let layouts = steps.iter().filter(|(_, _, ops)| !ops.block_ops.is_empty()).map(|(key, layout, _)| (key.clone(), *layout)).collect();
         cx.tab.edits.selection = Some(NewSelection { root: scenario.layer(ROOT).key.clone(), generation: shown.generation, rows, layouts });
     }
-    edit.out.labelled_steps.push(LabelledStep { label, documents: steps });
+    edit.out.labelled_steps.push(LabelledStep { label, documents: steps, own: DeferredOps::default() });
     for why in skipped {
         cx.log(LogLevel::Warning, format!("{label}: {why}"));
     }
