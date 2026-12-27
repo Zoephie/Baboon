@@ -76,16 +76,28 @@ fn an_open_tag_left_alone_lets_the_window_sleep() {
         "the tag is laid out as a pane, so its frames send the commands"
     );
 
-    let idle = repaint_delay_after(&mut app, Baboon::run_frame, |_| {});
+    // A worker whose answer comes in during one frame asks for the next
+    // (`pace::answer`); one that keeps drawing asks in every frame.
+    let longest = |app: &mut Baboon, draw: fn(&mut Baboon, &mut egui::Ui)| {
+        (0..5).map(|_| repaint_delay_after(app, draw, |_| {})).max().unwrap_or_default()
+    };
+    let idle = longest(&mut app, Baboon::run_frame);
     assert!(
         idle > Duration::from_millis(100),
         "an idle open tag repaints every {idle:?}"
     );
 
-    // The same measurement sees a frame that did change something.
-    let changed = repaint_delay_after(&mut app, Baboon::run_frame, |app| {
+    // The same measurements see a frame that did change something, and frames
+    // that each do.
+    fn change(app: &mut Baboon) {
         app.commands.send(crate::app::context::Command::Status(crate::app::status::Status::info("Changed")));
+    }
+    let always = longest(&mut app, |app, ui| {
+        change(app);
+        app.run_frame(ui);
     });
+    assert_eq!(always, Duration::ZERO, "a window that changes in every frame never sleeps");
+    let changed = repaint_delay_after(&mut app, Baboon::run_frame, change);
     assert_eq!(changed, Duration::ZERO, "a change applied after drawing is drawn");
 }
 
