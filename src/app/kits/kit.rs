@@ -714,16 +714,6 @@ impl Kit {
         })
     }
 
-    /// Whether the document at `key` is one of a level's resource tags
-    /// (`scenario_scenery_resource` and the like), which a scenario tab
-    /// holds for as long as its level is open: a preview's Material Editor,
-    /// letting go of what it held, leaves those alone.
-    pub(in crate::app) fn is_level_resource(&self, key: &str) -> bool {
-        self.entry_for_key(key)
-            .and_then(|entry| self.names.name_for(entry.group_tag))
-            .is_some_and(|group| group.starts_with("scenario_") && group.ends_with("_resource"))
-    }
-
     /// Set one tag's references in the loaded reference index, or with `None`
     /// drop the tag from it. Every change made during a session goes through
     /// here, so a rebuild or a refresh running at the time can be told about

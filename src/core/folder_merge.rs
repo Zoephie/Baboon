@@ -627,10 +627,20 @@ impl Transaction {
             return Self::new();
         };
         let folder = kit.join(JOURNAL_FOLDER);
-        match fs::create_dir_all(&folder) {
-            Ok(()) => Self::at(folder.join(uuid::Uuid::new_v4().to_string())),
-            Err(_) => Self::new(),
+        // Another job that ends takes the empty shared folder away, perhaps just
+        // before ours is made in it: make it again. The error of that moment
+        // has another kind on each system, so any one is tried again.
+        let mut refused = None;
+        for _ in 0..64 {
+            if fs::create_dir_all(&folder).is_ok() {
+                match Self::at(folder.join(uuid::Uuid::new_v4().to_string())) {
+                    Ok(made) => return Ok(made),
+                    Err(e) => refused = Some(e),
+                }
+            }
+            std::thread::yield_now();
         }
+        refused.map_or_else(Self::new, Err)
     }
     fn at(directory: PathBuf) -> Result<Self, String> {
         fs::create_dir(&directory).map_err(|e| {
@@ -1018,6 +1028,26 @@ mod tests {
         assert_eq!(found, Some(dir.join("Maps").join("Fonts").join("Font_Package.bin")));
         assert_eq!(matching_path_under(&dir, &["maps", "missing", "font_package.bin"]).unwrap(), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The last job to end removes the shared journal folder; one that starts
+    /// at that moment still gets a folder of its own beside the kit.
+    #[test]
+    fn a_job_that_starts_while_another_ends_gets_its_journal() {
+        let kit = crate::core::test_kits::unique_temp_dir("merge-journal");
+        let tags = kit.join("tags");
+        fs::create_dir_all(&tags).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..500 {
+                        Transaction::for_kit(&tags).unwrap().commit();
+                    }
+                });
+            }
+        });
+        assert!(!kit.join(JOURNAL_FOLDER).exists(), "the last one takes the shared folder away");
+        let _ = fs::remove_dir_all(&kit);
     }
 
     struct Tree(PathBuf);

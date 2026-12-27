@@ -21,7 +21,7 @@ use super::clipboard::{self, ClipEntry, ScenarioClipboard, block_path};
 use super::facts::SubjectLookup;
 use super::selection::Selection;
 use super::sync::ShownLevel;
-use crate::app::editor::LabelledStep;
+use crate::app::editor::{FieldEditContext, LabelledStep};
 use crate::app::editor::shader::{OpenDocument, OpenTagLookup};
 use crate::app::model_preview::next::host::input::bindings::Chord;
 use crate::app::model_preview::next::host::sidebar::{CardCx, LogLevel};
@@ -1308,12 +1308,20 @@ pub(in crate::app) fn run_command(cx: &mut CardCx<'_, '_>, command: EditCommand)
     let _ = run(cx, action);
 }
 
-pub(in crate::app) fn why_refused(cx: &CardCx<'_, '_>, subjects: &[SubjectRef], structural: bool) -> Option<String> {
-    let Some(edit) = cx.edit.as_deref() else { return Some("the tab has no editor".into()) };
-    if !edit.editable {
-        return Some("the kit is read-only".into());
+/// Why nothing at all can be written. `None`: something can.
+pub(in crate::app) fn why_not_editable(edit: Option<&FieldEditContext<'_>>) -> Option<&'static str> {
+    match edit {
+        None => Some("the tab has no editor"),
+        Some(edit) => (!edit.editable).then_some("the kit is read-only"),
     }
-    if structural && edit.structure_locked {
+}
+
+pub(in crate::app) fn why_refused(cx: &CardCx<'_, '_>, subjects: &[SubjectRef], structural: bool) -> Option<String> {
+    let edit = cx.edit.as_deref();
+    if let Some(why) = why_not_editable(edit) {
+        return Some(why.into());
+    }
+    if structural && edit.is_some_and(|edit| edit.structure_locked) {
         return Some(STRUCTURE_LOCKED.into());
     }
     if subjects.is_empty() {
