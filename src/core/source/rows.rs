@@ -27,7 +27,6 @@ use flate2::write::DeflateEncoder;
 use super::index::ReadStamp;
 use super::{EntryFingerprint, TagDependencies, TagDependency, TagEntry, TagEntryLocation, TagSource};
 use crate::core::game::GameId;
-use crate::core::tag_path;
 
 /// What a pass finds out about one saved tag.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -285,12 +284,14 @@ pub struct RowParts {
 pub fn text_is_searched(group: u32, game: Option<GameId>) -> bool {
     const EVERY_GAME: [[u8; 4]; 5] = [*b"bitm", *b"snd!", *b"mode", *b"sbsp", *b"coll"];
     const HALO_CE: [[u8; 4]; 2] = [*b"mod2", *b"antr"];
+    const SPEARTEST: [[u8; 4]; 2] = [*b"antr", *b"stru"];
     const HALO_2: [[u8; 4]; 3] = [*b"ltmp", *b"phmo", *b"jmad"];
     const HALO_3_ON: [[u8; 4]; 4] = [*b"sLdT", *b"Lbsp", *b"phmo", *b"jmad"];
     const HALO_4_ON: [[u8; 4]; 3] = [*b"rmla", *b"stlm", *b"pcaa"];
     let group = group.to_be_bytes();
     let of_the_game = match game {
         Some(GameId::HaloCe) => HALO_CE.contains(&group),
+        Some(GameId::HaloCeSpeartest) => SPEARTEST.contains(&group),
         Some(GameId::Halo2) => HALO_2.contains(&group),
         Some(GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach | GameId::CampaignEvolved) => {
             HALO_3_ON.contains(&group)
@@ -459,11 +460,8 @@ fn read_row_at(tags: &TagKit, source: &TagSource, entry: &TagEntry, parts: RowPa
 fn references_without_the_tag(entry: &TagEntry, game: Option<GameId>) -> Result<Option<Vec<TagDependency>>> {
     // A group whose definition has no tag reference field (a bitmap, say)
     // references nothing.
-    if let (Some(game), Some((_, group))) = (game, tag_path::split_extension(&entry.display_path)) {
-        let groups = crate::core::group_hierarchy::bundled_group_hierarchy(Some(game));
-        if groups.group_named(group).is_some_and(|tag| groups.never_references(tag)) {
-            return Ok(Some(Vec::new()));
-        }
+    if crate::core::group_hierarchy::never_references(game, entry) {
+        return Ok(Some(Vec::new()));
     }
     match &entry.location {
         // A loose tag usually carries a `want` (dependency-list) stream.

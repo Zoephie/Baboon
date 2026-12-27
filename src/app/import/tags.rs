@@ -992,7 +992,7 @@ fn detect_folder_game(
 }
 
 /// The game of the innermost configured kit `path` is inside, when that game
-/// is a conversion profile: the first and surest rule of
+/// is a conversion profile or the 1999 Halo CE, whose tags are only copied: the first and surest rule of
 /// [`detect_import_game`].
 fn kit_game(path: &Path, kit_roots: &[(GameId, PathBuf)]) -> Option<GameId> {
     let normalized = normalize_conversion_path(path);
@@ -1007,7 +1007,7 @@ fn kit_game(path: &Path, kit_roots: &[(GameId, PathBuf)]) -> Option<GameId> {
         }
     }
     best.map(|(_, game)| game)
-        .filter(|game| CONVERSION_PROFILES.contains(&game.as_str()))
+        .filter(|game| *game == GameId::HaloCeSpeartest || CONVERSION_PROFILES.contains(&game.as_str()))
 }
 
 /// Decide which game a source was authored for, preferring the answer that
@@ -1032,6 +1032,14 @@ fn detect_import_game(
     }
 
     let sample = sample?;
+    // Asked first: the classic header reads as Halo CE's either way.
+    if crate::core::group_folders::file_is_speartest_tag(sample) {
+        return Some((
+            GameId::HaloCeSpeartest,
+            "Its header holds its own name, as only a 1999 Halo CE tag's does".to_owned(),
+            true,
+        ));
+    }
     let bytes = fs::read(sample).ok()?;
 
     // A classic container names its engine in the header, which is a fact rather
@@ -1044,6 +1052,7 @@ fn detect_import_game(
             | ClassicEngine::Halo2V2
             | ClassicEngine::Halo2V3
             | ClassicEngine::Halo2V4 => GameId::Halo2,
+            ClassicEngine::HaloCeSpeartest => GameId::HaloCeSpeartest,
         };
         return Some((
             game,

@@ -61,7 +61,7 @@ impl StudioRules {
             Some(GameId::Halo3 | GameId::HaloReach) => &HALO_3,
             Some(GameId::Halo3Odst) => &ODST,
             Some(GameId::Halo4 | GameId::Halo2Amp) => &HALO_4,
-            Some(GameId::CampaignEvolved | GameId::Halo5) | None => &PLAIN,
+            Some(GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest) | None => &PLAIN,
         }
     }
 }
@@ -77,7 +77,8 @@ pub(super) fn draws_textures(game: Option<GameId>) -> bool {
             | GameId::Halo3
             | GameId::Halo3Odst
             | GameId::HaloReach
-            | GameId::Halo4,
+            | GameId::Halo4
+            | GameId::HaloCeSpeartest,
         ) => true,
         Some(GameId::CampaignEvolved | GameId::Halo5) | None => false,
     }
@@ -96,7 +97,7 @@ pub(super) fn detail_level_names(game: Option<GameId>) -> &'static [&'static str
             | GameId::HaloReach
             | GameId::Halo4
             | GameId::CampaignEvolved
-            | GameId::Halo5,
+            | GameId::Halo5 | GameId::HaloCeSpeartest,
         )
         | None => &[],
     }
@@ -114,16 +115,16 @@ pub(super) fn has_lod_models(game: Option<GameId>) -> bool {
             | GameId::HaloReach
             | GameId::Halo4
             | GameId::CampaignEvolved
-            | GameId::Halo5,
+            | GameId::Halo5 | GameId::HaloCeSpeartest,
         )
         | None => false,
     }
 }
 
-/// Halo CE has no physics models; every other game's model may name one.
+/// Halo CE, of either age, has no physics models; every other game's model may name one.
 pub(super) fn has_physics_models(game: Option<GameId>) -> bool {
     match game {
-        Some(GameId::HaloCe) => false,
+        Some(GameId::HaloCe | GameId::HaloCeSpeartest) => false,
         Some(
             GameId::Halo2
             | GameId::Halo2Amp

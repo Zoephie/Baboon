@@ -91,6 +91,15 @@ impl Drawn {
         }
     }
 
+    /// The app as it is, saved as `name`.png in the folder `BABOON_APP_SHOTS`
+    /// names; nothing without one.
+    pub(super) fn shoot(&mut self, name: &str) {
+        if let Some(folder) = std::env::var_os("BABOON_APP_SHOTS") {
+            let path = std::path::PathBuf::from(folder).join(format!("{name}.png"));
+            self.h.shoot_wgpu(&self.render_state).save(path).expect("the picture is written");
+        }
+    }
+
     fn recording(&mut self) -> &mut super::harness::Recording {
         self.h.recording.as_mut().expect("a recording harness")
     }

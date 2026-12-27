@@ -16,7 +16,7 @@ use eframe::egui::{Frame, RichText, Sense, Stroke, Ui, Vec2};
 
 use super::games::{StudioRules, detail_level_names, draws_textures, has_lod_models, has_physics_models};
 use crate::app::GameId;
-use crate::app::editor::is_object_family_group;
+use crate::app::editor::{is_object_family_group, shows_an_object};
 use crate::app::model_preview::next::camera::ViewCamera;
 use crate::app::model_preview::next::host::sidebar::SidebarState;
 use crate::app::model_preview::pose::GizmoMode;
@@ -71,7 +71,7 @@ impl HeaderParts {
             None => definition.is_none_or(named),
         };
         Self {
-            models: !unreal && (group.to_be_bytes() == *b"hlmt" || is_object_family_group(group, game)),
+            models: !unreal && (group.to_be_bytes() == *b"hlmt" || shows_an_object(group, game)),
             collision: has(RenderModelLayer::Collision, |definition| definition.collision.is_some()),
             physics: has(RenderModelLayer::Physics, |definition| definition.physics.is_some()),
             imposter: definition.and_then(|definition| definition.far_model.as_ref()).is_some_and(|far| match far.kind {

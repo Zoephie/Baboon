@@ -83,6 +83,32 @@ impl Baboon {
         }
     }
 
+    /// Whether the folders of this kit can't be renamed or moved, saying why:
+    /// it is read-only, or they are the 1999 Halo CE tools' tag groups.
+    pub(in crate::app) fn refuse_folder_change(&mut self, kit_index: usize) -> bool {
+        if self.refuse_read_only_edit(kit_index) {
+            return true;
+        }
+        let refused = self.model.keeps_group_folders(kit_index);
+        if refused {
+            self.model.warning(crate::core::group_folders::GROUP_FOLDER_MESSAGE);
+        }
+        refused
+    }
+
+    /// Whether Fix Dependencies has nowhere to look in this kit, saying so:
+    /// it finds a tag that moved to another folder by its name, and a 1999
+    /// reference holds the name alone, of a tag that has one folder to be in.
+    pub(in crate::app) fn refuse_fixing_name_references(&mut self, kit_index: usize) -> bool {
+        let refused = self.model.keeps_group_folders(kit_index);
+        if refused {
+            self.model.warning(
+                "A 1999 Halo CE reference holds only a tag's name, so a missing tag has no other folder to be found in. Create or port the tag, or change the reference.",
+            );
+        }
+        refused
+    }
+
     pub(in crate::app) fn launch_sapien(&mut self) {
         self.launch_kit_tool("Sapien", "sapien.exe");
     }
@@ -319,6 +345,13 @@ impl Model {
 
     pub(in crate::app) fn active_game_is_campaign_evolved(&self) -> bool {
         self.source_game().is_some_and(GameId::is_campaign_evolved)
+    }
+
+    /// Whether the kit's tags are in group folders, as the 1999 tools keep them.
+    pub(in crate::app) fn keeps_group_folders(&self, kit_index: usize) -> bool {
+        crate::core::group_folders::keeps_group_folders(
+            self.kits.get(kit_index).and_then(|kit| kit.source.as_ref()).and_then(|source| source.game),
+        )
     }
 
     pub(in crate::app) fn editing_kit_is_read_only(&self, kit_index: usize) -> bool {

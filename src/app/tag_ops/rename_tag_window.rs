@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::app::editor::{TagPathCompletion, add_completing};
+use crate::core::group_folders::TagNaming;
 use crate::core::tag_path_completion::Wanted;
 
 impl Dialog for RenameTagState {
@@ -86,10 +87,13 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
         .kit_index(state.kit)
         .and_then(|index| cx.model.kits[index].source.as_ref());
     let game = source.and_then(|source| source.source.game());
-    let group = source.and_then(|source| source.names.group_tag_for(&state.extension));
+    let naming = TagNaming::of(game);
+    let group = naming
+        .group_name(&state.old_display)
+        .and_then(|name| source.and_then(|source| source.names.group_tag_for(name)));
     // Borrowed from the state, as everything this builds each frame is
     // where it can be.
-    let current = tag_path::name(tag_path::without_extension(&state.old_display));
+    let current = tag_path::name(naming.split(&state.old_display).0);
     let hover = apply_hover(state);
     // A Campaign Evolved container is copied or rewritten rather than having
     // its referrers fixed: say what happens instead of listing references.
@@ -108,7 +112,7 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
     let references = reference_list(state).map(|note| {
         let rows = source
             .map(|source| {
-                crate::app::ui_kit::review_rows::referrer_rows(&state.referrers, &source.names)
+                crate::app::ui_kit::review_rows::referrer_rows(&state.referrers, &source.names, game)
             })
             .unwrap_or_default();
         (rows, note.map(str::to_owned).into_iter().collect())
@@ -142,7 +146,8 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
                     field_id: egui::Id::unique("rename_tag_name"),
                     current,
                     location: state.old_display.as_str().into(),
-                    extension: Some(&state.extension),
+                    extension: (!state.extension.is_empty()).then_some(state.extension.as_str()),
+                    naming,
                     icon: crate::app::ui_kit::review_rows::RowIcon::Tag(group),
                     game,
                     noun: "Tag names",
@@ -214,10 +219,7 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx) -> bool {
                 let preview = if preview_name.is_empty() {
                     "(enter a new name)".to_owned()
                 } else {
-                    tag_path::join(
-                        preview_parent,
-                        &format!("{preview_name}.{}", state.extension),
-                    )
+                    tag_path::join(preview_parent, &format!("{preview_name}{}", extension_hint(state)))
                 };
                 ui.add_space(3.0);
                 ui.label(RichText::new("Preview").color(subtle_dark()).small());
@@ -375,13 +377,22 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx) -> bool {
     open && !cancel
 }
 
+/// The kept extension with its dot; nothing for a tag that has none.
+fn extension_hint(state: &RenameTagState) -> String {
+    if state.extension.is_empty() { String::new() } else { format!(".{}", state.extension) }
+}
+
 /// The destination field: a leaf beside a fixed parent for Duplicate, a whole
 /// path (with folder completion) or a name for the others.
 fn destination_input(ui: &mut Ui, cx: &Ctx, state: &mut RenameTagState) {
     let ctx = cx.egui;
     if state.operation == TagNameOperation::Duplicate {
         ui.label(
-            RichText::new("Destination leaf (parent and extension are fixed)")
+            RichText::new(if state.extension.is_empty() {
+                "Destination name (its folder is fixed)"
+            } else {
+                "Destination leaf (parent and extension are fixed)"
+            })
                 .color(subtle_dark())
                 .small(),
         );
@@ -416,7 +427,7 @@ fn destination_input(ui: &mut Ui, cx: &Ctx, state: &mut RenameTagState) {
                 state.focus_input = false;
             }
             ui.label(
-                RichText::new(format!(".{}", state.extension)).color(subtle_dark()),
+                RichText::new(extension_hint(state)).color(subtle_dark()),
             );
         });
     } else {
@@ -447,7 +458,7 @@ fn destination_input(ui: &mut Ui, cx: &Ctx, state: &mut RenameTagState) {
                 &before,
             );
             ui.label(
-                RichText::new(format!(".{}", state.extension)).color(subtle_dark()),
+                RichText::new(extension_hint(state)).color(subtle_dark()),
             );
         });
     }

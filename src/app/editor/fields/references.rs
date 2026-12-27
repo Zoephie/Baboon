@@ -201,6 +201,7 @@ pub(in crate::app) fn reference_target_missing_cached(
     ui: &Ui,
     names: Option<&TagNameIndex>,
     tags_root: Option<&Path>,
+    game: Option<GameId>,
     group_tag: u32,
     rel_path: &str,
 ) -> bool {
@@ -210,13 +211,14 @@ pub(in crate::app) fn reference_target_missing_cached(
     crate::app::ui_kit::file_cache::recheck_cached(
         ui.ctx(),
         ("reference_target_missing", root, group_tag, rel_path),
-        || reference_target_missing(names, tags_root, group_tag, rel_path),
+        || reference_target_missing(names, tags_root, game, group_tag, rel_path),
     )
 }
 
 pub(in crate::app) fn reference_target_missing(
     names: Option<&TagNameIndex>,
     tags_root: Option<&Path>,
+    game: Option<GameId>,
     group_tag: u32,
     rel_path: &str,
 ) -> bool {
@@ -240,7 +242,7 @@ pub(in crate::app) fn reference_target_missing(
     if rel.trim().is_empty() {
         return false;
     }
-    !blam_tags::paths::resolve_tag_path(root, &rel, ext).exists()
+    !crate::core::group_folders::reference_file(root, game, group_tag, &rel, ext).exists()
 }
 
 /// Resolve the current contents of a tag-reference input to the source entry
@@ -251,6 +253,7 @@ pub(super) fn bitmap_reference_hover_entry(
     entries: Option<&[TagEntry]>,
     tags_root: Option<&Path>,
     names: Option<&TagNameIndex>,
+    game: Option<GameId>,
     input: &str,
     committed: Option<&(u32, String)>,
 ) -> Option<TagEntry> {
@@ -278,7 +281,7 @@ pub(super) fn bitmap_reference_hover_entry(
     }
 
     let root = tags_root?;
-    let path = blam_tags::paths::resolve_tag_path(root, &rel_path, "bitmap");
+    let path = crate::core::group_folders::reference_file(root, game, group_tag, &rel_path, "bitmap");
     // Spelled as the folder scan spells the file, whatever letter case the
     // reference is in: the name the preview shows.
     if let Some(names) = names
@@ -317,7 +320,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     let bitmap_group = u32::from_be_bytes(*b"bitm");
     let thumbnail = target
         .filter(|(group, rel)| {
-            *group == bitmap_group && !reference_target_missing_cached(ui, edit.names, edit.tags_root, *group, rel)
+            *group == bitmap_group && !reference_target_missing_cached(ui, edit.names, edit.tags_root, edit.game, *group, rel)
         })
         .and_then(|(group, rel)| crate::app::editor::shader_bitmap_thumbnail(ui, edit, *group, rel))
         .map(|texture| texture.id());
@@ -385,7 +388,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                 tag_reference_value_icon_group(meta, target, &draft.text, edit.game);
             // A non-empty reference whose target file is absent on disk.
             let missing = target.as_ref().is_some_and(|(group, rel)| {
-                reference_target_missing_cached(ui, edit.names, edit.tags_root, *group, rel)
+                reference_target_missing_cached(ui, edit.names, edit.tags_root, edit.game, *group, rel)
             });
             let is_bitmap_reference = icon_group == Some(u32::from_be_bytes(*b"bitm"));
             let icon = tag_icon(icon_group, edit.game);
@@ -484,6 +487,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     edit.bitmap_hover_entries,
                     edit.tags_root,
                     edit.names,
+                    edit.game,
                     &draft.text,
                     if draft.changed { None } else { target },
                 )
@@ -835,7 +839,10 @@ pub(in crate::app) fn choose_tag_reference_input(
     let mut dialog = rfd::FileDialog::new()
         .set_title("Select Tag Reference")
         .set_directory(start_dir);
-    if let Some((name, extensions)) = tag_reference_dialog_filter(accepted, names) {
+    // Their files have no extension to filter by.
+    if !crate::core::group_folders::keeps_group_folders(game)
+        && let Some((name, extensions)) = tag_reference_dialog_filter(accepted, names)
+    {
         dialog = dialog.add_filter(name, &extensions);
     }
     let picked = dialog.pick_file();
@@ -843,6 +850,9 @@ pub(in crate::app) fn choose_tag_reference_input(
         return Ok(None);
     };
     let rel = tag_reference_relative_path(&picked, tags_root)?;
+    if crate::core::group_folders::keeps_group_folders(game) {
+        return picked_in_group_folder(&tag_path::relative_tag_path(&rel), accepted, names, game).map(Some);
+    }
     let extension = rel
         .extension()
         .and_then(|ext| ext.to_str())
@@ -850,6 +860,23 @@ pub(in crate::app) fn choose_tag_reference_input(
     let group_tag = tag_reference_group_for_extension(extension, accepted, names, definitions_root, game)?;
     let path = tag_path::relative_tag_path(&rel.with_extension(""));
     Ok(Some(format_tag_reference_input(group_tag, &path)))
+}
+
+/// The reference to a picked file of a kit whose tags are in group folders.
+fn picked_in_group_folder(
+    rel: &str,
+    accepted: Option<&[u32]>,
+    names: Option<&TagNameIndex>,
+    game: Option<GameId>,
+) -> Result<String, String> {
+    let (folder, name) = rel.split_once(tag_path::SEPARATOR).ok_or("Selected file must be in a tag group's folder")?;
+    let group_tag = crate::app::help::bundled_group_hierarchy(game)
+        .group_named(folder)
+        .ok_or_else(|| format!("{folder} is not a tag group's folder"))?;
+    match accepted.filter(|accepted| !accepted.is_empty() && !accepted.contains(&group_tag)) {
+        Some(accepted) => Err(format!("Selected tag must be a {} tag", accepted_groups_label(accepted, names))),
+        None => Ok(format_tag_reference_input(group_tag, name)),
+    }
 }
 
 /// The browse dialog's filter: named for what the schema allows, over every
@@ -1612,17 +1639,17 @@ mod tests {
 
         assert!(!reference_target_missing(
             Some(&ce_names),
-            Some(&root),
+            Some(&root), None,
             coll,
             rel
         ));
         assert!(reference_target_missing(
             Some(&h3_names),
-            Some(&root),
+            Some(&root), None,
             coll,
             rel
         ));
-        assert!(reference_target_missing(None, Some(&root), coll, rel));
+        assert!(reference_target_missing(None, Some(&root), None, coll, rel));
         std::fs::write(
             root.join("weapons")
                 .join("assault rifle")
@@ -1632,7 +1659,7 @@ mod tests {
         .unwrap();
         assert!(!reference_target_missing(
             Some(&h3_names),
-            Some(&root),
+            Some(&root), None,
             coll,
             rel
         ));
@@ -1664,7 +1691,7 @@ mod tests {
                         missing = Some(reference_target_missing_cached(
                             ui,
                             None,
-                            Some(&root),
+                            Some(&root), None,
                             bitmap,
                             "objects\\crate",
                         ));
@@ -1810,7 +1837,7 @@ mod tests {
         let resolved = bitmap_reference_hover_entry(
             Some(std::slice::from_ref(&entry)),
             None,
-            None,
+            None, None,
             r"ui\hud\scope.bitmap",
             None,
         )
@@ -1823,7 +1850,7 @@ mod tests {
     fn bitmap_hover_synthesizes_an_unvisited_loose_entry() {
         let root = PathBuf::from("tags");
         let resolved =
-            bitmap_reference_hover_entry(None, Some(&root), None, r"ui\hud\scope.bitmap", None)
+            bitmap_reference_hover_entry(None, Some(&root), None, None, r"ui\hud\scope.bitmap", None)
                 .unwrap();
 
         assert_eq!(resolved.display_path, "ui\\hud\\scope.bitmap");
@@ -1844,7 +1871,7 @@ mod tests {
             return;
         }
         let names = kit.names();
-        let resolved = bitmap_reference_hover_entry(None, Some(&kit.root), Some(&names), r"ui\hud\scope.bitmap", None)
+        let resolved = bitmap_reference_hover_entry(None, Some(&kit.root), Some(&names), None, r"ui\hud\scope.bitmap", None)
             .unwrap();
         assert_eq!(resolved.key, kit.key(r"ui\Hud\Scope.bitmap"));
     }
@@ -1855,7 +1882,7 @@ mod tests {
             bitmap_reference_hover_entry(
                 None,
                 Some(Path::new("tags")),
-                None,
+                None, None,
                 r"ui\hud\scope.shader",
                 None,
             )

@@ -25,9 +25,10 @@ impl Dialog for DeleteConfirm {
         let confirm = &*self;
         let source = cx.model.kit_index(confirm.kit).and_then(|index| cx.model.kits[index].source.as_ref());
         let game = source.and_then(|source| source.source.game());
-        let group = crate::core::tag_path::split_extension(&confirm.display_path)
-            .and_then(|(_, extension)| source.and_then(|source| source.names.group_tag_for(extension)));
-        let rows = source.map(|source| referrer_rows(&confirm.referrers, &source.names)).unwrap_or_default();
+        let group = crate::core::group_folders::TagNaming::of(game)
+            .group_name(&confirm.display_path)
+            .and_then(|name| source.and_then(|source| source.names.group_tag_for(name)));
+        let rows = source.map(|source| referrer_rows(&confirm.referrers, &source.names, game)).unwrap_or_default();
         let notes: Vec<String> = confirm.referrers_unavailable
             .then(|| "Reference check unavailable. Build the reference index to see what points at this tag.".to_owned())
             .into_iter().collect();

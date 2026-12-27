@@ -35,7 +35,7 @@ pub fn why_not_offered(game: Option<GameId>) -> Option<&'static str> {
         Some(GameId::HaloCe | GameId::Halo2) => Some("Halo CE and Halo 2 keep the PVS in each BSP (structure import)"),
         None => Some("the tab's game is not known"),
         Some(
-            GameId::Halo2Amp | GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach | GameId::Halo4 | GameId::CampaignEvolved | GameId::Halo5,
+            GameId::Halo2Amp | GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach | GameId::Halo4 | GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest,
         ) => None,
     }
 }

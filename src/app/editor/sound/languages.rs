@@ -141,7 +141,7 @@ pub(super) fn scan_sound_languages(game: Option<GameId>, tags_root: &Path) -> Ve
             | GameId::Halo3
             | GameId::Halo3Odst
             | GameId::HaloReach
-            | GameId::Halo5
+            | GameId::Halo5 | GameId::HaloCeSpeartest
             | GameId::CampaignEvolved,
         )
         | None => blam_tags::audio::SoundBanks::available_languages(tags_root),

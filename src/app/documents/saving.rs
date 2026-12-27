@@ -212,6 +212,17 @@ pub(in crate::app) fn ordered_unique_keys<'a>(keys: impl Iterator<Item = &'a Str
     ordered
 }
 
+/// Why a 1999 tag of `group_tag` can't be saved as `output`, if it can't: in
+/// the kit at `root` it goes in its group's folder, and anywhere its name has
+/// to fit its header.
+fn speartest_save_path(root: Option<&Path>, output: &Path, group_tag: u32) -> Result<(), String> {
+    use crate::core::group_folders::{TagNaming, check_name};
+    match root.and_then(|root| tag_path_in_root(root, output)) {
+        Some(path) => TagNaming::GroupFolder.check_file(&path, group_tag),
+        None => check_name(&output.file_name().unwrap_or_default().to_string_lossy()),
+    }
+}
+
 pub(in crate::app) fn save_as_extension(app: &Baboon, entry: &TagEntry) -> Option<String> {
     app.model.names()
         .name_for(entry.group_tag)
@@ -463,6 +474,14 @@ pub(in crate::app) fn new_tag_output_path_from_dialog(
     }
     let display = tag_path::relative_tag_path(rel);
     Ok((output, display))
+}
+
+/// The tag path of `path` in the tags folder `root`, whose file need not exist
+/// yet; `None` when it is outside, however either is spelled.
+pub(in crate::app) fn tag_path_in_root(root: &Path, path: &Path) -> Option<String> {
+    let path = lexical_normalize_path(path);
+    crate::core::tag_key::rel_within(&path, &lexical_normalize_path(root))
+        .or_else(|| crate::core::tag_key::rel_within(&respelled_under_root(root, &path)?, root))
 }
 
 /// `path`, whose file need not exist yet, spelled under `root` when its
@@ -845,7 +864,8 @@ impl Baboon {
             return;
         }
 
-        let extension = save_as_extension(self, &entry);
+        // A 1999 tag has no extension, and what follows a dot is its name.
+        let extension = save_as_extension(self, &entry).filter(|_| !self.model.keeps_group_folders(self.model.active));
         let mut dialog = rfd::FileDialog::new()
             .set_title("Save Current Tag As")
             .set_file_name(save_as_file_name(&entry, extension.as_deref()));
@@ -884,6 +904,12 @@ impl Baboon {
             self.model.warning("Load the selected tag before saving");
             return;
         };
+        if self.model.keeps_group_folders(active)
+            && let Err(error) = speartest_save_path(self.model.loaded_tags_root().as_deref(), output, doc.tag().group().tag)
+        {
+            self.model.warning(error);
+            return;
+        }
         // Two writes for one document in flight could land in either order.
         if self.loose_save_in_flight(key, output) {
             let name = self.model.entry_for_key(key).map_or_else(|| key.to_owned(), tag_file_name);

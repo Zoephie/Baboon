@@ -239,7 +239,7 @@ fn object_rotation_frame_cost() {
         GameId::HaloReach => "objects/vehicles/human/warthog/warthog.vehicle",
         GameId::Halo4 => "objects/vehicles/human/storm_warthog/storm_warthog.vehicle",
         GameId::Halo2Amp => "objects/vehicles/h2a_warthog/h2a_warthog.vehicle",
-        GameId::Halo5 | GameId::CampaignEvolved => panic!("{id} has no stock Warthog fixture"),
+        GameId::Halo5 | GameId::HaloCeSpeartest | GameId::CampaignEvolved => panic!("{id} has no stock Warthog fixture"),
     };
     let root = crate::core::test_kits::kit_tags(game);
     assert!(root.is_dir(), "{id}: set {} to the kit's tags folder ({})",

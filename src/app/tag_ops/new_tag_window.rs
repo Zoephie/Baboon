@@ -5,6 +5,7 @@
 use super::*;
 use crate::app::editor::{PickerSearch, TagPathCompletion, add_completing, picker_popup};
 use crate::app::ui_kit::wheel::{COMBO_POPUP_MAX_HEIGHT, combo_box_with_wheel_step, dropdown_wheel_step};
+use crate::core::group_folders::TagNaming;
 use crate::core::tag_path_completion::Wanted;
 
 /// Whether the group search `query` keeps `group`: its name, extension or
@@ -29,6 +30,7 @@ fn path_name_field(
     ui: &mut Ui,
     path: &mut String,
     extension: &str,
+    example: &str,
     width: f32,
     completion: Option<&TagPathCompletion<'_>>,
 ) -> (egui::Response, bool) {
@@ -41,7 +43,7 @@ fn path_name_field(
     edit_rect.max.x -= hint_width + 12.0;
     let before = path.clone();
     let edit = crate::app::ui_kit::singleline_text_edit(path)
-        .hint_text(placeholder_text("e.g. objects\\props\\new_tag"))
+        .hint_text(placeholder_text(example))
         .prefix(button_icon_image(ui, ButtonIcon::FolderOpen, text_dark(), 16.0))
         .desired_width(edit_rect.width())
         .min_size(Vec2::new(0.0, BUTTON_HEIGHT))
@@ -236,13 +238,21 @@ impl Dialog for NewTagDialog {
                         self.choose_output_path(cx.model);
                     }
                     let field_width = ui.available_width();
-                    let extension = self.groups.get(self.selected_group)
-                        .map(|group| format!(".{}", group.extension.trim_start_matches('.')))
+                    // A 1999 tag's group is its folder, so only its name is typed.
+                    let named_alone = self.naming() == TagNaming::GroupFolder;
+                    let (extension, example) = self.groups.get(self.selected_group)
+                        .map(|group| if named_alone {
+                            format!("in {}", group.extension)
+                        } else {
+                            format!(".{}", group.extension.trim_start_matches('.'))
+                        })
+                        .map(|extension| (extension, if named_alone { "e.g. new_tag" } else { "e.g. objects\\props\\new_tag" }))
                         .unwrap_or_default();
                     // The kit's folders, to type the new tag's name into.
                     let completion = cx.model.kit_index(self.kit)
+                        .filter(|_| !named_alone)
                         .and_then(|kit| TagPathCompletion::for_model_kit(cx.model, kit, Wanted::Folders));
-                    let (_, changed) = path_name_field(ui, &mut self.rel_path, &extension, field_width, completion.as_ref());
+                    let (_, changed) = path_name_field(ui, &mut self.rel_path, &extension, example, field_width, completion.as_ref());
                     if changed {
                         self.output_path = None;
                         self.error = None;
@@ -305,7 +315,7 @@ mod tests {
         for width in [300.0, 600.0] {
             let output = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    path_name_field(ui, &mut path, ".scenery", width, None);
+                    path_name_field(ui, &mut path, ".scenery", "", width, None);
                 });
             });
             let hint = output.shapes.iter().find_map(|shape| match &shape.shape {

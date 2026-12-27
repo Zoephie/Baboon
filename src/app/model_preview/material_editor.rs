@@ -330,7 +330,7 @@ fn lays_shaders_over_objects(game: Option<GameId>) -> bool {
             | GameId::HaloReach
             | GameId::Halo4
             | GameId::CampaignEvolved
-            | GameId::Halo5,
+            | GameId::Halo5 | GameId::HaloCeSpeartest,
         )
         | None => false,
     }

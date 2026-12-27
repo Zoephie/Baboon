@@ -83,6 +83,8 @@ mod keywords;
 mod typed_edits;
 mod git_review;
 mod port_tags;
+mod speartest;
+mod speartest_files;
 mod find;
 mod themes;
 pub(in crate::app) mod shots;

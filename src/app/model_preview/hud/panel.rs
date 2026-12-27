@@ -103,7 +103,7 @@ impl HudKind {
             GameId::HaloReach | GameId::Halo3 | GameId::Halo3Odst => Some(Self::Chud),
             GameId::Halo2 => Some(Self::H2),
             GameId::HaloCe => Some(Self::Ce),
-            GameId::Halo2Amp | GameId::Halo4 | GameId::Halo5 | GameId::CampaignEvolved => None,
+            GameId::Halo2Amp | GameId::Halo4 | GameId::Halo5 | GameId::HaloCeSpeartest | GameId::CampaignEvolved => None,
         }
     }
 
@@ -601,7 +601,7 @@ fn dual_wields(game: Option<GameId>) -> bool {
             | GameId::Halo2Amp
             | GameId::HaloReach
             | GameId::Halo4
-            | GameId::Halo5
+            | GameId::Halo5 | GameId::HaloCeSpeartest
             | GameId::CampaignEvolved,
         )
         | None => false,

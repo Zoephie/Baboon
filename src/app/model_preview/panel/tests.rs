@@ -170,7 +170,7 @@ fn model_geometry_uses_the_model_preview_tab_name() {
 #[test]
 fn textured_shading_is_limited_to_supported_editing_kits() {
     for game in GameId::ALL.into_iter().chain([GameId::Halo5]) {
-        let plain = matches!(game, GameId::CampaignEvolved | GameId::Halo5);
+        let plain = matches!(game, GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest);
         assert_eq!(draws_textures(Some(game)), !plain, "{game:?}");
     }
     assert!(!draws_textures(None));

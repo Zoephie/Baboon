@@ -98,7 +98,7 @@ impl Baboon {
     /// Open Rename Folder for a loose folder, with what it would change
     /// counted up front.
     pub(in crate::app) fn open_loose_folder_rename(&mut self, rel_path: &Path, label: &str) {
-        if self.refuse_read_only_edit(self.model.active) {
+        if self.refuse_folder_change(self.model.active) {
             return;
         }
         if self.tag_ops.folder_refactor.is_some() {
@@ -189,7 +189,7 @@ impl Baboon {
             self.model.warning("The workspace this rename came from is closed");
             return true;
         }
-        if self.refuse_read_only_edit(self.model.active) {
+        if self.refuse_folder_change(self.model.active) {
             return true;
         }
         let Some(root) = self.model.loaded_tags_root() else {

@@ -379,7 +379,7 @@ pub(in crate::app) fn has_shader_grid(group: u32, game: Option<GameId>) -> bool 
 /// definitions (the structs [`embedded_shader_in`] names).
 fn embeds_shader(group: u32, game: Option<GameId>) -> bool {
     let embedding: &[&[u8; 4]] = match game {
-        Some(GameId::HaloCe | GameId::CampaignEvolved) => &[],
+        Some(GameId::HaloCe | GameId::HaloCeSpeartest | GameId::CampaignEvolved) => &[],
         Some(GameId::Halo2) => &[b"prt3"],
         Some(GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach) => &[b"beam", b"cntl", b"decs", b"ltvl", b"prt3"],
         Some(GameId::Halo4 | GameId::Halo2Amp) => &[b"decs", b"licn", b"ltvl", b"mdsv", b"prt3", b"trac", b"vmdx"],

@@ -58,7 +58,7 @@ pub(crate) fn script_support(game: Option<GameId>) -> Option<ScriptSupport> {
             Some(ScriptSupport::Checked)
         }
         GameId::Halo2Amp | GameId::Halo4 => Some(ScriptSupport::NotChecked),
-        GameId::CampaignEvolved | GameId::Halo5 => None,
+        GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest => None,
     }
 }
 

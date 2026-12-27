@@ -12,6 +12,6 @@ pub fn get_tool_commands_json(game: GameId) -> Option<&'static str> {
         GameId::Halo3 | GameId::Halo3Odst => Some(include_root_str!("tool_commands/halo3_mcc.json")),
         GameId::HaloReach => Some(include_root_str!("tool_commands/haloreach_mcc.json")),
         GameId::Halo4 => Some(include_root_str!("tool_commands/halo4_mcc.json")),
-        GameId::Halo2Amp | GameId::CampaignEvolved | GameId::Halo5 => None,
+        GameId::Halo2Amp | GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest => None,
     }
 }

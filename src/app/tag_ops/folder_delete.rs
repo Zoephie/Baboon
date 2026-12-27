@@ -78,7 +78,7 @@ impl Dialog for DeleteFolderConfirm {
         let source = kit.source.as_ref();
         let game = source.and_then(|source| source.source.game());
         let rows = match (outside, source) {
-            (Some(paths), Some(source)) => crate::app::ui_kit::review_rows::referrer_rows(paths, &source.names),
+            (Some(paths), Some(source)) => crate::app::ui_kit::review_rows::referrer_rows(paths, &source.names, game),
             _ => Vec::new(),
         };
         let mut notes = vec!["Tags inside this folder aren't listed, since they're deleted too.".to_owned()];

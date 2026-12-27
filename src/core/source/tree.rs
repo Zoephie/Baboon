@@ -413,7 +413,12 @@ where
 fn walked_entry(root: &Path, path: PathBuf, group_tag: u32, names: &TagNameIndex) -> TagEntry {
     let rel = path.strip_prefix(root).unwrap_or(path.as_path());
     let group_name = crate::core::source::indexed_group_name(names, group_tag);
-    let display_path = display_path_with_friendly_extension(rel, group_tag, names);
+    let spelled = path_to_display(rel);
+    let in_group_folder = group_name
+        .as_deref()
+        .is_some_and(|group| crate::core::group_folders::name_in_group_folder(&spelled, group).is_some());
+    let display_path =
+        if in_group_folder { spelled } else { display_path_with_friendly_extension(rel, group_tag, names) };
     TagEntry {
         key: file_entry_key(&path),
         display_path,

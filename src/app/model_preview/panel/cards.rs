@@ -97,7 +97,8 @@ impl SidebarCx for ObjectCardCx<'_, '_> {
 
 /// Every game a tag can be from: an object's cards ask the object itself
 /// ([`CardDef::shown`]), not the game's name.
-pub(in crate::app::model_preview) const EVERY_GAME: GameSet = GameSet::ALL.with(GameId::CampaignEvolved).with(GameId::Halo5);
+pub(in crate::app::model_preview) const EVERY_GAME: GameSet =
+    GameSet::ALL.with(GameId::CampaignEvolved).with(GameId::Halo5).with(GameId::HaloCeSpeartest);
 
 /// Every card of an object, first to last. A vehicle's driving controls come
 /// first: its list of permutations is long.
@@ -143,8 +144,9 @@ fn has_scene_sound(cx: &ObjectCardCx<'_, '_>) -> bool {
 }
 
 /// Whether a tag of `group` is an object of `game`, whose attachments sound.
+/// Those of the 1999 Halo CE are not read.
 pub(super) fn owns_sound(game: Option<GameId>, group: u32) -> bool {
-    game.is_some_and(|game| object_type_from_group_tag(game, group.to_be_bytes()).is_some())
+    game.is_some_and(|game| game != GameId::HaloCeSpeartest && object_type_from_group_tag(game, group.to_be_bytes()).is_some())
 }
 
 /// What was not drawn, or only in part, and why. The line under the picture

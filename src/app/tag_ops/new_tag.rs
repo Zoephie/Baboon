@@ -5,7 +5,8 @@ use super::*;
 use crate::app::tag_ops::group_report::{group_authorability, shipped_count_of_group};
 use crate::app::documents::saving::register_saved_copy_in_loaded_source;
 use crate::app::mods::campaign_entry_project_parts;
-use crate::app::documents::saving::new_tag_output_path_from_dialog;
+use crate::app::documents::saving::{new_tag_output_path_from_dialog, tag_path_in_root};
+use crate::core::group_folders::TagNaming;
 use crate::app::documents::saving::load_new_tag_groups;
 use crate::core::source::{KitTagRow, RowParts, row_of, store};
 use blam_tags::{ChangeCause, ChangedParts, TagChange, TagHandle, TagVersion};
@@ -112,18 +113,21 @@ impl Baboon {
             dialog.error = Some("Choose a tag group".to_owned());
             return false;
         };
-        let output = if let Some(output) = dialog.output_path.clone() {
-            output
-        } else {
-            match new_tag_typed_output_path(&root, &dialog.rel_path, &group.extension) {
-                Ok((output, _)) => output,
-                Err(error) => {
-                    dialog.error = Some(error);
-                    return false;
-                }
-            }
+        // The other tools don't look for a 1999 tag where its own do, or know
+        // one by its folder, so neither kit could use the other's.
+        if self.model.keeps_group_folders(self.model.active) != (dialog.naming() == TagNaming::GroupFolder) {
+            dialog.error = Some(if dialog.naming() == TagNaming::GroupFolder {
+                "A 1999 Halo CE tag can only be made in a 1999 Halo CE kit".to_owned()
+            } else {
+                "Only 1999 Halo CE tags can be made in this kit".to_owned()
+            });
+            return false;
+        }
+        let chosen = match &dialog.output_path {
+            Some(output) => new_tag_picked_output_path(&root, output, &group, dialog.naming()),
+            None => new_tag_typed_output_path(&root, &dialog.rel_path, &group, dialog.naming()),
         };
-        let output = match new_tag_output_path_from_dialog(&root, &output, &group.extension) {
+        let output = match chosen {
             Ok((output, rel_path)) => {
                 dialog.rel_path = rel_path;
                 output
@@ -858,8 +862,21 @@ impl NewTagDialog {
     pub(in crate::app) fn set_folder(&mut self, folder: &str) {
         let folder = tag_path::from_input(folder);
         let folder = folder.trim_matches(tag_path::SEPARATOR);
-        self.rel_path = if folder.is_empty() { String::new() } else { format!("{folder}\\") };
         self.output_path = None;
+        if self.naming() == TagNaming::GroupFolder {
+            // The folder is the group, which is chosen apart from the name.
+            self.rel_path.clear();
+            if let Some(group) = self.groups.iter().position(|group| group.extension.eq_ignore_ascii_case(folder)) {
+                self.selected_group = group;
+            }
+            return;
+        }
+        self.rel_path = if folder.is_empty() { String::new() } else { format!("{folder}\\") };
+    }
+
+    /// How the chosen game names the new tag's file.
+    pub(in crate::app) fn naming(&self) -> TagNaming {
+        TagNaming::of(Some(self.game))
     }
 
     pub(in crate::app) fn has_tag_name(&self) -> bool {
@@ -971,16 +988,23 @@ impl NewTagDialog {
 
         let mut dialog = rfd::FileDialog::new()
             .set_title(format!("Create New {}", group.name))
-            .set_directory(&root)
-            .add_filter(
-                format!("{} tag", group.extension),
-                &[group.extension.as_str()],
-            );
-        if let Some(output) = self.output_path.as_ref()
+            .set_directory(&root);
+        if self.naming() == TagNaming::GroupFolder {
+            let folder = root.join(&group.extension);
+            if folder.is_dir() {
+                dialog = dialog.set_directory(folder);
+            }
+            if self.has_tag_name() {
+                dialog = dialog.set_file_name(tag_path::name(&tag_path::from_input(self.rel_path.trim())));
+            }
+        } else if let Some(output) = self.output_path.as_ref()
             && let Some(parent) = output.parent()
         {
-            dialog = dialog.set_directory(parent);
+            dialog = dialog
+                .add_filter(format!("{} tag", group.extension), &[group.extension.as_str()])
+                .set_directory(parent);
         } else {
+            dialog = dialog.add_filter(format!("{} tag", group.extension), &[group.extension.as_str()]);
             let path = tag_path::from_input(&self.rel_path);
             let folder = tag_path::parent(&path).unwrap_or_default();
             let directory = root.join(tag_path::to_relative(folder));
@@ -994,10 +1018,10 @@ impl NewTagDialog {
         let Some(picked) = dialog.save_file() else {
             return;
         };
-        match new_tag_output_path_from_dialog(&root, &picked, &group.extension) {
+        match new_tag_picked_output_path(&root, &picked, &group, self.naming()) {
             Ok((output, rel_path)) => {
                 self.output_path = Some(output);
-                tag_path::without_extension(&rel_path).clone_into(&mut self.rel_path);
+                self.naming().split(&rel_path).0.clone_into(&mut self.rel_path);
                 self.error = None;
             }
             Err(error) => {
@@ -1009,10 +1033,42 @@ impl NewTagDialog {
     }
 }
 
-fn new_tag_typed_output_path(root: &Path, input: &str, extension: &str) -> Result<(PathBuf, String), String> {
+/// The file and tag path of a new tag of `group` saved as `picked`.
+fn new_tag_picked_output_path(
+    root: &Path,
+    picked: &Path,
+    group: &NewTagGroup,
+    naming: TagNaming,
+) -> Result<(PathBuf, String), String> {
+    match naming {
+        TagNaming::Extension => new_tag_output_path_from_dialog(root, picked, &group.extension),
+        TagNaming::GroupFolder => {
+            let path = tag_path_in_root(root, picked)
+                .ok_or_else(|| "Choose a location inside the loaded tags folder".to_owned())?;
+            naming.check_file(&path, group.group_tag)?;
+            Ok((root.join(tag_path::to_relative(&path)), path))
+        }
+    }
+}
+
+/// The file and tag path of a new tag of `group` whose path was typed as
+/// `input`. A 1999 tag's name is enough: its group is its folder.
+fn new_tag_typed_output_path(
+    root: &Path,
+    input: &str,
+    group: &NewTagGroup,
+    naming: TagNaming,
+) -> Result<(PathBuf, String), String> {
     let path = tag_path::from_input(input.trim());
     if matches!(tag_path::name(&path).trim(), "" | "." | "..") {
         return Err("Enter a name for the new tag".to_owned());
+    }
+    if naming == TagNaming::GroupFolder {
+        let typed = if path.contains(tag_path::SEPARATOR) { path } else { naming.tag_path(&path, &group.extension) };
+        naming.check_file(&typed, group.group_tag)?;
+        // The folder as the game spells it, whatever was typed.
+        let path = naming.tag_path(naming.reference(&typed), &group.extension);
+        return Ok((root.join(tag_path::to_relative(&path)), path));
     }
     let relative = PathBuf::from(path.replace('\\', "/"));
     // Unix treats Windows drive paths as relative filenames. Tag paths must
@@ -1022,7 +1078,7 @@ fn new_tag_typed_output_path(root: &Path, input: &str, extension: &str) -> Resul
         std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_))) {
         return Err("Enter a path inside the loaded tags folder".to_owned());
     }
-    new_tag_output_path_from_dialog(root, &root.join(relative), extension)
+    new_tag_output_path_from_dialog(root, &root.join(relative), &group.extension)
 }
 
 impl Model {
@@ -1554,11 +1610,17 @@ pub(in crate::app) mod tests {
         // Nothing is written here, but a path of its own keeps it apart from
         // a parallel run all the same.
         let root = crate::core::test_kits::unique_temp_path("new-tag-path").join("tags");
+        let scenery = NewTagGroup {
+            group_tag: u32::from_be_bytes(*b"scen"),
+            name: "scenery".to_owned(),
+            schema_path: PathBuf::new(),
+            extension: "scenery".to_owned(),
+        };
         for path in ["", "objects/", "objects/..", "../outside", "objects/../../outside",
             "C:/outside", "C:\\outside", "C:outside", "z:/outside", "/outside", "\\\\server\\share\\outside"] {
-            assert!(new_tag_typed_output_path(&root, path, "scenery").is_err(), "{path}");
+            assert!(new_tag_typed_output_path(&root, path, &scenery, TagNaming::Extension).is_err(), "{path}");
         }
-        let (output, display) = new_tag_typed_output_path(&root, "objects/new_tag.biped", "scenery").unwrap();
+        let (output, display) = new_tag_typed_output_path(&root, "objects/new_tag.biped", &scenery, TagNaming::Extension).unwrap();
         assert_eq!(output, root.join("objects/new_tag.scenery"));
         assert_eq!(display, "objects\\new_tag.scenery");
     }

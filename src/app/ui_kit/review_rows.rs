@@ -603,20 +603,21 @@ pub(in crate::app) fn rename_table_row(
     );
 }
 
-/// Display paths with their tag groups, read from each path's extension.
+/// Display paths with their tag groups, read from each path as `game` names
+/// its tags.
 ///
 /// The paths are borrowed: a window builds these rows every frame it draws,
 /// and a widely referenced shader has hundreds of referrers.
 pub(in crate::app) fn referrer_rows<'a>(
     paths: &'a [String],
     names: &crate::core::format::TagNameIndex,
+    game: Option<GameId>,
 ) -> Vec<(&'a str, u32)> {
+    let naming = crate::core::group_folders::TagNaming::of(game);
     paths
         .iter()
         .map(|path| {
-            let group = crate::core::tag_path::split_extension(path)
-                .and_then(|(_, extension)| names.group_tag_for(extension))
-                .unwrap_or(0);
+            let group = naming.group_name(path).and_then(|name| names.group_tag_for(name)).unwrap_or(0);
             (path.as_str(), group)
         })
         .collect()

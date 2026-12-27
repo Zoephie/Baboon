@@ -1030,7 +1030,7 @@ impl ResetZDirection {
     pub fn offered(game: Option<GameId>) -> &'static [ResetZDirection] {
         match game {
             Some(GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp) => &[ResetZDirection::Both, ResetZDirection::Up, ResetZDirection::Down],
-            Some(GameId::HaloCe | GameId::Halo2 | GameId::Halo3 | GameId::Halo3Odst | GameId::CampaignEvolved | GameId::Halo5) | None => {
+            Some(GameId::HaloCe | GameId::Halo2 | GameId::Halo3 | GameId::Halo3Odst | GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest) | None => {
                 &[ResetZDirection::Both, ResetZDirection::Down]
             }
         }

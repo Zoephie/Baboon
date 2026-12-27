@@ -6,6 +6,7 @@ use crate::app::shell::LockKind;
 use crate::app::documents::changes::ChangedTag;
 use crate::app::documents::commit::written_changes;
 use crate::app::documents::saving::lexical_normalize_path;
+use crate::core::group_folders::TagNaming;
 use crate::core::source::{read_entry_if_it_names, store};
 use blam_tags::{ChangeCause, TagVersion};
 use std::collections::BTreeSet;
@@ -64,6 +65,10 @@ impl Baboon {
             &lexical_normalize_path(&root),
         ) {
             self.picked_outside_kit(&destination_parent, &[source], !move_folder);
+            return;
+        }
+        // Porting a folder's tags to another kit, above, is fine.
+        if self.refuse_folder_change(self.model.active) {
             return;
         }
         let job_label = if move_folder {
@@ -220,11 +225,12 @@ impl Baboon {
             return;
         }
         let display = entry.display_path.clone();
-        let (stem, extension) = tag_path::split_extension(&display)
-            .map_or_else(|| (display.clone(), String::new()), |(stem, ext)| (stem.to_owned(), ext.to_owned()));
+        let naming = TagNaming::of(self.model.source_game());
+        let (stem, extension) = naming.split(&display);
+        let (stem, extension) = (stem.to_owned(), extension.unwrap_or_default().to_owned());
         let leaf = tag_path::name(&stem).to_owned();
         let fixed_parent = tag_path::parent(&stem).unwrap_or_default().to_owned();
-        let duplicate_parts = duplicate::duplicate_dialog_parts(&display);
+        let duplicate_parts = duplicate::duplicate_dialog_parts(&display, naming);
         // Rename keeps the parent fixed. Container Move explicitly opts into
         // editing a whole path; Save As still chooses a copy's destination.
         let whole_path_editable = is_container && operation == TagNameOperation::SaveAsOverlay;
@@ -349,7 +355,12 @@ impl Baboon {
             self.model.warning("Enter a name only; use Move to choose a folder");
             return;
         }
-        if new_name.contains('.') {
+        if self.model.keeps_group_folders(self.model.active) {
+            if let Err(error) = crate::core::group_folders::check_name(&new_name) {
+                self.model.warning(error);
+                return;
+            }
+        } else if new_name.contains('.') {
             self.model.warning("Enter a name without an extension");
             return;
         }
@@ -504,8 +515,13 @@ impl Baboon {
             return;
         };
         let folder_rel = tag_path::relative_tag_path(&folder_rel);
-        let stem = tag_path::without_extension(tag_path::name(&entry.display_path));
+        let naming = TagNaming::of(self.model.source_game());
+        let stem = naming.split(tag_path::name(&entry.display_path)).0;
         let new_rel = tag_path::join(&folder_rel, stem);
+        if let Err(error) = naming.check_file(&new_rel, entry.group_tag) {
+            self.model.warning(error);
+            return;
+        }
         self.start_tag_rename_job(root, entry, new_rel, LockKind::Move, "Moving tag");
     }
 
@@ -683,11 +699,14 @@ pub(in crate::app) fn run_tag_rename_job_with(
     if !old_path.is_file() {
         return Err(format!("Source tag not found: {}", old_path.display()));
     }
-    let extension = old_path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .ok_or_else(|| "Tag file has no extension".to_owned())?
-        .to_owned();
+    let naming = TagNaming::of(game);
+    let extension = match naming {
+        TagNaming::GroupFolder => "",
+        TagNaming::Extension => old_path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .ok_or_else(|| "Tag file has no extension".to_owned())?,
+    };
 
     // Compute the destination absolute path from the (extension-less) new rel.
     if new_rel
@@ -696,8 +715,9 @@ pub(in crate::app) fn run_tag_rename_job_with(
     {
         return Err("Destination path is not a valid relative path".to_owned());
     }
+    naming.check_file(new_rel, entry.group_tag)?;
     // No `.` or `..` segment (refused above), so nothing to normalize.
-    let new_path = tag_path::resolve_tag_path(&root, new_rel, &extension);
+    let new_path = tag_path::resolve_tag_path(&root, new_rel, extension);
     if !new_path.starts_with(&root) {
         return Err("Destination escapes the tags folder".to_owned());
     }
@@ -960,6 +980,9 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
     } = snapshot;
     let FolderMove { rel_path, destination_parent, new_name, move_folder } = folder;
     send_folder_refactor_progress(tx, kind, label, "Preparing", None);
+    if TagNaming::of(game) == TagNaming::GroupFolder {
+        return Err(crate::core::group_folders::GROUP_FOLDER_MESSAGE.to_owned());
+    }
     // The root as the kit spells it, never normalized: every key this job
     // hands back is built from it, and has to be the key the next scan makes
     // (see `core::tag_key`). Only the relative parts are normalized.
@@ -1121,6 +1144,21 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
     )
 }
 
+/// Give the tag at `entry`, just copied from the file `from`, the name of its
+/// new file. Only a 1999 tag holds its name, in its header; the engine writes
+/// it there as it saves, and refuses one that doesn't fit.
+pub(in crate::app) fn take_file_name(source: &TagSource, entry: &TagEntry, from: &Path) -> Result<(), String> {
+    let TagEntryLocation::LooseFile(path) = &entry.location else {
+        return Ok(());
+    };
+    if TagNaming::of(source.game()) == TagNaming::Extension || path.file_name() == from.file_name() {
+        return Ok(());
+    }
+    let failed = |error: &dyn std::fmt::Display| format!("Could not name {}: {error}", path.display());
+    let tag = crate::core::source::read_entry(source, entry).map_err(|error| failed(&error))?;
+    crate::core::fs_atomic::save_tag(&tag, path).map_err(|error| failed(&error))
+}
+
 /// What a copy hands [`finish_copy`] once its files are in place.
 struct CopyFinish<'a> {
     root: &'a Path,
@@ -1174,6 +1212,11 @@ fn finish_copy(
         game,
         definitions_root,
     };
+    for (old, new) in old_entries.iter().zip(&new_entries) {
+        if let TagEntryLocation::LooseFile(from) = &old.location {
+            take_file_name(&rewrite_source, new, from).map_err(undo)?;
+        }
+    }
     let rewrite_result = rewrite_references_in_entries(
         &rewrite_source,
         &new_entries,
@@ -1274,6 +1317,7 @@ pub(in crate::app) fn copy_items_to_free_targets_in(
     if existing_all_entries.is_empty() {
         return Ok(None);
     }
+    TagNaming::of(game).check_moves(root, roots.iter().map(|(source, target)| (source.as_path(), target.as_path())))?;
     // One listing per destination folder, however many items go into it.
     let mut listings = crate::core::folder_merge::FolderListings::default();
     for (_, target) in roots {
@@ -1567,10 +1611,10 @@ pub(in crate::app) fn build_folder_reference_rewrites(
 /// file path under the tags folder, as a tag path), given the display path it
 /// was listed with. The scan names a loose tag by its group, not by the
 /// file's own extension (`Crate.MODEL` reads `crate.model`), so the new path
-/// keeps the extension its original was listed with.
-pub(in crate::app) fn moved_display_path(old_display: &str, physical: &str) -> String {
-    match tag_path::split_extension(old_display) {
-        Some((_, friendly)) => format!("{}.{friendly}", tag_path::without_extension(physical)),
+/// keeps the extension its original was listed with, if it had one.
+pub(in crate::app) fn moved_display_path(old: &TagEntry, physical: &str) -> String {
+    match TagNaming::of_listed(&old.display_path, old.group_name.as_deref()).split(&old.display_path).1 {
+        Some(friendly) => format!("{}.{friendly}", tag_path::without_extension(physical)),
         None => physical.to_owned(),
     }
 }
@@ -1590,7 +1634,7 @@ pub(in crate::app) fn transform_folder_entries(
             let inner_rel = old_path.strip_prefix(source).ok()?;
             let new_path = destination.join(inner_rel);
             let display_path = moved_display_path(
-                &entry.display_path,
+                entry,
                 &tag_path::relative_tag_path(new_path.strip_prefix(tags_root).unwrap_or(&new_path)),
             );
             Some(TagEntry {

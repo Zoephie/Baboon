@@ -50,7 +50,7 @@ pub fn listed_blocks(game: GameId) -> &'static [SubjectBlockId] {
         GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp => {
             &[B::SquadSpawnPoint, B::SquadSpawnFormation, B::FiringPosition, B::ScriptPoint, B::FlockSource, B::FlockDestination]
         }
-        GameId::CampaignEvolved | GameId::Halo5 => &[],
+        GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest => &[],
     }
 }
 
