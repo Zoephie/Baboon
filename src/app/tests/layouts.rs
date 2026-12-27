@@ -2,8 +2,11 @@ use super::*;
 
 /// Click the warning badge a tag on another layout carries on its header
 /// icon: its "!" is the only one painted, and the header holds no notice
-/// text, which would push the keyword bar along.
+/// text, which would push the keyword bar along. The layout check runs on a
+/// worker, so the badge is waited for rather than given a set number of
+/// frames: a busy CI machine can take longer.
 pub(super) fn click_layout_badge(h: &mut Harness) {
+    frames_until(h, "the layout badge", |h| h.painted.iter().any(|text| text == "!"));
     let marks = h.painted.iter().filter(|text| *text == "!").count();
     assert_eq!(marks, 1, "the layout badge isn't painted once: {:?}", h.painted);
     assert!(!h.painted.iter().any(|text| text.contains(" layout: ")), "{:?}", h.painted);

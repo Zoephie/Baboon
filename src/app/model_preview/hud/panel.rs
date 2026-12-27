@@ -886,6 +886,20 @@ impl HudPreviewState {
     }
 }
 
+#[cfg(test)]
+impl HudPreviewState {
+    /// For screenshots: the sidebar's `tab` (details, weapons, values or
+    /// states) shown, or with `folded`, the sidebar folded.
+    pub(in crate::app) fn sidebar_for_shot(&mut self, tab: &str) {
+        if tab == "folded" {
+            self.panes.set_folded(Side::Right, true);
+            return;
+        }
+        let tab = SidebarTab::ALL.into_iter().find(|known| known.id() == tab).unwrap_or(SidebarTab::Details);
+        self.panes.show(&every_tab(), tab.id(), &GRID, f32::INFINITY);
+    }
+}
+
 #[cfg(all(test, any(target_os = "macos", windows)))]
 impl HudPreviewState {
     /// Sets a game value and the look, for the app shots.
@@ -932,17 +946,6 @@ impl HudPreviewState {
     /// For screenshots: the crosshair lowered.
     pub(in crate::app) fn lower_crosshair_for_shot(&mut self) {
         self.lowered_crosshair = true;
-    }
-
-    /// For screenshots: the sidebar's `tab` (details, weapons, values or
-    /// states) shown, or with `folded`, the sidebar folded.
-    pub(in crate::app) fn sidebar_for_shot(&mut self, tab: &str) {
-        if tab == "folded" {
-            self.panes.set_folded(Side::Right, true);
-            return;
-        }
-        let tab = SidebarTab::ALL.into_iter().find(|known| known.id() == tab).unwrap_or(SidebarTab::Details);
-        self.panes.show(&every_tab(), tab.id(), &GRID, f32::INFINITY);
     }
 
     /// For screenshots: every widget shown whatever the game state.
