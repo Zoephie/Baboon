@@ -177,8 +177,25 @@ impl Pending {
         Self { changed, on_disk, told: false }
     }
 
+    /// Whether this is news of the tag's file alone, which leaves a document
+    /// with unsaved edits as it is. One that was read again says so itself,
+    /// from the document's own version.
+    fn is_beside_document(&self) -> bool {
+        let change = &self.changed.change;
+        matches!(change.cause, ChangeCause::Disk | ChangeCause::Mount)
+            && !matches!(change.from, TagVersion::Document { .. })
+    }
+
     /// This change and `later` as one.
     fn followed_by(self, later: Pending) -> Self {
+        if matches!(self.changed.change.to, TagVersion::Document { .. }) && later.is_beside_document() {
+            // A look at the folder that began before the edit answers after
+            // it: who shows the tag still has to hear of the edit.
+            let mut edit = self;
+            edit.on_disk |= later.on_disk;
+            edit.changed.change.settled = later.changed.change.settled;
+            return edit;
+        }
         let (before, after) = (self.changed.change, later.changed.change);
         // A save after an edit says that nothing differs, of what it saved.
         let cause = if after.parts != ChangedParts::Nothing || before.parts == ChangedParts::Nothing {
@@ -602,6 +619,30 @@ mod tests {
         changes.push(change(state(1), state(2), fields(&["a"]), ChangeCause::Edit, true));
         changes.push(change(state(2), state(1), fields(&["a"]), ChangeCause::Undo, true));
         assert!(told(&mut changes).is_none());
+    }
+
+    /// A look at the folder that lands behind an edit, in the same frame,
+    /// takes nothing from it, whether the file is another one or not. A
+    /// document read again from its file does.
+    #[test]
+    fn news_of_the_file_does_not_hide_an_edit() {
+        let on_disk = std::fs::metadata(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).expect("a file");
+        let file = |bytes: &[u8]| TagVersion::File(blam_tags::tag_files::tag_files_sync::TagFileStamp::of(&on_disk, bytes));
+        let (read, other) = (file(b"as read"), file(b"another"));
+        for found in [read.clone(), other.clone(), TagVersion::Missing] {
+            let mut changes = KitChanges::default();
+            changes.push(change(read.clone(), state(1), fields(&["a"]), ChangeCause::Edit, true));
+            changes.push(change(read.clone(), found, ChangedParts::Whole, ChangeCause::Disk, true));
+            let due = changes.take_waiting(KitId(7)).expect("the edit is told");
+            let one = &due.batch.changes[0];
+            assert!(one.from.same(&read) && one.to.same(&state(1)), "{one:?}");
+            assert_eq!((&one.parts, one.cause), (&fields(&["a"]), ChangeCause::Edit));
+            assert_eq!(due.on_disk, [0], "the raw tags' table asks the file again");
+        }
+        let mut changes = KitChanges::default();
+        changes.push(change(read, state(1), fields(&["a"]), ChangeCause::Edit, true));
+        changes.push(change(state(1), other.clone(), ChangedParts::Whole, ChangeCause::Disk, true));
+        assert!(told(&mut changes).expect("read again").to.same(&other));
     }
 
     #[test]
