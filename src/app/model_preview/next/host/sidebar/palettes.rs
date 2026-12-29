@@ -60,9 +60,8 @@ pub const PALETTES: CardId = CardId("palettes");
 pub const CARD: CardDef = CardDef {
     id: PALETTES,
     title: "Palettes",
-    icon: ButtonIcon::Tag,
+    icon: ButtonIcon::TagPalette,
     games: GameSet::ALL,
-    default_open: false,
     needs_level: true,
     header: None,
     body: draw_body,

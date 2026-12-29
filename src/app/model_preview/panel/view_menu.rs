@@ -18,7 +18,6 @@ use super::games::{StudioRules, detail_level_names, draws_textures, has_lod_mode
 use crate::app::GameId;
 use crate::app::editor::{is_object_family_group, shows_an_object};
 use crate::app::model_preview::next::camera::ViewCamera;
-use crate::app::model_preview::next::host::sidebar::SidebarState;
 use crate::app::model_preview::pose::GizmoMode;
 use crate::app::model_preview::prefs::ViewportPrefs;
 use crate::app::model_preview::state::{ModelPreviewBackground, ModelPreviewState, ModelShading};
@@ -295,7 +294,7 @@ pub(super) fn draw_model_view_menu(
 
         ui.separator();
         if ui.button("Collapse sidebar").clicked() {
-            state.sidebar.rail = Some(true);
+            state.sidebar.grid.set_folded(crate::app::ui_kit::pane_grid::Side::Right, true);
             ui.close();
         }
         for card in super::cards::OBJECT_REGISTRY {
@@ -309,10 +308,10 @@ pub(super) fn draw_model_view_menu(
         }
         if ui
             .button("Reset layout")
-            .on_hover_text("Every card beside the model shown, open as it starts, in its first order.")
+            .on_hover_text("Every card beside the model shown, and every tab back in its pane and its place.")
             .clicked()
         {
-            state.sidebar = SidebarState::default();
+            state.sidebar.reset();
             ui.close();
         }
     };

@@ -309,6 +309,15 @@
           ]
         },
         {
+          "title": "AI Objectives",
+          "blocks": [
+            {
+              "kind": "markdown",
+              "file": "ai-objectives.md"
+            }
+          ]
+        },
+        {
           "title": "Sound Player",
           "blocks": [
             {

@@ -500,10 +500,5 @@ pub(super) fn draw_sound_format_line(
 
 /// A line between the footer's groups.
 pub(super) fn sound_footer_divider(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, BUTTON_HEIGHT), Sense::hover());
-    ui.painter().vline(
-        rect.center().x,
-        rect.y_range(),
-        egui::Stroke::new(1.0_f32, crate::app::ui_kit::style::foundation_group_edge()),
-    );
+    crate::app::ui_kit::toolbar_divider(ui);
 }

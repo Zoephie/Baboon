@@ -29,7 +29,6 @@ pub const CARD: CardDef = CardDef {
     title: "Sound",
     icon: ButtonIcon::Volume,
     games: GameSet::ALL,
-    default_open: false,
     needs_level: true,
     header: None,
     body: draw_body,

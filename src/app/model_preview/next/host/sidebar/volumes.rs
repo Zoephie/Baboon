@@ -15,7 +15,6 @@ pub const CARD: CardDef = CardDef {
     title: "Volumes",
     icon: ButtonIcon::Container,
     games: GameSet::ALL,
-    default_open: false,
     needs_level: true,
     header: None,
     body: draw_body,

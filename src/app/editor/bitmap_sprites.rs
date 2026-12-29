@@ -13,9 +13,9 @@ use blam_tags::bitmap::{BitmapHeader, BitmapSequence, BitmapSprite, BitmapType};
 use eframe::egui::{Pos2, Rect};
 use std::sync::Arc;
 
-use crate::app::ui_kit::dock::{
-    SidebarLimits, draw_sidebar_resize_handle, in_rect, sidebar_scroll_gutter, split_sidebar,
-};
+use crate::app::ui_kit::dock::{RailIcon, SidebarLimits, TAB_RAIL_WIDTH, in_rect, sidebar_scroll_gutter};
+use crate::app::ui_kit::pane_grid::{ColumnSpec, GridSpec, GridState, GridTab, Side};
+use crate::app::ui_kit::pane_layouts::{LayoutChange, LayoutKind, LayoutPage, draw_in_menu_strip, draw_layout_menu, split_menu_strip};
 use std::fmt::Write as _;
 
 /// More sequences than this, and the Sequences card offers a filter.
@@ -553,21 +553,94 @@ fn pixels(value: f32) -> String {
 // The sidebar.
 // ---------------------------------------------------------------------------
 
-/// Splits the page for the preview and its Sequences sidebar, drawing the
-/// handle between them; the canvas card's rect and the sidebar's.
-pub(in crate::app) fn split_bitmap_page(ui: &mut Ui, preview: &mut BitmapPreviewState) -> (Rect, Rect) {
+/// The Sequences tab's column: as wide as the sidebar was, its strip aside.
+const SEQUENCE_GRID: GridSpec = [
+    ColumnSpec { limits: COLUMN_LIMITS, fold_below: 0.0 },
+    ColumnSpec { limits: COLUMN_LIMITS, fold_below: 0.0 },
+];
+
+const COLUMN_LIMITS: SidebarLimits = SidebarLimits {
+    min: SIDEBAR_LIMITS.min + TAB_RAIL_WIDTH,
+    max: SIDEBAR_LIMITS.max + TAB_RAIL_WIDTH,
+    ..SIDEBAR_LIMITS
+};
+
+/// The Sequences tab where it starts: right of the canvas.
+pub(in crate::app) fn new_sequence_grid() -> GridState {
+    GridState::new([DEFAULT_BITMAP_SIDEBAR_WIDTH + TAB_RAIL_WIDTH; 2])
+}
+
+fn sequence_tabs() -> [GridTab; 1] {
+    [GridTab {
+        id: "sequences",
+        title: "Sequences",
+        icon: RailIcon::Tag(*b"bitm"),
+        home: Side::Right,
+        shown: true,
+        least_width: 0.0,
+    }]
+}
+
+/// A bitmap page with sequences, on the shared pane grid: the menu row
+/// along the top with the Layout menu, and the Sequences tab, which moves
+/// to either side of the canvas. A selection picked in it is left in
+/// `picked`. Where the canvas's card goes.
+pub(in crate::app) fn draw_sequence_panes(
+    ui: &mut Ui,
+    preview: &mut BitmapPreviewState,
+    definition: &BitmapHeader,
+    picked: &mut SpritePick,
+) -> Rect {
     let size = Vec2::new(ui.available_width().max(1.0), ui.available_height().max(1.0));
     let (page, _) = ui.allocate_exact_size(size, Sense::hover());
-    let split = split_sidebar(page, preview.sidebar_width, SIDEBAR_LIMITS);
-    draw_sidebar_resize_handle(
+    let (menus, page) = split_menu_strip(page);
+    let tabs = sequence_tabs();
+    // The preferences keep the right column's width; a layout picked, or a
+    // new page's default, has its own.
+    preview.panes.set_width(Side::Right, preview.sidebar_width + TAB_RAIL_WIDTH);
+    if let Some(change) = preview.layout_pick.start(ui.ctx(), LayoutKind::Bitmap) {
+        preview.pending_layout = Some(change);
+    }
+    match preview.pending_layout.take() {
+        Some(LayoutChange::Standard) => preview.panes = new_sequence_grid(),
+        Some(LayoutChange::Apply(saved)) => preview.panes = GridState::restore(&saved, &tabs),
+        None => {}
+    }
+    let layout = preview.panes.layout(&SEQUENCE_GRID, page, &tabs);
+    let panes = &preview.panes;
+    preview.layout_pick.settle(|| panes.save(Vec::new()));
+    draw_in_menu_strip(ui, menus, "bitmap_preview_menus", |ui| {
+        let panes = &preview.panes;
+        let page = LayoutPage { kind: LayoutKind::Bitmap, matches: &|saved| panes.matches(saved), now: &|| panes.save(Vec::new()), sides: panes.side_shapes() };
+        if let Some(change) = draw_layout_menu(ui, &page, &mut preview.layout_pick, false) {
+            preview.pending_layout = Some(change);
+            ui.ctx().request_repaint();
+        }
+    });
+    // Out of the state while the tab, which takes all of it, draws.
+    let mut grid = std::mem::replace(&mut preview.panes, new_sequence_grid());
+    let mut reset = false;
+    grid.draw(
         ui,
-        &split,
-        page.width(),
-        &mut preview.sidebar_width,
-        SIDEBAR_LIMITS,
-        "bitmap_sequences_resize",
+        "bitmap_sequences",
+        &SEQUENCE_GRID,
+        &layout,
+        &tabs,
+        // Its scroll bar in the pane's padding, as the other previews' tabs.
+        &mut |ui, _| draw_sequence_sidebar(ui, ui.max_rect() + egui::Margin { right: 8, ..Default::default() }, preview, definition, picked),
+        &mut |ui, _| {
+            if ui.button("Reset layout").on_hover_text("Sequences back at the right of the bitmap.").clicked() {
+                reset = true;
+                crate::app::ui_kit::button_icons::close_menu(ui);
+            }
+        },
     );
-    (split.main, split.sidebar)
+    if reset {
+        grid = new_sequence_grid();
+    }
+    preview.sidebar_width = (grid.width(Side::Right) - TAB_RAIL_WIDTH).clamp(SIDEBAR_LIMITS.min, SIDEBAR_LIMITS.max);
+    preview.panes = grid;
+    layout.main
 }
 
 /// The Sequences sidebar in `rect`: its cards scroll together. A selection

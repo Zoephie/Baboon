@@ -20,40 +20,33 @@ use crate::app::ui_kit::radio::RadioUi as _;
 use crate::app::ui_kit::style::{BUTTON_HEIGHT, foundation_fonts};
 
 /// The cards split the page with nothing over: the animation player along
-/// the bottom, the sidebar as wide as asked within its clamp, and the
-/// viewport taking the rest.
+/// the bottom, the setup's column (its cards and tab strip) as wide as asked
+/// within its clamp, and the viewport taking the rest.
 #[test]
 fn panel_rects_split_the_page_and_clamp_the_sidebar() {
+    use crate::app::ui_kit::dock::TAB_RAIL_WIDTH;
+    use crate::app::ui_kit::pane_grid::Side;
     let page = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(1_400.0, 900.0));
-    let rects = panel_rects(page, 360.0);
-    assert_eq!(rects.setup.width(), 360.0);
+    let column_width = |rects: &PanelRects| rects.setup.column(Side::Right).expect("the setup's column").rect.width();
+    let rects = test_panel_rects(page, 360.0);
+    let right = rects.setup.column(Side::Right).expect("the setup's column");
+    assert!(rects.setup.column(Side::Left).is_none(), "every tab starts on the right");
+    assert_eq!(right.rect.width(), 360.0 + TAB_RAIL_WIDTH);
     assert_eq!(rects.animation.bottom(), page.bottom());
     assert_eq!(rects.animation.width(), page.width());
-    assert_eq!(
-        rects.animation.height(),
-        super::animation::animation_card_height(page.width())
-    );
-    assert_eq!(rects.preview.left(), page.left());
-    assert_eq!(rects.setup.right(), page.right());
-    assert_eq!(rects.preview.right(), rects.handle.left());
-    assert_eq!(rects.handle.right(), rects.setup.left());
-    assert_eq!(
-        rects.preview.bottom() + MODEL_PREVIEW_SECTION_GAP,
-        rects.animation.top()
-    );
-    assert_eq!(
-        rects.preview.width() + rects.handle.width() + rects.setup.width(),
-        page.width()
-    );
-    // Too narrow: the sidebar keeps its least width.
-    assert_eq!(panel_rects(page, 10.0).setup.width(), MIN_MODEL_SETUP_WIDTH);
+    assert_eq!(rects.animation.height(), super::animation::animation_card_height(page.width()));
+    let preview = rects.setup.main;
+    assert_eq!(preview.left(), page.left());
+    assert_eq!(right.rect.right(), page.right());
+    assert_eq!(preview.right(), right.handle.left());
+    assert_eq!(right.handle.right(), right.rect.left());
+    assert_eq!(preview.bottom() + MODEL_PREVIEW_SECTION_GAP, rects.animation.top());
+    assert_eq!(preview.width() + right.handle.width() + right.rect.width(), page.width());
+    // Too narrow: the column keeps its least width.
+    assert_eq!(column_width(&test_panel_rects(page, 10.0)), MIN_MODEL_SETUP_WIDTH + TAB_RAIL_WIDTH);
     // Too wide: the viewport keeps its own.
-    let wide = panel_rects(page, 5_000.0);
-    assert_eq!(wide.preview.width(), MIN_MODEL_VIEWPORT_WIDTH);
-    assert_eq!(
-        panel_rects(page, f32::NAN).setup.width(),
-        MIN_MODEL_SETUP_WIDTH
-    );
+    assert_eq!(test_panel_rects(page, 5_000.0).setup.main.width(), MIN_MODEL_VIEWPORT_WIDTH);
+    assert_eq!(column_width(&test_panel_rects(page, f32::NAN)), MIN_MODEL_SETUP_WIDTH + TAB_RAIL_WIDTH);
 }
 
 #[test]

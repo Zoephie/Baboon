@@ -206,7 +206,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
             });
             close_menu(ui);
         }
-        if context_menu_primary_button(ui, ButtonIcon::Garbage, "Delete", delete_enabled, primary_button_width)
+        if context_menu_primary_button(ui, ButtonIcon::DeleteTag, "Delete", delete_enabled, primary_button_width)
             .on_disabled_hover_text(
                 "Only loose tags and Campaign Evolved tags duplicated by Baboon can be deleted",
             )

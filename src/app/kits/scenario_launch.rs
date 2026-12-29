@@ -298,16 +298,27 @@ impl Baboon {
 
     /// Save the scenario at `key` if it has unsaved edits, so the tool reads
     /// what the user sees. `false` (reported) when that save failed.
+    /// Saves the scenario `key`, and its performances resource where AI
+    /// Objectives edits left that unsaved, so the tool reads both as shown.
     fn save_scenario_before_launch(&mut self, key: &str) -> bool {
-        let dirty = self.model.kits[self.model.active]
+        let kit = self.model.active;
+        let dirty = self.model.kits[kit]
             .parsed_tags
             .get(key)
             .is_some_and(|document| document.dirty.is_set());
+        let resources = self.model.unsaved_level_resources(kit, key);
         if dirty
             && let Err(error) = self.save_tag_by_key(key) {
                 self.model.error(format!("Could not save scenario before launch: {error}"));
                 return false;
             }
+        for resource in resources {
+            if let Err(error) = self.save_tag_by_key(&resource) {
+                let label = self.model.tag_path_label(&resource);
+                self.model.error(format!("Could not save {label} before launch: {error}"));
+                return false;
+            }
+        }
         true
     }
 

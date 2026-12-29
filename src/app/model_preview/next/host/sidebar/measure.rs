@@ -25,7 +25,6 @@ pub const CARD: CardDef = CardDef {
     title: "Measure",
     icon: ButtonIcon::Markers,
     games: GameSet::ALL,
-    default_open: false,
     needs_level: true,
     header: Some(draw_header),
     body: draw_body,

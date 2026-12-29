@@ -15,7 +15,6 @@ pub const CARD: CardDef = CardDef {
     title: "Layers & render",
     icon: ButtonIcon::View,
     games: GameSet::ALL,
-    default_open: true,
     needs_level: true,
     header: Some(draw_header),
     body: draw_body,

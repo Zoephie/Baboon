@@ -32,7 +32,6 @@ pub const CARD: CardDef = CardDef {
     title: "Level",
     icon: ButtonIcon::Home,
     games: GameSet::ALL,
-    default_open: true,
     needs_level: false,
     header: None,
     body: draw_body,

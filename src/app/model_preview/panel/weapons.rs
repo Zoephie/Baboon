@@ -22,7 +22,6 @@ pub(super) const WEAPONS: ObjectCard = CardDef {
     title: "Weapons",
     icon: ButtonIcon::MarkersLookup,
     games: EVERY_GAME,
-    default_open: true,
     needs_level: false,
     header: None,
     body: draw_weapons,

@@ -35,7 +35,6 @@ pub const CARD: CardDef = CardDef {
     title: "Tool options",
     icon: ButtonIcon::ToolMove,
     games: GameSet::ALL,
-    default_open: false,
     needs_level: true,
     header: Some(draw_header),
     body: draw_body,

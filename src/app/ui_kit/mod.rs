@@ -13,6 +13,8 @@ pub(in crate::app) mod autoscroll;
 pub(in crate::app) use focus::{install_focus_outlines, surrender_keyboard_focus, workspace_has_focus};
 pub(in crate::app) mod scroll;
 pub(in crate::app) mod dock;
+pub(in crate::app) mod pane_grid;
+pub(in crate::app) mod pane_layouts;
 
 pub(in crate::app) mod style;
 #[cfg(test)]
@@ -65,4 +67,5 @@ pub(in crate::app) use recoloured_icons::{forget_icon_images, forget_recoloured_
 pub(in crate::app) mod search_field;
 pub(in crate::app) mod picker;
 pub(in crate::app) mod clipboard;
+pub(in crate::app) use clipboard::paint_clipboard_mark;
 pub(in crate::app) mod file_cache;

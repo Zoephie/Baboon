@@ -67,7 +67,7 @@ Visuals {
                 width: 1.5,
                 color: #F5_F5_F5_FF,
             },
-            expansion: 1.0,
+            expansion: 0.0,
         },
         active: WidgetVisuals {
             bg_fill: #5C_5C_5C_FF,
@@ -86,7 +86,7 @@ Visuals {
                 width: 2.0,
                 color: #FF_FF_FF_FF,
             },
-            expansion: 1.0,
+            expansion: 0.0,
         },
         open: WidgetVisuals {
             bg_fill: #1B_1B_1B_FF,

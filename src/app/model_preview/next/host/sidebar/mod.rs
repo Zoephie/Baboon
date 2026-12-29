@@ -14,14 +14,18 @@
 //!   ([`LevelTab`]: level, camera, selection, overlays), the page's clock and
 //!   settings, and the field-edit context. What a card keeps between frames
 //!   is a field of [`CardStates`].
-//! - **The layout is the tab's** ([`SidebarState`]): which cards are open,
-//!   which the View menu hides, their order, the sidebar's width, and whether
-//!   it is folded to the icon rail.
+//! - **Tabs and panes.** Cards that go together share a tab
+//!   ([`SidebarSpec::groups`]), stacked in it; the rest have a tab each. The
+//!   panes are the shared grid's (`ui_kit::pane_grid`): a column at either
+//!   side of the view, each of up to three stacked panes of tabs, between
+//!   which the tabs drag. A level's Hierarchy starts in the left column.
+//! - **The layout is the tab's** ([`SidebarState`]): which cards the Windows
+//!   menu hides, where the tabs are, which of them show, the panes' sizes,
+//!   which columns are folded to their tab strips, and the saved layout
+//!   shown (`ui_kit::pane_layouts`).
 //! - **Narrow screens.** Below [`AUTO_RAIL_BELOW`] points of page the
-//!   sidebar folds to a rail of card icons by default (the toolbar's toggle
-//!   overrides it, per tab). A rail icon opens its card in a flyout over the
-//!   view's right edge; a click outside it, Esc, or the icon again closes
-//!   it, unless it is pinned. Nothing needs a wheel or a middle button: every
+//!   sidebar folds to its tab strip by default; a tab picked there slides
+//!   out over the view. Nothing needs a wheel or a middle button: every
 //!   list scrolls by its bar as well.
 
 pub mod ai;
@@ -76,7 +80,7 @@ use super::panel::PanelTag;
 pub use super::toolbar::{ToolMode, ToolbarMenu};
 use super::view::ViewHost;
 use crate::app::editor::FieldEditContext;
-use crate::app::editor::fields::{BoxPart, draw_foundation_box_opened};
+use crate::app::editor::fields::{BoxPart, draw_foundation_box_opened, draw_foundation_card};
 use crate::app::model_preview::load::job::{JobKind, LoadJob};
 use crate::app::model_preview::next::camera::Focus;
 use crate::app::model_preview::next::editor::facts::SelectionFacts;
@@ -86,23 +90,76 @@ use crate::app::model_preview::next::editor::subject_box;
 use crate::app::model_preview::next::editor::sync::ShownLevel;
 use crate::app::model_preview::next::overlay::element_list as element_rows;
 use crate::app::model_preview::prefs::ViewportPrefs;
-use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, icon_menu_button, selectable_icon_button};
-use crate::app::ui_kit::dock::{SidebarLimits, SidebarSplit, draw_sidebar_resize_handle, split_sidebar};
-use crate::app::ui_kit::style::{foundation_group_edge, subtle_dark, text_dark};
+use crate::app::model_preview::next::overlay as ov;
+use crate::app::ui_kit::CheckboxUi as _;
+use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, icon_menu_button};
+use crate::app::ui_kit::dock::{RailIcon, SidebarLimits};
+use crate::app::ui_kit::pane_grid::{ColumnSpec, GridSpec, GridState, GridTab};
+pub(in crate::app) use crate::app::ui_kit::pane_grid::{GridLayout, Side};
+use crate::app::ui_kit::pane_layouts::{Arrangement, LayoutChange, LayoutKind, LayoutPage, LayoutPick, SavedPane, draw_layout_menu};
+use crate::app::ui_kit::style::{subtle_dark, text_dark};
 use crate::core::document::ContentStamp;
 
 /// The sidebar's width when the tab first shows.
 pub const DEFAULT_WIDTH: f32 = 320.0;
 /// How wide the sidebar is dragged, and what it leaves the view.
 pub const LIMITS: SidebarLimits = SidebarLimits { min: 260.0, max: 640.0, min_main: 320.0, gap: 8.0 };
-/// The icon rail's width: an icon button and its padding.
-pub const RAIL_WIDTH: f32 = 40.0;
-/// Below this page width the sidebar folds to the rail unless the tab says
+/// The left pane's card: Hierarchy, as layers sit beside a canvas.
+pub const LEFT_CARD: CardId = CardId::HIERARCHY;
+/// The left pane's width when the tab first shows.
+pub const LEFT_DEFAULT_WIDTH: f32 = 314.0;
+/// How wide the left pane is dragged, and what it leaves the view and the
+/// sidebar.
+pub const LEFT_LIMITS: SidebarLimits = SidebarLimits { min: 234.0, max: 514.0, min_main: 640.0, gap: 8.0 };
+/// A tab of the sidebar: cards that go together, stacked in it. A card in
+/// no group has a tab of its own.
+pub struct TabGroup {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub icon: RailIcon,
+    pub cards: &'static [CardId],
+}
+
+/// The level's tabs, by theme. A tab sits where its first card is in the
+/// cards' order.
+pub const TAB_GROUPS: &[TabGroup] = &[
+    TabGroup { id: "view", title: "View", icon: RailIcon::Button(ButtonIcon::View), cards: &[CardId::LEVEL, CardId::LAYERS, ov::CARD_CLUSTERS] },
+    TabGroup {
+        id: "tools",
+        title: "Tools",
+        icon: RailIcon::Button(ButtonIcon::Tools),
+        cards: &[CardId::CAMERA, tool_options::CARD_TOOL_OPTIONS, ov::CARD_MEASURE],
+    },
+    TabGroup {
+        id: "markers",
+        title: "Markers",
+        icon: RailIcon::Button(ButtonIcon::Markers),
+        cards: &[ov::CARD_NETGAME, ov::CARD_VOLUMES, ov::CARD_CINEMATICS, ov::CARD_COMMENTS],
+    },
+    TabGroup { id: "environment", title: "Environment", icon: RailIcon::Button(ButtonIcon::Map), cards: &[ov::CARD_LIGHTING, ov::CARD_SOUND] },
+    TabGroup { id: "ai", title: "AI", icon: RailIcon::Button(ButtonIcon::Ai), cards: &[ov::CARD_AI, ov::CARD_AI_OBJECTIVES] },
+];
+
+/// One of the sidebar's tabs, for a tab's cards: its group's, or a lone
+/// card's own.
+pub struct SidebarTab<'r, F = CardFn, M = CardMenuFn, C = CardCheck> {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub icon: RailIcon,
+    pub cards: Vec<&'r CardDef<F, M, C>>,
+}
+
+/// Below this page width the sidebar folds to its tabs unless the tab says
 /// otherwise: a 13-inch laptop's pane beside the browser.
 pub const AUTO_RAIL_BELOW: f32 = 900.0;
-/// The room between the sidebar's border and its cards, as the Model Setup
-/// sidebar's.
-const PANEL_PADDING: i8 = 8;
+/// The room right of stacked cards, for their scroll bar.
+const CARD_GUTTER: i8 = 8;
+/// The level's two columns: the left folds only by its own button, the
+/// right by the page's width too.
+const GRID: GridSpec = [
+    ColumnSpec { limits: LEFT_LIMITS, fold_below: 0.0 },
+    ColumnSpec { limits: LIMITS, fold_below: AUTO_RAIL_BELOW },
+];
 
 /// A card's stable key: the layout keeps cards by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -129,11 +186,9 @@ pub type CardCheck = for<'a, 'e> fn(&CardCx<'a, 'e>) -> bool;
 pub struct CardDef<F = CardFn, M = CardMenuFn, C = CardCheck> {
     pub id: CardId,
     pub title: &'static str,
-    /// Its icon on the rail.
+    /// Its icon on the sidebar's tab strip.
     pub icon: ButtonIcon,
     pub games: GameSet,
-    /// Open until the user closes it.
-    pub default_open: bool,
     /// Its header and body wait for the level to load.
     pub needs_level: bool,
     /// Small controls at the right of its header.
@@ -182,7 +237,8 @@ pub trait SidebarCx {
     type Menu: Copy + 'static;
     type Check: Copy + 'static;
     fn sidebar(&mut self) -> &mut SidebarState;
-    fn game(&self) -> Option<GameId>;
+    /// The page's tag key: what the sidebar's own ids hang on.
+    fn key(&self) -> &str;
     /// False while a level loads: cards with `needs_level` say so in place of
     /// their body.
     fn ready(&self) -> bool;
@@ -361,7 +417,7 @@ pub struct CardCx<'a, 'e> {
     /// The card was revealed this pass ([`CardCx::reveal`]): focus its
     /// search.
     pub revealed: bool,
-    /// Drawn in the rail's flyout rather than the sidebar.
+    /// Drawn in a flyout rather than its pane.
     pub in_flyout: bool,
     /// The pane drawn last (`ViewHost::last_pane`): "the camera's cluster" of
     /// the cards is this pane's.
@@ -388,7 +444,7 @@ impl CardCx<'_, '_> {
         self.tab.log(time, level, text);
     }
 
-    /// Open, show and scroll to `card` next pass (in the flyout on the rail).
+    /// Show and scroll to `card` next pass, picking its tab.
     pub fn reveal(&mut self, card: CardId) {
         self.tab.reveal(card);
         self.ctx.request_repaint();
@@ -438,9 +494,10 @@ impl SidebarCx for CardCx<'_, '_> {
         &mut self.tab.sidebar
     }
 
-    fn game(&self) -> Option<GameId> {
-        self.page.game
+    fn key(&self) -> &str {
+        self.page.key
     }
+
 
     /// Not while a zone switch is on its way: what a card changes would be
     /// gone with the level it was changed in.
@@ -592,26 +649,99 @@ pub(in crate::app::model_preview::next) fn note(ui: &mut Ui, text: impl Into<Str
     ui.label(egui::RichText::new(text).color(subtle_dark()).small());
 }
 
+/// A page's sidebar: how its cards go together in tabs, its two columns,
+/// and the kind of preview its layouts are saved for.
+pub struct SidebarSpec {
+    pub groups: &'static [TabGroup],
+    pub grid: GridSpec,
+    pub kind: LayoutKind,
+}
+
+/// The level's sidebar.
+pub const LEVEL_SIDEBAR: SidebarSpec = SidebarSpec { groups: TAB_GROUPS, grid: GRID, kind: LayoutKind::Level };
+
+/// The cards a page has this pass: its registry, for its game, less those
+/// this tag has nothing for.
+pub struct Cards<'r, F = CardFn, M = CardMenuFn, C = CardCheck> {
+    pub registry: &'r [CardDef<F, M, C>],
+    pub spec: &'r SidebarSpec,
+    pub game: Option<GameId>,
+    /// Cards this tag has nothing for ([`CardDef::shown`]).
+    pub absent: &'r [CardId],
+    /// Cards that need their column this wide while shown.
+    pub least_widths: &'r [(CardId, f32)],
+}
+
+impl<F, M, C> Clone for Cards<'_, F, M, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F, M, C> Copy for Cards<'_, F, M, C> {}
+
+impl Cards<'static> {
+    /// The level's cards for `game`.
+    pub fn level(game: Option<GameId>) -> Self {
+        Cards { registry: REGISTRY, spec: &LEVEL_SIDEBAR, game, absent: &[], least_widths: &[] }
+    }
+}
+
+impl<'r, F, M, C> Cards<'r, F, M, C> {
+    /// The cards `game` has as tabs, in the registry's order: each group's
+    /// together where its first card is, the rest a tab each.
+    fn tabs(self) -> Vec<SidebarTab<'r, F, M, C>> {
+        let mut tabs: Vec<SidebarTab<'r, F, M, C>> = Vec::new();
+        for card in self.registry.iter().filter(|card| card.games.admits(self.game) && !self.absent.contains(&card.id)) {
+            let group = self.spec.groups.iter().find(|group| group.cards.contains(&card.id));
+            let (id, title, icon) = group.map_or((card.id.0, card.title, RailIcon::Button(card.icon)), |group| (group.id, group.title, group.icon));
+            match tabs.iter_mut().find(|tab| tab.id == id) {
+                Some(tab) => tab.cards.push(card),
+                None => tabs.push(SidebarTab { id, title, icon, cards: vec![card] }),
+            }
+        }
+        tabs
+    }
+
+    /// Every card the page could have, for any tag of `game`: what a saved
+    /// layout's hidden cards are read against.
+    fn knows(self, name: &str) -> bool {
+        self.registry.iter().any(|card| card.id.0 == name)
+    }
+}
+
+/// What the cards drawing in a sidebar call one of a page's [`Cards`].
+type CardsOf<'r, X> = Cards<'r, <X as SidebarCx>::Body, <X as SidebarCx>::Menu, <X as SidebarCx>::Check>;
+
+/// The cards `cx`'s tag has nothing for ([`CardDef::shown`]).
+pub fn absent_cards<X: SidebarCx>(registry: &[CardOf<X>], cx: &X) -> Vec<CardId> {
+    registry.iter().filter(|card| card.shown.is_some_and(|shown| !cx.check(shown))).map(|card| card.id).collect()
+}
+
 /// The tab's sidebar layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SidebarState {
-    /// Cards opened or closed by the user; the rest are as they start.
-    pub open: HashMap<CardId, bool>,
     /// Cards the View menu hides.
     pub hidden: HashSet<CardId>,
-    /// Cards moved by the user, first to last; cards not named follow in
-    /// the registry's order.
-    pub order: Vec<CardId>,
-    pub width: f32,
-    /// Folded to the rail: `None` by the page's width ([`AUTO_RAIL_BELOW`]).
-    pub rail: Option<bool>,
-    /// The card open in the rail's flyout.
-    pub flyout: Option<CardId>,
-    /// The flyout stays open on a click outside it.
-    pub flyout_pinned: bool,
-    /// A card to open, show and scroll to when the sidebar draws next (in
-    /// the flyout on the rail).
+    /// Cards folded in a tab of several.
+    pub collapsed: HashSet<CardId>,
+    /// Where the tabs are, and the panes' sizes.
+    pub(in crate::app) grid: GridState,
+    /// The columns' widths as the page starts: Standard's.
+    start: [f32; 2],
+    /// The saved layout shown (`ui_kit::pane_layouts`), and one picked, laid
+    /// out once the sidebar next draws.
+    pub(in crate::app) layout_pick: LayoutPick,
+    pub(in crate::app) pending_layout: Option<LayoutChange>,
+    /// What the saved layout applied placed or hid that this page lacks,
+    /// kept to write back when it is saved again.
+    aside: Aside,
+    /// A card to show and scroll to when the sidebar draws next, picking its
+    /// tab and unfolding its column.
     pub reveal: Option<CardId>,
+    /// `reveal` was asked for in an earlier pass, which had no room laid out
+    /// for it.
+    reveal_again: bool,
     /// How the card being drawn is drawn.
     drawing: Drawing,
 }
@@ -623,32 +753,35 @@ struct Drawing {
     in_flyout: bool,
 }
 
+/// A saved layout's tabs and hidden cards another game has and this page
+/// doesn't: layouts are shared across games.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Aside {
+    /// Each tab's column, its pane there, the pane's share and its id.
+    tabs: Vec<(usize, usize, f32, String)>,
+    hidden: Vec<String>,
+}
+
 impl Default for SidebarState {
     fn default() -> Self {
-        SidebarState {
-            open: HashMap::new(),
-            hidden: HashSet::new(),
-            order: Vec::new(),
-            width: DEFAULT_WIDTH,
-            rail: None,
-            flyout: None,
-            flyout_pinned: false,
-            reveal: None,
-            drawing: Drawing::default(),
-        }
+        SidebarState::new([LEFT_DEFAULT_WIDTH, DEFAULT_WIDTH])
     }
 }
 
 impl SidebarState {
-    pub fn is_open<F, M, C>(&self, card: &CardDef<F, M, C>) -> bool {
-        self.open.get(&card.id).copied().unwrap_or(card.default_open)
-    }
-
-    pub fn set_open<F, M, C>(&mut self, card: &CardDef<F, M, C>, open: bool) {
-        if open == card.default_open {
-            self.open.remove(&card.id);
-        } else {
-            self.open.insert(card.id, open);
+    /// A page's layout as it starts: its columns `widths` wide.
+    pub fn new(widths: [f32; 2]) -> Self {
+        SidebarState {
+            hidden: HashSet::new(),
+            collapsed: HashSet::new(),
+            grid: GridState::new(widths),
+            start: widths,
+            layout_pick: LayoutPick::default(),
+            pending_layout: None,
+            aside: Aside::default(),
+            reveal: None,
+            reveal_again: false,
+            drawing: Drawing::default(),
         }
     }
 
@@ -657,391 +790,495 @@ impl SidebarState {
     }
 
     pub fn set_hidden(&mut self, card: CardId, hidden: bool) {
-        if hidden {
-            self.hidden.insert(card);
-            if self.flyout == Some(card) {
-                self.flyout = None;
+        set_hidden(&mut self.hidden, card, hidden);
+    }
+
+    /// Every card shown, and every tab back in its pane and its place.
+    pub fn reset(&mut self) {
+        *self = SidebarState::new(self.start);
+        self.layout_pick = LayoutPick::standard();
+    }
+
+    /// The panes and the hidden cards, as a saved layout keeps them, with
+    /// what the layout applied kept for other games put back.
+    pub(in crate::app) fn saved_layout(&self) -> Arrangement {
+        let mut hidden: Vec<String> = self.hidden.iter().map(|card| card.0.to_owned()).chain(self.aside.hidden.iter().cloned()).collect();
+        hidden.sort_unstable();
+        let mut saved = self.grid.save(hidden);
+        for (column, pane, share, tab) in &self.aside.tabs {
+            let panes = &mut saved.columns[*column].panes;
+            match panes.get_mut(*pane) {
+                Some(pane) => pane.tabs.push(tab.clone()),
+                None => panes.push(SavedPane { tabs: vec![tab.clone()], current: None, share: *share }),
             }
-        } else {
-            self.hidden.remove(&card);
+        }
+        saved
+    }
+
+    /// Whether the panes and hidden cards are as `saved` has them.
+    pub(in crate::app) fn matches_layout(&self, saved: &Arrangement) -> bool {
+        let hidden = || saved.hidden.iter().filter(|name| !self.aside.hidden.contains(name));
+        self.grid.matches(saved)
+            && self.hidden.len() == hidden().count()
+            && hidden().all(|name| self.hidden.iter().any(|card| card.0 == name))
+    }
+
+    /// Lays out `change` among `cards`' tabs: Standard is the panes as they
+    /// start, every card shown.
+    fn apply_layout<F, M, C>(&mut self, change: LayoutChange, cards: Cards<'_, F, M, C>) {
+        match change {
+            LayoutChange::Standard => {
+                (self.hidden, self.grid, self.aside) = (HashSet::new(), GridState::new(self.start), Aside::default());
+            }
+            LayoutChange::Apply(saved) => {
+                let tabs = self.grid_tabs(cards);
+                self.grid = GridState::restore(&saved, &tabs);
+                self.hidden = cards.registry.iter().map(|card| card.id).filter(|card| saved.hidden.iter().any(|name| name == card.0)).collect();
+                // Every tab this page can have, hidden ones too.
+                let known = cards.tabs();
+                let tabs = saved.columns.iter().enumerate().flat_map(|(column, held)| {
+                    held.panes.iter().enumerate().flat_map(move |(pane, held)| held.tabs.iter().map(move |tab| (column, pane, held.share, tab)))
+                });
+                self.aside = Aside {
+                    tabs: tabs
+                        .filter(|(_, _, _, tab)| !known.iter().any(|known| known.id == tab.as_str()))
+                        .map(|(column, pane, share, tab)| (column, pane, share, tab.clone()))
+                        .collect(),
+                    hidden: saved.hidden.iter().filter(|name| !cards.knows(name)).cloned().collect(),
+                };
+            }
         }
     }
 
-    /// Whether the sidebar is folded to the rail on a page `page_width` wide.
-    pub fn rail_on(&self, page_width: f32) -> bool {
-        self.rail.unwrap_or(page_width < AUTO_RAIL_BELOW)
-    }
-
-    /// The cards `game` has, in the tab's order, hidden ones included.
-    pub fn arranged<'r, F, M, C>(&self, registry: &'r [CardDef<F, M, C>], game: Option<GameId>) -> Vec<&'r CardDef<F, M, C>> {
-        let available = |card: &&CardDef<F, M, C>| card.games.admits(game);
-        let mut cards: Vec<&CardDef<F, M, C>> =
-            self.order.iter().filter_map(|id| registry.iter().find(|card| card.id == *id)).filter(available).collect();
-        for card in registry.iter().filter(available) {
-            if !cards.iter().any(|shown| shown.id == card.id) {
-                cards.push(card);
-            }
+    /// A tab the saved layout applied put aside, as the page lacked it then,
+    /// that the page has now (an object's Effects and Notes come once its
+    /// tags are read): it goes where the layout put it, and is aside no
+    /// more, so the layout still matches and is saved with it once.
+    fn place_arrivals(&mut self, tabs: &[GridTab]) {
+        if self.aside.tabs.is_empty() {
+            return;
         }
-        cards
+        let grid = &mut self.grid;
+        self.aside.tabs.retain(|(column, pane, share, id)| {
+            let Some(tab) = tabs.iter().find(|tab| tab.id == id.as_str()) else { return true };
+            grid.put(tab.id, *column, *pane, *share);
+            false
+        });
     }
 
-    /// The cards the sidebar shows for `game`, in the tab's order.
-    pub fn shown<'r, F, M, C>(&self, registry: &'r [CardDef<F, M, C>], game: Option<GameId>) -> Vec<&'r CardDef<F, M, C>> {
-        let mut cards = self.arranged(registry, game);
-        cards.retain(|card| !self.is_hidden(card.id));
-        cards
+    /// Whether the sidebar is folded to its tabs on a page `page_width` wide.
+    pub fn rail_on(&self, spec: &SidebarSpec, page_width: f32) -> bool {
+        self.grid.folded(&spec.grid, Side::Right, page_width)
     }
 
-    /// Moves `card` one place up (`-1`) or down (`1`) among the shown cards.
-    pub fn move_card<F, M, C>(&mut self, registry: &[CardDef<F, M, C>], game: Option<GameId>, card: CardId, step: isize) {
-        let mut ids: Vec<CardId> = self.arranged(registry, game).iter().map(|card| card.id).collect();
-        let shown: Vec<usize> = (0..ids.len()).filter(|&i| !self.is_hidden(ids[i])).collect();
-        let Some(at) = shown.iter().position(|&i| ids[i] == card) else { return };
-        let Some(&other) = at.checked_add_signed(step).and_then(|to| shown.get(to)) else { return };
-        ids.swap(shown[at], other);
-        self.order = ids;
+    /// Every tab with every card the page has, hidden ones included, in the
+    /// panes' order (the left column's, then the right's): what the Windows
+    /// menu and a tab's right-click menu list.
+    pub fn every_tab<'r, F, M, C>(&self, cards: Cards<'r, F, M, C>) -> Vec<SidebarTab<'r, F, M, C>> {
+        let mut tabs = cards.tabs();
+        tabs.sort_by_key(|tab| {
+            let (side, pane, index) = self.grid.place(tab.id).unwrap_or((home(tab.id), 0, usize::MAX));
+            (side as usize, pane, index)
+        });
+        tabs
+    }
+
+    /// The page's tabs as the panes hold them: one whose cards are all
+    /// hidden isn't shown.
+    fn grid_tabs<F, M, C>(&self, cards: Cards<'_, F, M, C>) -> Vec<GridTab> {
+        cards
+            .tabs()
+            .iter()
+            .map(|tab| {
+                let shown = tab.cards.iter().any(|card| !self.is_hidden(card.id));
+                let least_width = cards
+                    .least_widths
+                    .iter()
+                    .filter(|(card, _)| tab.cards.iter().any(|held| held.id == *card && !self.is_hidden(*card)))
+                    .map(|(_, width)| *width)
+                    .fold(0.0, f32::max);
+                GridTab { id: tab.id, title: tab.title, icon: tab.icon, home: home(tab.id), shown, least_width }
+            })
+            .collect()
+    }
+
+    /// Picks `tab` in its pane, its column unfolded on a page `page_width`
+    /// wide.
+    pub fn show_tab<F, M, C>(&mut self, cards: Cards<'_, F, M, C>, tab: &'static str, page_width: f32) {
+        let tabs = self.grid_tabs(cards);
+        self.grid.show(&tabs, tab, &cards.spec.grid, page_width);
+    }
+
+    /// Moves `tab` to where it was dropped.
+    #[cfg(test)]
+    pub(in crate::app) fn move_tab<F, M, C>(&mut self, cards: Cards<'_, F, M, C>, tab: &'static str, to: crate::app::ui_kit::pane_grid::TabDrop) {
+        let tabs = self.grid_tabs(cards);
+        self.grid.move_tab(&tabs, tab, to);
     }
 }
 
-/// Where the view, the handle and the sidebar or rail go.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SidebarLayout {
-    /// The level view and its status strip.
-    pub main: Rect,
-    pub handle: Rect,
-    /// The sidebar, or the rail.
-    pub side: Rect,
-    pub rail: bool,
-    pub page_width: f32,
+/// The column a tab starts in: the left for the Hierarchy, as layers sit
+/// beside a canvas.
+fn home(tab: &str) -> Side {
+    if tab == LEFT_CARD.0 { Side::Left } else { Side::Right }
 }
 
-/// Splits `area` (the page under the toolbar) for the tab's `state`.
-pub fn layout(state: &SidebarState, area: Rect) -> SidebarLayout {
-    let page_width = area.width();
-    if state.rail_on(page_width) {
-        let side = Rect::from_min_max(egui::pos2((area.right() - RAIL_WIDTH).max(area.left()), area.top()), area.max);
-        let handle = Rect::from_min_max(
-            egui::pos2((side.left() - LIMITS.gap).max(area.left()), area.top()),
-            egui::pos2(side.left(), area.bottom()),
-        );
-        let main = Rect::from_min_max(area.min, egui::pos2(handle.left(), area.bottom()));
-        return SidebarLayout { main, handle, side, rail: true, page_width };
+fn set_hidden(hidden: &mut HashSet<CardId>, card: CardId, hide: bool) {
+    if hide {
+        hidden.insert(card);
+    } else {
+        hidden.remove(&card);
     }
-    let split = split_sidebar(area, state.width, LIMITS);
-    SidebarLayout { main: split.main, handle: split.handle, side: split.sidebar, rail: false, page_width }
+}
+
+/// A checkbox per card of `tab` that shows or hides it (`hidden` is
+/// [`SidebarState::hidden`]): the Windows menu's rows, and a tab's
+/// right-click menu.
+pub fn card_checkboxes<F, M, C>(ui: &mut Ui, tab: &SidebarTab<'_, F, M, C>, hidden: &mut HashSet<CardId>) {
+    for card in &tab.cards {
+        let mut shown = !hidden.contains(&card.id);
+        if ui.baboon_checkbox(&mut shown, card.title).changed() {
+            set_hidden(hidden, card.id, !shown);
+        }
+    }
+}
+
+/// A Windows menu's rows: a checkbox per card `cards` has this pass, tabs
+/// of one card first under no heading (their card is the tab), then each
+/// tab of several under its name, in the panes' order.
+pub fn windows_menu_rows<F, M, C>(ui: &mut Ui, state: &mut SidebarState, cards: Cards<'_, F, M, C>) {
+    let tabs = state.every_tab(cards);
+    // A group's tab keeps its heading with one of its cards present, as its
+    // tab keeps the group's name on the strip.
+    let (lone, grouped): (Vec<_>, Vec<_>) = tabs.iter().partition(|tab| tab.cards.iter().all(|card| card.id.0 == tab.id));
+    for tab in lone {
+        card_checkboxes(ui, tab, &mut state.hidden);
+    }
+    for tab in grouped {
+        ui.separator();
+        menu_heading(ui, tab.title);
+        card_checkboxes(ui, tab, &mut state.hidden);
+    }
+}
+
+/// A tab's right-click menu: its cards, ticked while shown, and Reset
+/// layout. From [`SidebarState::every_tab`], so a card unticked here can be
+/// ticked again.
+fn tab_menu<F, M, C>(ui: &mut Ui, every_tab: &[SidebarTab<'_, F, M, C>], id: &'static str, hidden: &mut HashSet<CardId>, reset: &mut bool) {
+    if let Some(tab) = every_tab.iter().find(|tab| tab.id == id)
+        && tab.cards.iter().any(|card| card.id.0 != tab.id)
+    {
+        menu_heading(ui, tab.title);
+        card_checkboxes(ui, tab, hidden);
+        ui.separator();
+    }
+    if ui.button("Reset layout").on_hover_text("Every card shown, and every tab back in its pane and its place.").clicked() {
+        *reset = true;
+        close_menu(ui);
+    }
+}
+
+/// A small muted heading over a run of menu rows.
+pub fn menu_heading(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text).color(subtle_dark()).small());
+}
+
+/// A new page's first pass: its kind's default layout, applied before the
+/// page is laid out, so it never shows a frame of Standard first.
+pub(in crate::app) fn start_layout<F, M, C>(state: &mut SidebarState, ctx: &egui::Context, cards: Cards<'_, F, M, C>) {
+    if let Some(change) = state.layout_pick.start(ctx, cards.spec.kind) {
+        state.apply_layout(change, cards);
+    }
+}
+
+/// Splits `area` (the page) for `state`, its panes holding `cards`.
+pub(in crate::app) fn layout<F, M, C>(state: &mut SidebarState, area: Rect, cards: Cards<'_, F, M, C>) -> GridLayout {
+    let tabs = state.grid_tabs(cards);
+    state.place_arrivals(&tabs);
+    state.grid.layout(&cards.spec.grid, area, &tabs)
+}
+
+/// The Layout menu over a page: its saved layouts, its icon alone when
+/// `compact`. One picked is laid out when the sidebar next draws.
+pub(in crate::app) fn draw_layout_picker(ui: &mut Ui, state: &mut SidebarState, kind: LayoutKind, compact: bool) {
+    let page = LayoutPage { kind, matches: &|saved| state.matches_layout(saved), now: &|| state.saved_layout(), sides: state.grid.side_shapes() };
+    let mut pick = state.layout_pick.clone();
+    let change = draw_layout_menu(ui, &page, &mut pick, compact);
+    if pick != state.layout_pick || change.is_some() {
+        state.layout_pick = pick;
+        if change.is_some() {
+            state.pending_layout = change;
+        }
+        ui.ctx().request_repaint();
+    }
 }
 
 /// What the sidebar drew: each card's rect, for the tests and the reveal.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct SidebarOutput {
     pub cards: Vec<(CardId, Rect)>,
-    /// The flyout's rect, when one is open.
-    pub flyout: Option<Rect>,
 }
 
 /// What a card's own menu asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CardAction {
-    MoveUp,
-    MoveDown,
     Hide,
-    Pin(bool),
 }
 
-/// The sidebar (or the rail, and its flyout) of `cards` in `layout`, for
-/// `cx`'s page. Its ids hang on `ui`'s, which is another one for each tab.
-pub fn draw_sidebar<X: SidebarCx>(
-    ui: &mut Ui,
-    layout: &SidebarLayout,
-    cards: &[CardDef<X::Body, X::Menu, X::Check>],
-    cx: &mut X,
-) -> SidebarOutput {
-    let registry = cards;
-    let game = cx.game();
-    let asked = cx.sidebar().reveal.take();
+/// The panes of `cards` (`ui_kit::pane_grid`), a tab per group of them, in
+/// `layout`, for `cx`'s page, whose layout changes are kept.
+pub fn draw_sidebar<X: SidebarCx>(ui: &mut Ui, layout: &GridLayout, cards: CardsOf<'_, X>, cx: &mut X) -> SidebarOutput {
+    let ctx = ui.ctx().clone();
+    let key = cx.key().to_owned();
     // A copy: the cards draw with `cx`, which holds the original.
     let mut state = cx.sidebar().clone();
-    if let Some(card) = asked {
-        state.set_hidden(card, false);
-        if let Some(def) = registry.iter().find(|def| def.id == card) {
-            state.set_open(def, true);
-        }
-        if layout.rail {
-            state.flyout = Some(card);
-        }
+    let before = state.clone();
+    // A new tab opens on the kind's default layout; one laid out last pass
+    // is the layout as picked.
+    if let Some(change) = state.layout_pick.start(&ctx, cards.spec.kind) {
+        state.pending_layout = Some(change);
     }
-    let mut cards = state.shown(registry, game);
-    cards.retain(|card| card.shown.is_none_or(|shown| cx.check(shown)));
+    if state.pending_layout.is_none() {
+        let saved = state.saved_layout();
+        state.layout_pick.settle(|| saved);
+    }
+    let (asked, again) = (state.reveal.take(), std::mem::take(&mut state.reveal_again));
+    cx.sidebar().reveal = None;
+    let every_tab = state.every_tab(cards);
+    let revealed = asked.filter(|card| every_tab.iter().any(|tab| tab.cards.iter().any(|held| held.id == *card)));
+    if let Some(card) = revealed
+        && let Some(tab) = every_tab.iter().find(|tab| tab.cards.iter().any(|held| held.id == card))
+    {
+        state.set_hidden(card, false);
+        state.collapsed.remove(&card);
+        state.show_tab(cards, tab.id, layout.page_width);
+    }
+    let grid_tabs = state.grid_tabs(cards);
     let mut out = SidebarOutput::default();
     let mut action = None;
-    if layout.rail {
-        draw_rail(ui, layout.side, &cards, &mut state);
-        let flyout = state.flyout.and_then(|id| cards.iter().copied().find(|card| card.id == id));
-        match flyout {
-            Some(card) => {
-                let rect = draw_flyout(ui, layout, card, &state, asked == Some(card.id), cx, &mut action);
-                out.flyout = Some(rect);
-                out.cards.push((card.id, rect));
-                if closes_flyout(ui.ctx(), rect, layout.side, state.flyout_pinned) {
-                    state.flyout = None;
-                }
+    let mut reset = false;
+    let SidebarState { hidden, collapsed, grid, .. } = &mut state;
+    let shown: Vec<SidebarTab<'_, X::Body, X::Menu, X::Check>> = every_tab
+        .iter()
+        .map(|tab| SidebarTab {
+            id: tab.id,
+            title: tab.title,
+            icon: tab.icon,
+            cards: tab.cards.iter().copied().filter(|card| !hidden.contains(&card.id)).collect(),
+        })
+        .collect();
+    grid.draw(
+        ui,
+        &key,
+        &cards.spec.grid,
+        layout,
+        &grid_tabs,
+        &mut |ui, picked| {
+            if let Some(tab) = shown.iter().find(|tab| tab.id == picked.id) {
+                draw_tab_content(ui, tab, collapsed, revealed, &key, cx, &mut out, &mut action);
             }
-            None => state.flyout = None,
-        }
-    } else {
-        state.flyout = None;
-        let split = SidebarSplit { main: layout.main, handle: layout.handle, sidebar: layout.side };
-        draw_sidebar_resize_handle(ui, &split, layout.page_width, &mut state.width, LIMITS, "preview_sidebar_resize");
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("preview_sidebar")
-                .max_rect(layout.side)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        draw_card_list(&mut child, &cards, &mut state, asked, cx, &mut out, &mut action);
-    }
-    if let Some((card, act)) = action {
-        apply_action(&mut state, registry, game, card, act);
-    }
-    // A card may have asked for another one while it was drawn.
-    if asked.is_some_and(|id| cards.iter().any(|card| card.id == id && card.needs_level))
-        && !cx.ready()
-        && cx.sidebar().reveal.is_none()
+        },
+        &mut |ui, id| tab_menu(ui, &every_tab, id, hidden, &mut reset),
+    );
+    // A card just unhidden or unfolded has its place from the next pass; one
+    // that waits for the level is shown once it has loaded.
+    let mut pending = cx.sidebar().reveal.take();
+    if let Some(card) = revealed
+        && pending.is_none()
+        && !out.cards.iter().any(|(drawn, _)| *drawn == card)
+        && !again
     {
-        cx.sidebar().reveal = asked;
+        pending = Some(card);
+        state.reveal_again = true;
+        ctx.request_repaint();
     }
-    state.reveal = cx.sidebar().reveal;
-    *cx.sidebar() = state;
+    if pending.is_none()
+        && let Some(card) = asked
+        && cards.registry.iter().any(|def| def.id == card && def.needs_level)
+        && !cx.ready()
+    {
+        pending = Some(card);
+    }
+    state.reveal = pending;
+    if let Some((card, act)) = action {
+        apply_action(&mut state, card, act);
+    }
+    if reset {
+        state.pending_layout = Some(LayoutChange::Standard);
+        state.layout_pick = LayoutPick::standard();
+    }
+    // Laid out from the next pass.
+    if let Some(change) = state.pending_layout.take() {
+        state.apply_layout(change, cards);
+        ctx.request_repaint();
+    }
+    if state != before {
+        *cx.sidebar() = state;
+    }
     out
 }
 
-fn apply_action<F, M, C>(state: &mut SidebarState, registry: &[CardDef<F, M, C>], game: Option<GameId>, card: CardId, action: CardAction) {
-    match action {
-        CardAction::MoveUp => state.move_card(registry, game, card, -1),
-        CardAction::MoveDown => state.move_card(registry, game, card, 1),
-        CardAction::Hide => state.set_hidden(card, true),
-        CardAction::Pin(pinned) => state.flyout_pinned = pinned,
-    }
-}
-
-/// The cards in one bordered, scrolling column, as the Model Setup sidebar
-/// draws its own.
-fn draw_card_list<X: SidebarCx>(
+/// `tab` filling `ui`: a lone card filling it, or cards stacked.
+#[allow(clippy::too_many_arguments)]
+fn draw_tab_content<X: SidebarCx>(
     ui: &mut Ui,
-    cards: &[&CardOf<X>],
-    state: &mut SidebarState,
+    tab: &SidebarTab<'_, X::Body, X::Menu, X::Check>,
+    collapsed: &mut HashSet<CardId>,
     revealed: Option<CardId>,
+    key: &str,
     cx: &mut X,
     out: &mut SidebarOutput,
     action: &mut Option<(CardId, CardAction)>,
 ) {
-    let height = ui.available_height();
-    egui::Frame::NONE
-        .stroke(egui::Stroke::new(1.0, foundation_group_edge()))
-        .corner_radius(egui::CornerRadius::same(5))
-        .inner_margin(egui::Margin { left: PANEL_PADDING, right: 0, top: PANEL_PADDING, bottom: PANEL_PADDING })
+    let &[card] = tab.cards.as_slice() else {
+        draw_stacked_cards(ui, tab, collapsed, revealed, key, cx, out, action);
+        return;
+    };
+    let rect = draw_filled_card(ui, card, revealed == Some(card.id), key, cx, action);
+    out.cards.push((card.id, rect));
+}
+
+fn apply_action(state: &mut SidebarState, card: CardId, action: CardAction) {
+    match action {
+        CardAction::Hide => state.set_hidden(card, true),
+    }
+}
+
+/// A tab of several cards: each a box that folds, one under another, the
+/// whole scrolling.
+#[allow(clippy::too_many_arguments)]
+fn draw_stacked_cards<X: SidebarCx>(
+    ui: &mut Ui,
+    tab: &SidebarTab<'_, X::Body, X::Menu, X::Check>,
+    collapsed: &mut HashSet<CardId>,
+    revealed: Option<CardId>,
+    key: &str,
+    cx: &mut X,
+    out: &mut SidebarOutput,
+    action: &mut Option<(CardId, CardAction)>,
+) {
+    crate::app::ScrollArea::vertical()
+        .id_salt(("scenario_tab_scroll", key, tab.id))
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.set_min_height((height - 2.0 * f32::from(PANEL_PADDING)).max(1.0));
-            crate::app::ScrollArea::vertical()
-                .id_salt("preview_sidebar_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    egui::Frame::NONE
-                        .inner_margin(egui::Margin { right: PANEL_PADDING, ..Default::default() })
-                        .show(ui, |ui| {
-                            // A card leaves 8 points above it for what came
-                            // before; the first has nothing before it.
-                            ui.add_space(-(8.0 - ui.spacing().item_spacing.y).max(0.0));
-                            for card in cards {
-                                let drawing = Drawing { revealed: revealed == Some(card.id), in_flyout: false };
-                                let (open, rect) = draw_card(ui, card, state.is_open(card), drawing, state.flyout_pinned, cx, action);
-                                state.set_open(card, open);
-                                out.cards.push((card.id, rect));
-                                if drawing.revealed {
-                                    ui.scroll_to_rect(rect, Some(egui::Align::TOP));
-                                }
-                            }
-                            if cards.is_empty() {
-                                ui.label(
-                                    egui::RichText::new("Every card is hidden: View > Reset layout shows them again.")
-                                        .color(subtle_dark()),
-                                );
-                            }
-                        });
-                });
+            egui::Frame::NONE.inner_margin(egui::Margin { right: CARD_GUTTER, ..Default::default() }).show(ui, |ui| {
+                // A card leaves 8 points above it for what came before;
+                // the first has nothing before it.
+                ui.add_space(-(8.0 - ui.spacing().item_spacing.y).max(0.0));
+                for card in &tab.cards {
+                    let reveal_now = revealed == Some(card.id);
+                    let salt = ("scenario_sidebar_card", key, card.id.0);
+                    let was_open = !collapsed.contains(&card.id);
+                    let scope = ui.scope(|ui| {
+                        draw_foundation_box_opened(ui, card.title, salt, Some(was_open), |ui, part| match part {
+                            BoxPart::Trailing => draw_card_header(ui, card, reveal_now, cx, action),
+                            BoxPart::Controls => {}
+                            BoxPart::Body => draw_card_body(ui, card, reveal_now, cx),
+                        })
+                    });
+                    if scope.inner {
+                        collapsed.remove(&card.id);
+                    } else {
+                        collapsed.insert(card.id);
+                    }
+                    out.cards.push((card.id, scope.response.rect));
+                    if reveal_now {
+                        ui.scroll_to_rect(scope.response.rect, Some(egui::Align::TOP));
+                    }
+                }
+            });
         });
 }
 
-/// One card, open as `open` says; whether it is open after this pass's
-/// clicks, and where it was drawn.
-fn draw_card<X: SidebarCx>(
+/// One card, always open, filling the rest of `ui`'s height: its body
+/// scrolls inside it. Where it was drawn.
+fn draw_filled_card<X: SidebarCx>(
     ui: &mut Ui,
     card: &CardOf<X>,
-    open: bool,
-    drawing: Drawing,
-    pinned: bool,
+    revealed: bool,
+    key: &str,
     cx: &mut X,
     action: &mut Option<(CardId, CardAction)>,
-) -> (bool, Rect) {
-    cx.sidebar().drawing = drawing;
-    let in_flyout = drawing.in_flyout;
-    let waits = card.needs_level && !cx.ready();
-    let salt = ("preview_sidebar_card", card.id.0, in_flyout);
+) -> Rect {
+    let bottom = ui.max_rect().bottom();
+    // Flush with the pane's top: the card leaves a gap above itself for
+    // the card before it.
+    ui.add_space(-(8.0 - ui.spacing().item_spacing.y).max(0.0));
+    let salt = ("scenario_sidebar_card", key, card.id.0);
     let scope = ui.scope(|ui| {
-        draw_foundation_box_opened(ui, card.title, salt, Some(open || in_flyout), |ui, part| match part {
-            BoxPart::Trailing => {
-                // Right to left: the card's own menu at the far right.
-                card_menu(ui, card.id, in_flyout, pinned, action);
-                if waits {
-                    return;
-                }
-                if let Some(reset) = card.reset
-                    && cx.check(reset.changed)
-                    && icon_button(ui, ButtonIcon::Reset, "Reset", true, text_dark()).clicked()
-                {
-                    cx.draw(ui, reset.reset);
-                }
-                if let Some(header) = card.header {
-                    cx.draw(ui, header);
-                }
-            }
+        draw_foundation_card(ui, card.title, salt, |ui, part| match part {
+            BoxPart::Trailing => draw_card_header(ui, card, revealed, cx, action),
             BoxPart::Controls => {}
-            BoxPart::Body if waits => {
-                ui.label(egui::RichText::new(cx.waiting()).color(subtle_dark()));
+            // The left pane's card lays out its own scrolling, to fill
+            // the pane: it gets the height left.
+            BoxPart::Body if card.id == LEFT_CARD => {
+                let height = (bottom - ui.cursor().top() - 8.0).max(40.0);
+                let width = ui.available_width();
+                ui.allocate_ui(egui::vec2(width, height), |ui| {
+                    ui.set_min_height(height);
+                    draw_card_body(ui, card, revealed, cx);
+                });
             }
-            BoxPart::Body => cx.draw(ui, card.body),
-        })
+            BoxPart::Body => {
+                let height = (bottom - ui.cursor().top() - 8.0).max(40.0);
+                crate::app::ScrollArea::vertical()
+                    .id_salt(("scenario_card_body", key, card.id.0))
+                    .auto_shrink([false, false])
+                    .max_height(height)
+                    .min_scrolled_height(height)
+                    .show(ui, |ui| {
+                        if revealed {
+                            ui.scroll_to_cursor(Some(egui::Align::TOP));
+                        }
+                        draw_card_body(ui, card, revealed, cx);
+                    });
+            }
+        });
     });
-    // The flyout's card stays open: it is the only thing there.
-    let open = if in_flyout { open } else { scope.inner };
-    cx.sidebar().drawing = Drawing::default();
-    (open, scope.response.rect)
+    scope.response.rect
 }
 
-/// The menu at the right of every card's header: move it, hide it, and in
-/// the flyout, pin it.
-fn card_menu(ui: &mut Ui, card: CardId, in_flyout: bool, pinned: bool, action: &mut Option<(CardId, CardAction)>) {
-    if in_flyout {
-        let tooltip = if pinned { "Unpin: close on a click outside" } else { "Pin: keep this card open" };
-        if selectable_icon_button(ui, ButtonIcon::Pin, tooltip, pinned, true).clicked() {
-            *action = Some((card, CardAction::Pin(!pinned)));
-        }
+/// Right to left at the right of a card's header: its own menu at the far
+/// right, its Reset while something is changed, then its own controls.
+fn draw_card_header<X: SidebarCx>(ui: &mut Ui, card: &CardOf<X>, revealed: bool, cx: &mut X, action: &mut Option<(CardId, CardAction)>) {
+    card_menu(ui, card.id, action);
+    if card.needs_level && !cx.ready() {
         return;
     }
+    if let Some(reset) = card.reset
+        && cx.check(reset.changed)
+        && icon_button(ui, ButtonIcon::Reset, "Reset", true, text_dark()).clicked()
+    {
+        draw_with(ui, reset.reset, revealed, cx);
+    }
+    if let Some(header) = card.header {
+        draw_with(ui, header, revealed, cx);
+    }
+}
+
+fn draw_card_body<X: SidebarCx>(ui: &mut Ui, card: &CardOf<X>, revealed: bool, cx: &mut X) {
+    if card.needs_level && !cx.ready() {
+        ui.label(egui::RichText::new(cx.waiting()).color(subtle_dark()));
+        return;
+    }
+    draw_with(ui, card.body, revealed, cx);
+}
+
+/// `body` drawn with `cx`, told whether its card was revealed this pass.
+fn draw_with<X: SidebarCx>(ui: &mut Ui, body: X::Body, revealed: bool, cx: &mut X) {
+    cx.sidebar().drawing = Drawing { revealed, in_flyout: false };
+    cx.draw(ui, body);
+    cx.sidebar().drawing = Drawing::default();
+}
+
+/// The menu at the right of every card's header: hide it.
+fn card_menu(ui: &mut Ui, card: CardId, action: &mut Option<(CardId, CardAction)>) {
     icon_menu_button(ui, ButtonIcon::Other, "Card", |ui| {
-        if ui.button("Move up").clicked() {
-            *action = Some((card, CardAction::MoveUp));
-            close_menu(ui);
-        }
-        if ui.button("Move down").clicked() {
-            *action = Some((card, CardAction::MoveDown));
-            close_menu(ui);
-        }
-        ui.separator();
-        if ui.button("Hide card").on_hover_text("View shows it again.").clicked() {
+        if ui.button("Hide card").on_hover_text("Windows shows it again.").clicked() {
             *action = Some((card, CardAction::Hide));
             close_menu(ui);
         }
     });
-}
-
-/// The rail: a button to unfold the sidebar, then an icon per card, which
-/// opens it in the flyout.
-fn draw_rail<F, M, C>(ui: &mut Ui, rect: Rect, cards: &[&CardDef<F, M, C>], state: &mut SidebarState) {
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("preview_sidebar_rail")
-            .max_rect(rect)
-            .layout(egui::Layout::top_down(egui::Align::Center)),
-    );
-    egui::Frame::NONE
-        .stroke(egui::Stroke::new(1.0, foundation_group_edge()))
-        .corner_radius(egui::CornerRadius::same(5))
-        .inner_margin(egui::Margin::symmetric(0, 6))
-        .show(&mut child, |ui| {
-            ui.set_min_size(egui::vec2(rect.width() - 2.0, (rect.height() - 14.0).max(1.0)));
-            ui.spacing_mut().item_spacing.y = 4.0;
-            crate::app::ScrollArea::vertical()
-                .id_salt("preview_sidebar_rail_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                        if icon_button(ui, ButtonIcon::ListDropdownLeft, "Show the sidebar", true, text_dark()).clicked() {
-                            state.rail = Some(false);
-                        }
-                        ui.separator();
-                        for card in cards {
-                            let selected = state.flyout == Some(card.id);
-                            if selectable_icon_button(ui, card.icon, card.title, selected, true).clicked() {
-                                state.flyout = if selected { None } else { Some(card.id) };
-                            }
-                        }
-                    });
-                });
-        });
-}
-
-/// The flyout's width: the sidebar's, as the view leaves room.
-fn flyout_width(state: &SidebarState, main: Rect) -> f32 {
-    state.width.clamp(LIMITS.min, LIMITS.max).min(main.width()).max(1.0)
-}
-
-/// `card` in a flyout over the view's right edge, beside the rail. Its rect.
-fn draw_flyout<X: SidebarCx>(
-    ui: &Ui,
-    layout: &SidebarLayout,
-    card: &CardOf<X>,
-    state: &SidebarState,
-    revealed: bool,
-    cx: &mut X,
-    action: &mut Option<(CardId, CardAction)>,
-) -> Rect {
-    let width = flyout_width(state, layout.main);
-    let rect = Rect::from_min_size(
-        egui::pos2(layout.handle.left() - width, layout.side.top()),
-        egui::vec2(width, layout.side.height()),
-    );
-    let pinned = state.flyout_pinned;
-    let area = egui::Area::new(ui.scope_id().with("preview_sidebar_flyout"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(rect.min)
-        .movable(false)
-        .constrain(false)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                // The frame's margin and its border come off the rect.
-                let inner = (rect.size() - ui.spacing().menu_margin.sum() - egui::vec2(2.0, 2.0)).max(egui::vec2(1.0, 1.0));
-                ui.set_min_size(inner);
-                ui.set_max_size(inner);
-                crate::app::ScrollArea::vertical()
-                    .id_salt("preview_sidebar_flyout_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        draw_card(ui, card, true, Drawing { revealed, in_flyout: true }, pinned, cx, action);
-                    });
-            });
-        });
-    area.response.rect
-}
-
-/// Whether this pass closes the flyout at `flyout`: Esc, or, unless it is
-/// `pinned`, a press on the page outside it and the rail (a popup the flyout
-/// opened is on a layer of its own, so a press in it keeps the flyout).
-fn closes_flyout(ctx: &egui::Context, flyout: Rect, rail: Rect, pinned: bool) -> bool {
-    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        return true;
-    }
-    if pinned {
-        return false;
-    }
-    let press = ctx.input(|input| if input.pointer.any_pressed() { input.pointer.interact_pos() } else { None });
-    let Some(press) = press else {
-        return false;
-    };
-    if flyout.contains(press) || rail.contains(press) {
-        return false;
-    }
-    ctx.layer_id_at(press).is_none_or(|layer| layer.order == egui::Order::Background || layer.order == egui::Order::Middle)
 }
 
 #[cfg(test)]

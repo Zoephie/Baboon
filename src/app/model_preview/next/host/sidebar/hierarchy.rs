@@ -21,9 +21,16 @@
 //!   and scrolls to its row. A double-click, or Go To, frames the selected
 //!   subject in the viewport.
 //! - **Find** (Edit > Find, Ctrl+F, Halo 4's Find window) filters the
-//!   node's rows by name or index. **Folders** shows the placements under
-//!   their `editor folders` (Halo 2 on), read-only; Halo CE's filter folders
-//!   live in Sapien's preferences, not the tag, so CE has none.
+//!   node's rows by name or index. **Group by folder** shows the placements
+//!   under their `editor folders` (Halo 2 on); Halo CE's filter folders live
+//!   in Sapien's preferences, not the tag, so CE has none.
+//! - **Two layouts** (the header's View menu): the tree in a box above the
+//!   picked node's elements in another, split by a handle that drags; or one
+//!   Single list, where a node opens to its folders and elements, as layers
+//!   do. The tree is drawn as the tag browser's: chevrons, type icons and
+//!   guide lines. In the single list a folder's checkbox hides its
+//!   placements (and its inner folders') in the view
+//!   ([`HierarchyState::hidden_folders`]), and its right-click edits it.
 //! - "Instances Selected: N" closes the card, as Sapien's palette status.
 //!
 //! - **Editing (P3-E).** New Instance creates the node's object type with the
@@ -59,8 +66,12 @@ use crate::app::model_preview::next::editor::edit;
 use crate::app::model_preview::next::editor::lists;
 use crate::app::model_preview::next::editor::selection::{ClickModifier, Selection};
 use crate::app::ui_kit::{CheckboxUi as _, ThemedCheckbox, ValueComboBox};
-use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, shortcut_menu_button};
-use crate::app::ui_kit::style::text_dark;
+use crate::app::ui_kit::button_icons::{
+    ButtonIcon, close_menu, icon_button, paint_button_icon_at, paint_disclosure_chevron, right_aligned_icon_text_dropdown_button,
+    shortcut_menu_button,
+};
+use crate::app::ui_kit::style::{style_list_menu, text_dark};
+use crate::app::ui_kit::tag_icons::paint_tag_icon_at;
 use crate::core::document::apply::DeferredOps;
 use crate::core::document::ops::{BlockOp, BlockEdit, PendingFieldEdit};
 
@@ -68,9 +79,8 @@ use crate::core::document::ops::{BlockOp, BlockEdit, PendingFieldEdit};
 pub const CARD: CardDef = CardDef {
     id: CardId::HIERARCHY,
     title: "Hierarchy",
-    icon: ButtonIcon::Group,
+    icon: ButtonIcon::Hierarchy,
     games: GameSet::ALL,
-    default_open: true,
     needs_level: true,
     header: Some(draw_header),
     body: draw_body,
@@ -79,12 +89,28 @@ pub const CARD: CardDef = CardDef {
     shown: None,
 };
 
-/// The tallest the tree grows before it scrolls.
-const TREE_HEIGHT: f32 = 240.0;
-/// The tallest the instance list grows before it scrolls.
-const LIST_HEIGHT: f32 = 260.0;
-/// A tree level's indent.
-const INDENT: f32 = 14.0;
+/// The least either box (the tree, the instances) is given when the split
+/// between them is dragged.
+const BOX_MIN: f32 = 96.0;
+/// The split's drag handle between the two boxes.
+const SPLIT_HANDLE: f32 = 8.0;
+/// The boxes' corner radius and inner margin.
+const BOX_RADIUS: u8 = 4;
+const BOX_MARGIN: i8 = 4;
+/// The tree's icons and chevrons, as the tag browser's.
+const TREE_ICON: f32 = 16.0;
+/// The room between a row's chevron, icon and name.
+const TREE_GAP: f32 = 4.0;
+/// How far each depth steps in: a child's chevron sits under its parent's
+/// icon.
+const TREE_STEP: f32 = TREE_ICON + TREE_GAP;
+
+#[cfg(test)]
+thread_local! {
+    /// Single-list entry rows laid out, for the tests: only the rows in
+    /// view are.
+    static ROWS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// One instance row.
 #[derive(Debug, Clone, PartialEq)]
@@ -155,6 +181,29 @@ enum Line {
     Entry(usize),
 }
 
+/// How the Hierarchy lays out its tree and its elements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HierarchyLayout {
+    /// The tree in one box, the picked node's elements in another below it.
+    #[default]
+    Split,
+    /// One list: a node opens to its folders and elements, as layers do;
+    /// a right-click edits the folders.
+    Single,
+}
+
+/// One line of the single list.
+enum TreeLine {
+    Node { row: &'static CatalogRow, depth: usize, expandable: bool },
+    /// A folder group under a node's elements: its path, the layer whose
+    /// folder it is, and the first of its entries, whose own folder field
+    /// says which of the layer's folders the group is (`name` is the merged
+    /// folders' path, which can spell it differently).
+    Folder { node: &'static CatalogRow, name: String, source: PlacementSource, first: usize, depth: usize, open: bool },
+    /// The node's entry at `index` in the listing.
+    Entry { node: &'static CatalogRow, index: usize, depth: usize },
+}
+
 /// The filtered rows and their count excluding folder headings.
 struct InstanceLines {
     rows: Vec<Line>,
@@ -179,6 +228,19 @@ pub struct HierarchyState {
     pub focus_search: bool,
     /// List placements under their editor folders.
     pub folders: bool,
+    /// The tree above the instances, or one list holding both.
+    pub layout: HierarchyLayout,
+    /// The single list's folder groups the user closed (`node/folder`).
+    closed_folders: BTreeSet<String>,
+    /// The editor folders (by path, `outer/inner`, which a folder keeps
+    /// when others are added or deleted) whose placements, and those of the
+    /// folders under them, the view hides.
+    pub hidden_folders: BTreeSet<String>,
+    /// The tree box's share of the room below Find (the instances box has
+    /// the rest); `None` until dragged, an even split.
+    split: Option<f32>,
+    /// The single list's lines.
+    single: Option<SingleLines>,
     /// The selection's anchor the card last followed.
     last_anchor: Option<SubjectRef>,
     /// Scroll the list to this subject's row next pass.
@@ -189,6 +251,14 @@ pub struct HierarchyState {
 }
 
 impl HierarchyState {
+    /// The subjects listed under `node`, once the listing is built.
+    #[cfg(test)]
+    pub fn listed(&self, node: &str) -> Option<Vec<SubjectRef>> {
+        let cache = self.listing.lock().ok()?;
+        let listing = cache.listing.as_ref()?;
+        Some(listing.entries.get(node).map(|entries| entries.iter().filter_map(|entry| entry.subject).collect()).unwrap_or_default())
+    }
+
     /// Whether `key`, or a node above it, is hidden in `game`'s tree.
     pub fn is_hidden(&self, game: GameId, key: &str) -> bool {
         self.hidden.iter().any(|hidden| catalog::is_under(game, key, hidden))
@@ -197,6 +267,29 @@ impl HierarchyState {
     /// The placement types the hidden nodes take out of the view.
     pub fn hidden_types(&self, game: GameId) -> Vec<ObjectType> {
         catalog::hidden_object_types(game, &self.hidden.iter().copied())
+    }
+
+    /// The placements the hidden editor folders take out of the view:
+    /// those in a hidden folder or one under it.
+    pub fn hidden_subjects(&self, model: &ScenarioModel) -> Vec<SubjectRef> {
+        if self.hidden_folders.is_empty() {
+            return Vec::new();
+        }
+        let folders = &model.editor_folders;
+        let hidden = hidden_folder_indices(folders, &self.hidden_folders);
+        let in_hidden = |folder: u16| {
+            let mut at = Some(folder);
+            // The bound stops a folder that is its own ancestor.
+            for _ in 0..=folders.len() {
+                let Some(index) = at else { return false };
+                if hidden.contains(&index) {
+                    return true;
+                }
+                at = folders.get(usize::from(index)).and_then(|folder| folder.parent);
+            }
+            false
+        };
+        model.placements.living().filter(|(_, p)| p.editor_folder.is_some_and(in_hidden)).map(|(_, p)| SubjectRef::of_placement(p)).collect()
     }
 
     /// Show or hide a node.
@@ -353,6 +446,34 @@ fn listing_from_model(
     Ok(listing)
 }
 
+/// The `hidden` folder paths as `folders` numbers them now.
+fn hidden_folder_indices(folders: &[EditorFolder], hidden: &BTreeSet<String>) -> std::collections::HashSet<u16> {
+    (0..folders.len()).filter_map(|index| u16::try_from(index).ok()).filter(|index| hidden.contains(&folder_path(folders, *index))).collect()
+}
+
+/// Whether folder path `path` is `folder` or a folder under it.
+fn is_at_or_under(path: &str, folder: &str) -> bool {
+    path == folder || path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Forget the hidden folder paths at or under `folder`: a folder deleted,
+/// or a name a new or renamed folder takes, which an old hidden path left
+/// over (by Undo, say) must not hide.
+fn forget_hidden_folders(hidden: &mut BTreeSet<String>, folder: &str) {
+    hidden.retain(|path| !is_at_or_under(path, folder));
+}
+
+/// The hidden folder paths at or under `from`, moved to `to`. Any left at
+/// `to` were another folder's, gone since.
+fn rename_hidden_folders(hidden: &mut BTreeSet<String>, from: &str, to: &str) {
+    let moved: Vec<String> = hidden.iter().filter(|path| is_at_or_under(path, from)).cloned().collect();
+    forget_hidden_folders(hidden, to);
+    for path in moved {
+        hidden.remove(&path);
+        hidden.insert(format!("{to}{}", &path[from.len()..]));
+    }
+}
+
 fn catalog_category(path: &str) -> Category {
     match path.split('/').next().unwrap_or(path) {
         "squads" | "squad groups" | "zones" | "ai objectives" | "mission scenes" | "character palette" | "ai conversations"
@@ -424,7 +545,25 @@ fn draw_header(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
     if icon_button(ui, ButtonIcon::JumpTo, "Go To Selection", can, text_dark()).clicked() {
         go_to_selection(cx);
     }
-    ui.baboon_checkbox(&mut cx.tab.hierarchy.folders, "Folders");
+    let state = &mut cx.tab.hierarchy;
+    const WIDTH: f32 = 200.0;
+    right_aligned_icon_text_dropdown_button(ui, ButtonIcon::View, "View", WIDTH, |ui| {
+        ui.set_width(WIDTH);
+        ui.scope(|ui| {
+            style_list_menu(ui);
+            ui.label(egui::RichText::new("Layout").strong().color(text_dark()));
+            ui.selectable_value(&mut state.layout, HierarchyLayout::Split, "Tree and list")
+                .on_hover_text("The tree above, the picked node's elements in a box below it.");
+            ui.selectable_value(&mut state.layout, HierarchyLayout::Single, "Single list")
+                .on_hover_text("One list: a node opens to its elements, as layers do.");
+        });
+        // The single list always shows the folders.
+        if state.layout == HierarchyLayout::Split {
+            crate::app::browser::context_menu_separator(ui);
+            ui.baboon_checkbox(&mut state.folders, "Group by folder")
+                .on_hover_text("List placements under the scenario's editor folders, with the folder tools.");
+        }
+    });
 }
 
 fn draw_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>) {
@@ -526,35 +665,98 @@ fn draw_listing(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, scenario: &ScenarioM
         search.request_focus();
     }
 
-    // The tree.
-    let mut picked_node = None;
-    crate::app::ScrollArea::vertical().id_salt("scenario-hierarchy-tree").max_height(TREE_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
-        if let Some(root) = catalog::root(game) {
-            draw_node(ui, game, root, 0, listing, state, &mut picked_node);
+    if state.layout == HierarchyLayout::Single {
+        if let Some(row) = draw_single(ui, cx, scenario, state, generation, listing) {
+            pick_node(cx, state, row);
         }
-    });
-    if let Some(row) = picked_node {
-        state.node = Some(row.key);
-        state.scroll_to = None;
-        if let NodeKind::Tool(card) = row.kind {
-            let id = card.card();
-            if REGISTRY.iter().any(|registered| registered.id == id) {
-                cx.reveal(id);
-            } else {
-                cx.log(LogLevel::Info, format!("{}: Sapien's tool for this node opens in the {} card, which is not built yet", row.label, card.title()));
-            }
-        }
+        return;
     }
 
-    ui.separator();
-    if state.folders {
-        draw_folder_tools(ui, cx, scenario, generation, &mut state.folder_tools);
-        ui.separator();
+    // Two boxes share the room below Find, the tree above the instances,
+    // split by a handle that drags (an even split to start).
+    let room = ui.available_height();
+    let room = if room.is_finite() { room } else { 2.0 * BOX_MIN + 240.0 };
+    let shared = (room - SPLIT_HANDLE - ui.spacing().item_spacing.y * 2.0).max(2.0 * BOX_MIN);
+    let tree_height = (shared * state.split.unwrap_or(0.5)).clamp(BOX_MIN, (shared - BOX_MIN).max(BOX_MIN));
+    let list_height = shared - tree_height;
+    let mut picked_node = None;
+    hierarchy_box(ui, tree_height, |ui| {
+        crate::app::ScrollArea::vertical().id_salt("scenario-hierarchy-tree").auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if let Some(root) = catalog::root(game) {
+                draw_node(ui, game, root, 0, listing, state, &mut picked_node);
+            }
+        });
+    });
+    // The handle between the boxes.
+    let (handle, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), SPLIT_HANDLE), egui::Sense::drag());
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        let x = handle.center().x;
+        ui.painter().hline(x - 16.0..=x + 16.0, handle.center().y, egui::Stroke::new(2.0, ui.visuals().widgets.hovered.fg_stroke.color));
     }
-    let row = state.node.and_then(|key| catalog::row(game, key));
-    draw_instance_actions(ui, cx, scenario, row);
-    draw_instances(ui, cx, scenario, generation, listing, state, row);
-    note(ui, format!("Instances Selected: {}", cx.tab.editor.selection.len()));
+    if response.dragged() {
+        let share = (tree_height + response.drag_delta().y) / shared;
+        state.split = Some(share.clamp(BOX_MIN / shared, 1.0 - BOX_MIN / shared));
+    }
+    if response.double_clicked() {
+        state.split = None;
+    }
+    if let Some(row) = picked_node {
+        pick_node(cx, state, row);
+    }
+
+    hierarchy_box(ui, list_height, |ui| {
+        if state.folders {
+            draw_folder_tools(ui, cx, scenario, generation, &mut state.folder_tools, &mut state.hidden_folders, true);
+            ui.separator();
+        } else if !state.hidden_folders.is_empty() {
+            // The folders' own checkboxes aren't here: say what they hide.
+            let count = state.hidden_folders.len();
+            ui.horizontal(|ui| {
+                note(ui, format!("{count} hidden folder{}", if count == 1 { "" } else { "s" }));
+                if ui.link("Show All").on_hover_text("Show the placements in every editor folder again.").clicked() {
+                    state.hidden_folders.clear();
+                }
+            });
+        }
+        let row = state.node.and_then(|key| catalog::row(game, key));
+        draw_instance_actions(ui, cx, scenario, row);
+        draw_instances(ui, cx, scenario, generation, listing, state, row);
+        // The count sits at the box's foot, the list filling above it.
+        let selected = cx.tab.editor.selection.len();
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| note(ui, format!("Instances Selected: {selected}")));
+    });
+}
+
+/// Pick a tree node: list it, or open its tool's card.
+fn pick_node(cx: &mut CardCx<'_, '_>, state: &mut HierarchyState, row: &'static CatalogRow) {
+    state.node = Some(row.key);
+    state.scroll_to = None;
+    if let NodeKind::Tool(card) = row.kind {
+        let id = card.card();
+        if REGISTRY.iter().any(|registered| registered.id == id) {
+            cx.reveal(id);
+        } else {
+            cx.log(LogLevel::Info, format!("{}: Sapien's tool for this node opens in the {} card, which is not built yet", row.label, card.title()));
+        }
+    }
+}
+
+/// A bordered box `height` tall (border included) across the card, its
+/// contents inset and clipped to it.
+fn hierarchy_box(ui: &mut egui::Ui, height: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let inner = (height - 2.0 * f32::from(BOX_MARGIN) - 2.0).max(0.0);
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, crate::app::ui_kit::style::foundation_group_edge()))
+        .corner_radius(BOX_RADIUS)
+        .inner_margin(BOX_MARGIN)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_height(inner);
+            ui.set_max_height(inner);
+            add(ui);
+        });
 }
 
 /// The objective (and task) a row of the Objectives node (`aiob`) or of its
@@ -568,7 +770,425 @@ fn objective_row(node: &str, position: ElementIndex) -> Option<(usize, Option<us
     }
 }
 
-/// One tree node and, if open, its children.
+/// The single list: one list, the folder prompts and New Instance at its
+/// top, then every open node with its elements under their folders, drawn
+/// only where in view. The node picked, if any.
+fn draw_single(
+    ui: &mut egui::Ui,
+    cx: &mut CardCx<'_, '_>,
+    model: &ScenarioModel,
+    state: &mut HierarchyState,
+    generation: u64,
+    listing: &Listing,
+) -> Option<&'static CatalogRow> {
+    let game = model.game;
+    let room = ui.available_height();
+    let room = if room.is_finite() { room } else { 480.0 };
+    // Following the view's selection opens the node it is in.
+    if state.scroll_to.is_some()
+        && let Some(node) = state.node
+    {
+        state.expanded.insert(node);
+    }
+    let lines = match &state.single {
+        Some(held) if held.generation == generation && held.search == state.search && held.expanded == state.expanded && held.closed == state.closed_folders => {
+            Arc::clone(&held.lines)
+        }
+        _ => {
+            let lines = Arc::new(single_lines(model, listing, state));
+            state.single = Some(SingleLines {
+                generation,
+                search: state.search.clone(),
+                expanded: state.expanded.clone(),
+                closed: state.closed_folders.clone(),
+                lines: Arc::clone(&lines),
+            });
+            lines
+        }
+    };
+    let entry_of = |node: &CatalogRow, index: usize| listing.entries.get(node.key).and_then(|entries| entries.get(index));
+    let mut picked = None;
+    // A folder row's menu: what it asked for, and an element of the folder
+    // (none: the layer's root).
+    let mut folder_action: Option<(FolderAction, PlacementSource, String, Option<SubjectRef>)> = None;
+    let mut actions = RowActions::default();
+    let open_tags = cx.edit.as_ref().and_then(|edit| edit.open_tags);
+    let root_tag: &TagFile = cx.page.tag;
+    let rows_ready = cx.tab.rows_ready();
+    let edit_allowed = card_refusal(cx, &[], false).is_none();
+    ui.allocate_ui(egui::vec2(ui.available_width(), room), |ui| {
+        ui.set_height(room);
+        ui.set_max_height(room);
+        // A folder name or a delete's answer, asked for from a row's menu.
+        draw_folder_tools(ui, cx, model, generation, &mut state.folder_tools, &mut state.hidden_folders, false);
+        draw_instance_actions(ui, cx, model, state.node.and_then(|key| catalog::row(game, key)));
+        ui.separator();
+        let selection = &cx.tab.editor.selection;
+        let row_height = ui.spacing().interact_size.y + 2.0;
+        let label_height = ui.spacing().interact_size.y;
+        let list_height = (ui.available_height() - label_height - ui.spacing().item_spacing.y).max(row_height);
+        let mut area = crate::app::ScrollArea::vertical().id_salt("scenario-hierarchy-single").max_height(list_height).auto_shrink([false, false]);
+        if let Some(target) = state.scroll_to.take()
+            && let Some(at) = lines.iter().position(|line| matches!(line, TreeLine::Entry { node, index, .. } if entry_of(node, *index).and_then(|entry| entry.subject) == Some(target)))
+        {
+            area = area.vertical_scroll_offset((at as f32 * row_height - list_height * 0.5).max(0.0));
+        }
+        // The rows touch: `show_rows` counts the spacing it is shown with
+        // between rows, so it is none here too, or the list's measured
+        // length runs past its last row and leaves blank room below it.
+        let spacing = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        area.show_rows(ui, row_height, lines.len(), |ui, range| {
+            for line in &lines[range] {
+                match line {
+                    TreeLine::Node { row, depth, expandable } => {
+                        let (rect, response) = paint_node_row(ui, game, row, *depth, *expandable, listing, state, &mut picked);
+                        paint_guides(ui, rect, *depth, *expandable);
+                        if matches!(row.kind, NodeKind::Objects(_)) && edit_allowed && game != GameId::HaloCe {
+                            response.context_menu(|ui| {
+                                if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::NewFolder, "New Folder…").clicked() {
+                                    folder_action = Some((FolderAction::New, cx.tab.editor.active_layer, String::new(), None));
+                                    close_menu(ui);
+                                }
+                            });
+                        }
+                    }
+                    TreeLine::Folder { node, name, source, first, depth, open } => {
+                        let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_height), egui::Sense::click());
+                        if response.hovered() {
+                            ui.painter().rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                        }
+                        let left = rect.left() + *depth as f32 * TREE_STEP;
+                        let chevron = egui::Rect::from_center_size(egui::pos2(left + TREE_ICON * 0.5, rect.center().y), egui::Vec2::splat(TREE_ICON));
+                        let icon = chevron.translate(egui::vec2(TREE_STEP, 0.0));
+                        paint_disclosure_chevron(ui, chevron.center(), if *open { 1.0 } else { 0.0 });
+                        paint_button_icon_at(ui, if *open { ButtonIcon::FolderOpen } else { ButtonIcon::FolderClosed }, icon, text_dark());
+                        // Its checkbox shows or hides its placements (and
+                        // its inner folders') in the view, in every type.
+                        let check = egui::Rect::from_min_max(egui::pos2(rect.right() - row_height, rect.top()), rect.max);
+                        let node_hidden = state.is_hidden(game, node.key);
+                        let mut shown = !state.hidden_folders.contains(name);
+                        let colour = if node_hidden || !shown { ui.visuals().weak_text_color() } else { ui.visuals().text_color() };
+                        let text_clip = egui::Rect::from_min_max(rect.min, egui::pos2(check.left() - TREE_GAP, rect.bottom()));
+                        paint_row_text(ui, text_clip, icon, name.clone(), colour);
+                        let toggled = ui
+                            .scope_builder(egui::UiBuilder::new().max_rect(check).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| {
+                                if node_hidden {
+                                    ui.disable();
+                                }
+                                ui.add(ThemedCheckbox::without_text(&mut shown)).on_hover_text("Show this folder's elements in the view").changed()
+                            })
+                            .inner;
+                        if toggled {
+                            if shown {
+                                state.hidden_folders.remove(name);
+                            } else {
+                                state.hidden_folders.insert(name.clone());
+                            }
+                        }
+                        paint_guides(ui, rect, *depth, true);
+                        if edit_allowed {
+                            response.context_menu(|ui| {
+                                for (action, icon, label) in [
+                                    (FolderAction::New, ButtonIcon::NewFolder, "New Folder Inside…"),
+                                    (FolderAction::Rename, ButtonIcon::Rename, "Rename…"),
+                                    (FolderAction::MoveHere, ButtonIcon::Move, "Move Selection Here"),
+                                    (FolderAction::Delete, ButtonIcon::DeleteFolder, "Delete…"),
+                                ] {
+                                    let enabled = action != FolderAction::MoveHere || !selection.is_empty();
+                                    let row = ui.add_enabled_ui(enabled, |ui| crate::app::browser::context_menu_icon_button(ui, icon, label));
+                                    if row.inner.clicked() {
+                                        let member = entry_of(node, *first).and_then(|entry| entry.subject);
+                                        folder_action = Some((action, *source, name.clone(), member));
+                                        close_menu(ui);
+                                    }
+                                }
+                            });
+                        }
+                        if response.clicked() {
+                            let key = format!("{}/{name}", node.key);
+                            if *open {
+                                state.closed_folders.insert(key);
+                            } else {
+                                state.closed_folders.remove(&key);
+                            }
+                        }
+                    }
+                    TreeLine::Entry { node, index, depth } => {
+                        #[cfg(test)]
+                        ROWS_BUILT.with(|built| built.set(built.get() + 1));
+                        let Some(entry) = entry_of(node, *index) else { continue };
+                        let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_height), egui::Sense::click());
+                        let selected = entry.subject.is_some_and(|subject| selection.contains(&subject));
+                        if selected {
+                            ui.painter().rect_filled(rect, 3.0, ui.visuals().selection.bg_fill);
+                        } else if response.hovered() {
+                            ui.painter().rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                        }
+                        // No icon: an element's type is its node's. Its name
+                        // starts where a sibling folder's icon does.
+                        let left = rect.left() + *depth as f32 * TREE_STEP + TREE_STEP;
+                        let before = egui::Rect::from_min_max(egui::pos2(left - TREE_GAP - 2.0, rect.top()), egui::pos2(left - TREE_GAP - 2.0, rect.bottom()));
+                        let text = format!("{}. {}", entry.index_text(), entry.name.as_deref().unwrap_or(node.label));
+                        paint_row_text(ui, rect, before, text, ui.visuals().text_color());
+                        paint_guides(ui, rect, *depth, false);
+                        let objective = objective_row(node.key, entry.position);
+                        if !rows_ready {
+                            continue;
+                        }
+                        if let (None, Some((objective, task))) = (entry.subject, objective) {
+                            if response.on_hover_text("Edit it in the AI Objectives window").clicked() {
+                                actions.show_objective = Some((entry.source, objective, task));
+                            }
+                            continue;
+                        }
+                        let Some(subject) = entry.subject else {
+                            response.on_hover_text("Not selectable in the view yet");
+                            continue;
+                        };
+                        if response.double_clicked() {
+                            actions.clicked = Some((subject, ui.input(|input| input.modifiers), true));
+                        } else if response.clicked() {
+                            actions.clicked = Some((subject, ui.input(|input| input.modifiers), false));
+                            state.node = Some(node.key);
+                        }
+                        if edit_allowed {
+                            let menu = FolderMenu { root: root_tag, open: open_tags, model, generation };
+                            move_to_folder_menu(&response, &menu, &mut state.folder_tools, entry.source, subject, &mut actions);
+                        }
+                    }
+                }
+            }
+        });
+        ui.spacing_mut().item_spacing.y = spacing;
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| note(ui, format!("Instances Selected: {}", selection.len())));
+    });
+    apply_row_actions(cx, model, state, &actions);
+    if let Some((action, source, folder, member)) = folder_action {
+        start_folder_action(cx, model, generation, &mut state.folder_tools, (action, source, &folder, member));
+    }
+    picked
+}
+
+/// The single list's lines, kept until the listing, Find or what is open
+/// changes.
+#[derive(Clone)]
+struct SingleLines {
+    generation: u64,
+    search: String,
+    expanded: BTreeSet<&'static str>,
+    closed: BTreeSet<String>,
+    lines: Arc<Vec<TreeLine>>,
+}
+
+/// What a folder row's menu asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FolderAction {
+    New,
+    Rename,
+    MoveHere,
+    Delete,
+}
+
+/// Start a folder row's menu pick on the folder at `path` of the layer
+/// `source`, the one `member` (an element listed under it) is in, or the
+/// root without one: a name or a delete's answer is asked for at the list's
+/// top (the split view's folder tools' own prompts); a move goes now.
+///
+/// The folder is found from `member`'s own folder field, never from `path`:
+/// the rows' paths are the level's folders merged by name, which a layer
+/// can spell in another letter case or under another parent. A folder
+/// that can't be found that way is refused, not taken for the root.
+fn start_folder_action(
+    cx: &mut CardCx<'_, '_>,
+    model: &ScenarioModel,
+    generation: u64,
+    tools: &mut FolderTools,
+    (action, source, path, member): (FolderAction, PlacementSource, &str, Option<SubjectRef>),
+) {
+    let Some(tag) = owner_document(cx.page.tag, cx.edit.as_ref().and_then(|edit| edit.open_tags), model, source) else {
+        hold_owner(cx, model, source);
+        cx.log(LogLevel::Info, "Folders: loading this layer's folders; try again in a moment");
+        return;
+    };
+    let root = tag.root();
+    let folders = tools.folders_of(generation, source, root);
+    let folder = match member {
+        None => None,
+        Some(member) => match member_folder(root, model, source, member).filter(|&index| index < folders.len()) {
+            Some(index) => Some(index),
+            None => {
+                cx.log(LogLevel::Warning, format!("Folders: couldn't tell which of this layer's folders {path} is; use the Folders view instead"));
+                return;
+            }
+        },
+    };
+    if action == FolderAction::MoveHere {
+        let elements = selected_elements(root, model, source, cx.tab.editor.selection.subjects());
+        let (ops, skipped) = move_to_folder_ops(root, &elements, folder);
+        for why in &skipped {
+            cx.log(LogLevel::Warning, format!("Move to folder: {why}"));
+        }
+        if !ops.pending.is_empty() {
+            let count = ops.pending.len();
+            let into = if path.is_empty() { "(root)" } else { path };
+            submit(cx, source, "Move to folder", ops, &format!("{count} element(s) into {into}"));
+        }
+        return;
+    }
+    tools.pinned = Some(source);
+    // The prompt is for this generation's folders: an edit before it is
+    // answered (an Undo, say) may number them afresh, so it then closes.
+    tools.owner = Some((source, model.layer(source).key.clone(), generation));
+    tools.picked = folder;
+    tools.naming = None;
+    tools.confirm = None;
+    match action {
+        FolderAction::New => {
+            tools.naming = Some(Naming::New);
+            tools.text.clear();
+        }
+        FolderAction::Rename => {
+            tools.naming = Some(Naming::Rename);
+            tools.text = folder.and_then(|i| folders.get(i)).map(|folder| folder.name.clone()).unwrap_or_default();
+        }
+        FolderAction::Delete => {
+            if let Some(index) = folder {
+                let (elements, below) = folder_contents(root, index);
+                tools.confirm = Some((index, elements, below));
+            }
+        }
+        FolderAction::MoveHere => {}
+    }
+}
+
+/// The single list's lines: the tree's open nodes, and under an open node
+/// with elements its elements matching Find, under their folders.
+fn single_lines(model: &ScenarioModel, listing: &Listing, state: &HierarchyState) -> Vec<TreeLine> {
+    let game = model.game;
+    let needle = state.search.trim().to_ascii_lowercase();
+    let mut lines = Vec::new();
+    let mut stack: Vec<(&'static CatalogRow, usize)> = catalog::root(game).map(|row| (row, 0)).into_iter().collect();
+    while let Some((row, depth)) = stack.pop() {
+        let children: Vec<&'static CatalogRow> = catalog::children(game, row.key).collect();
+        let has_elements = children.is_empty() && row.block(game).is_some() && !matches!(row.kind, NodeKind::Tool(_));
+        let expandable = !children.is_empty() || has_elements;
+        lines.push(TreeLine::Node { row, depth, expandable });
+        if !state.expanded.contains(row.key) {
+            continue;
+        }
+        // Children push in reverse so they pop in order.
+        for child in children.into_iter().rev() {
+            stack.push((child, depth + 1));
+        }
+        if !has_elements {
+            continue;
+        }
+        let entries = listing.entries.get(row.key).map_or(&[][..], Vec::as_slice);
+        // Its folders first, each holding its elements; then the elements
+        // in no folder, straight under the node.
+        let mut grouped: Vec<(PlacementSource, &str, usize)> = (0..entries.len())
+            .filter(|&i| entries[i].matches(model, &needle))
+            .map(|i| (entries[i].source, entries[i].folder.as_deref().unwrap_or(""), i))
+            .collect();
+        grouped.sort_by(|a, b| (a.1.is_empty(), a.0, a.1).cmp(&(b.1.is_empty(), b.0, b.1)).then(a.2.cmp(&b.2)));
+        let mut current: Option<(PlacementSource, &str, bool)> = None;
+        for (source, folder, index) in grouped {
+            if folder.is_empty() {
+                lines.push(TreeLine::Entry { node: row, index, depth: depth + 1 });
+                continue;
+            }
+            if current.is_none_or(|(at, name, _)| at != source || name != folder) {
+                let open = !state.closed_folders.contains(&format!("{}/{folder}", row.key));
+                lines.push(TreeLine::Folder { node: row, name: folder.to_owned(), source, first: index, depth: depth + 1, open });
+                current = Some((source, folder, open));
+            }
+            if current.is_some_and(|(_, _, open)| open) {
+                lines.push(TreeLine::Entry { node: row, index, depth: depth + 2 });
+            }
+        }
+    }
+    lines
+}
+
+/// A tree folder's colour: the theme's ink, but Units, Items and Devices
+/// take the colour of the tag icons of what they hold (bipeds and vehicles,
+/// weapons and equipment, machines and controls).
+fn folder_colour(game: GameId, key: &str) -> egui::Color32 {
+    let group = match key {
+        "unit" => *b"bipd",
+        "item" => *b"weap",
+        "devi" => *b"mach",
+        _ => return text_dark(),
+    };
+    crate::app::ui_kit::tag_icons::tag_icon_colour(u32::from_be_bytes(group), Some(game)).unwrap_or_else(text_dark)
+}
+
+/// A row's name after its icon, clipped to the row.
+fn paint_row_text(ui: &egui::Ui, rect: egui::Rect, icon: egui::Rect, text: String, colour: egui::Color32) {
+    let name_left = icon.right() + TREE_GAP + 2.0;
+    let galley = ui.painter().layout_no_wrap(text, egui::TextStyle::Body.resolve(ui.style()), colour);
+    let clip = egui::Rect::from_min_max(egui::pos2(name_left, rect.top()), egui::pos2(rect.right() - TREE_GAP, rect.bottom()));
+    ui.painter().with_clip_rect(clip).galley(egui::pos2(name_left, rect.center().y - galley.size().y * 0.5), galley, colour);
+}
+
+/// A single-list row's guide lines: one under each open ancestor's icon,
+/// broken where the row's own chevron sits on its parent's.
+fn paint_guides(ui: &egui::Ui, rect: egui::Rect, depth: usize, chevron: bool) {
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    for level in 0..depth {
+        let x = rect.left() + level as f32 * TREE_STEP + TREE_STEP + TREE_ICON * 0.5 - 2.0;
+        if chevron && level + 1 == depth {
+            let gap = TREE_ICON * 0.5 + 1.0;
+            ui.painter().vline(x, rect.top()..=rect.center().y - gap, stroke);
+            ui.painter().vline(x, rect.center().y + gap..=rect.bottom(), stroke);
+        } else {
+            ui.painter().vline(x, rect.y_range(), stroke);
+        }
+    }
+}
+
+/// Where a row's Move to folder menu finds its layer's folders.
+struct FolderMenu<'a> {
+    root: &'a TagFile,
+    open: Option<&'a dyn OpenTagLookup>,
+    model: &'a ScenarioModel,
+    generation: u64,
+}
+
+/// A row's Move to folder menu: its layer's folders, or a button that loads
+/// the layer.
+fn move_to_folder_menu(response: &egui::Response, menu: &FolderMenu<'_>, tools: &mut FolderTools, source: PlacementSource, subject: SubjectRef, actions: &mut RowActions) {
+    response.context_menu(|ui| {
+        ui.menu_button("Move to folder", |ui| {
+            let Some(tag) = owner_document(menu.root, menu.open, menu.model, source) else {
+                if ui.button("Load this layer's folders").clicked() {
+                    actions.hold = Some(source);
+                }
+                return;
+            };
+            let folders = tools.folders_of(menu.generation, source, tag.root());
+            if ui.button("(root)").clicked() {
+                actions.move_to = Some((subject, None));
+                close_menu(ui);
+            }
+            for folder in folders.iter() {
+                if ui.button(&folder.path).clicked() {
+                    actions.move_to = Some((subject, Some(folder.index)));
+                    close_menu(ui);
+                }
+            }
+            if folders.is_empty() {
+                ui.label(egui::RichText::new("No folders: add one from a type's right-click menu.").weak());
+            }
+        });
+    });
+}
+
+/// One tree node and, if open, its children: laid out as the tag browser's
+/// tree, a child's chevron under its parent's icon, with a guide line down
+/// from an open node's icon beside its children. The node's checkbox sits
+/// at the row's right, as a layer's eye does.
 fn draw_node(
     ui: &mut egui::Ui,
     game: GameId,
@@ -577,49 +1197,135 @@ fn draw_node(
     listing: &Listing,
     state: &mut HierarchyState,
     picked: &mut Option<&'static CatalogRow>,
-) {
+) -> egui::Rect {
     let children: Vec<&'static CatalogRow> = catalog::children(game, row.key).collect();
-    let open = state.expanded.contains(row.key);
-    ui.horizontal(|ui| {
-        ui.add_space(depth as f32 * INDENT);
-        if children.is_empty() {
-            ui.add_space(ui.spacing().interact_size.y);
-        } else {
-            let (icon, tip) = if open { (ButtonIcon::FolderOpen, "Collapse") } else { (ButtonIcon::FolderClosed, "Expand") };
-            if icon_button(ui, icon, tip, true, text_dark()).clicked() {
-                if open {
-                    state.expanded.remove(row.key);
-                } else {
-                    state.expanded.insert(row.key);
-                }
+    let open = state.expanded.contains(row.key) && !children.is_empty();
+    let (rect, _) = paint_node_row(ui, game, row, depth, !children.is_empty(), listing, state, picked);
+    if open {
+        let mut chevrons = Vec::new();
+        for child in children {
+            let child_rect = draw_node(ui, game, child, depth + 1, listing, state, picked);
+            if catalog::children(game, child.key).next().is_some() {
+                chevrons.push(child_rect.center().y);
             }
         }
-        let mut shown = !state.hidden.contains(row.key);
-        let hidden_above = !shown || state.is_hidden(game, row.key);
-        if ui
-            .add_enabled(!hidden_above || !shown, ThemedCheckbox::without_text(&mut shown))
-            .on_hover_text("Show this node's elements in the view")
-            .changed()
-        {
-            state.set_hidden(row.key, !shown);
+        // The guide, under this node's icon, broken where a child's chevron
+        // sits on it.
+        let x = rect.left() + depth as f32 * TREE_STEP + TREE_STEP + TREE_ICON * 0.5 - 2.0;
+        let bottom = ui.cursor().top() - 2.0;
+        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        let mut top = rect.bottom();
+        for y in chevrons {
+            let gap = TREE_ICON * 0.5 + 1.0;
+            if y - gap > top {
+                ui.painter().vline(x, top..=y - gap, stroke);
+            }
+            top = y + gap;
         }
-        let text = match row.kind {
-            NodeKind::Folder | NodeKind::Objects(_) | NodeKind::Elements => format!("{} ({})", row.label, listing.count(row.key)),
-            NodeKind::Tool(card) if row.block(game).is_some() => format!("{} ({}) ▸ {}", row.label, listing.count(row.key), card.title()),
-            NodeKind::Tool(card) => format!("{} ▸ {}", row.label, card.title()),
-        };
-        let mut label = egui::RichText::new(text);
-        if hidden_above {
-            label = label.weak();
+        if bottom > top {
+            ui.painter().vline(x, top..=bottom, stroke);
         }
-        if ui.selectable_label(state.node == Some(row.key), label).clicked() {
+    }
+    rect
+}
+
+/// A tree node's own row: its fill, chevron (when `expandable`), icon, name
+/// and checkbox. A click on the chevron opens or closes it; elsewhere it
+/// picks it.
+#[allow(clippy::too_many_arguments)]
+fn paint_node_row(
+    ui: &mut egui::Ui,
+    game: GameId,
+    row: &'static CatalogRow,
+    depth: usize,
+    expandable: bool,
+    listing: &Listing,
+    state: &mut HierarchyState,
+    picked: &mut Option<&'static CatalogRow>,
+) -> (egui::Rect, egui::Response) {
+    let open = expandable && state.expanded.contains(row.key);
+    let height = ui.spacing().interact_size.y + 2.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
+    let left = rect.left() + depth as f32 * TREE_STEP;
+    let chevron = egui::Rect::from_center_size(egui::pos2(left + TREE_ICON * 0.5, rect.center().y), egui::Vec2::splat(TREE_ICON));
+    let icon = chevron.translate(egui::vec2(TREE_STEP, 0.0));
+    let check = egui::Rect::from_min_max(egui::pos2(rect.right() - height, rect.top()), rect.max);
+    // The row's fill: picked, or hovered.
+    if state.node == Some(row.key) {
+        ui.painter().rect_filled(rect, 3.0, ui.visuals().selection.bg_fill);
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    if expandable {
+        paint_disclosure_chevron(ui, chevron.center(), if open { 1.0 } else { 0.0 });
+    }
+    // An object placement's tag type icon, as the tag browser shows it;
+    // every other node is a folder, open while its children show.
+    match row.kind {
+        NodeKind::Objects(kind) => paint_tag_icon_at(ui, Some(u32::from_be_bytes(object_group(kind))), Some(game), icon),
+        _ => paint_button_icon_at(ui, if open { ButtonIcon::FolderOpen } else { ButtonIcon::FolderClosed }, icon, folder_colour(game, row.key)),
+    }
+    let mut shown = !state.hidden.contains(row.key);
+    let hidden_above = !shown || state.is_hidden(game, row.key);
+    let text = match row.kind {
+        NodeKind::Folder | NodeKind::Objects(_) | NodeKind::Elements => format!("{} ({})", row.label, listing.count(row.key)),
+        NodeKind::Tool(card) if row.block(game).is_some() => format!("{} ({}) ▸ {}", row.label, listing.count(row.key), card.title()),
+        NodeKind::Tool(card) => format!("{} ▸ {}", row.label, card.title()),
+    };
+    let colour = if hidden_above { ui.visuals().weak_text_color() } else { ui.visuals().text_color() };
+    let text_clip = egui::Rect::from_min_max(rect.min, egui::pos2(check.left() - TREE_GAP, rect.bottom()));
+    paint_row_text(ui, text_clip, icon, text, colour);
+    // The checkbox: shows or hides the node's elements in the view.
+    let toggled = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(check).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| {
+            if hidden_above && shown {
+                ui.disable();
+            }
+            ui.add(ThemedCheckbox::without_text(&mut shown)).on_hover_text("Show this node's elements in the view").changed()
+        })
+        .inner;
+    if toggled {
+        state.set_hidden(row.key, !shown);
+    }
+    if response.clicked() {
+        let on_chevron = response.interact_pointer_pos().is_some_and(|at| at.x < chevron.right() + TREE_GAP * 0.5);
+        if on_chevron && expandable {
+            if open {
+                state.expanded.remove(row.key);
+            } else {
+                state.expanded.insert(row.key);
+            }
+        } else {
             *picked = Some(row);
         }
-    });
-    if open {
-        for child in children {
-            draw_node(ui, game, child, depth + 1, listing, state, picked);
-        }
+    }
+    (rect, response)
+}
+
+/// The tag group of an object placement's type, for its icon.
+fn object_group(kind: ObjectType) -> [u8; 4] {
+    match kind {
+        ObjectType::Biped => *b"bipd",
+        ObjectType::Vehicle => *b"vehi",
+        ObjectType::Weapon => *b"weap",
+        ObjectType::Equipment => *b"eqip",
+        ObjectType::Scenery => *b"scen",
+        ObjectType::Machine => *b"mach",
+        ObjectType::Control => *b"ctrl",
+        ObjectType::Terminal => *b"term",
+        ObjectType::SoundScenery => *b"ssce",
+        ObjectType::Crate => *b"bloc",
+        ObjectType::Creature => *b"crea",
+        ObjectType::Giant => *b"gint",
+        ObjectType::EffectScenery => *b"efsc",
+        ObjectType::LightFixture => *b"lifi",
+        ObjectType::ArgDevice => *b"argd",
+        ObjectType::Dispenser => *b"dspn",
+        ObjectType::Spawner => *b"spwn",
+        ObjectType::Garbage => *b"garb",
+        ObjectType::Projectile => *b"proj",
+        // Halo CE's stand-ins for an object of no type: drawn as scenery.
+        ObjectType::Placeholder => *b"scen",
     }
 }
 
@@ -685,23 +1391,22 @@ fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, model: &ScenarioMo
         return;
     }
     let row_height = ui.spacing().interact_size.y;
-    let mut area = crate::app::ScrollArea::vertical().id_salt(("scenario-hierarchy-list", row.key)).max_height(LIST_HEIGHT).auto_shrink([false, true]);
+    // The list fills the box down to the count at its foot.
+    let list_height = (ui.available_height() - row_height - ui.spacing().item_spacing.y).max(row_height);
+    let mut area = crate::app::ScrollArea::vertical().id_salt(("scenario-hierarchy-list", row.key)).max_height(list_height).auto_shrink([false, false]);
     if let Some(target) = state.scroll_to.take()
         && let Some(&line) = lines.subjects.get(&target)
     {
         let spacing = ui.spacing().item_spacing.y;
         let top = line as f32 * (row_height + spacing);
-        area = area.vertical_scroll_offset((top - LIST_HEIGHT * 0.5).max(0.0));
+        area = area.vertical_scroll_offset((top - list_height * 0.5).max(0.0));
     }
-    let mut clicked: Option<(SubjectRef, egui::Modifiers, bool)> = None;
-    let mut show_objective = None;
+    let mut actions = RowActions::default();
     let open = cx.edit.as_ref().and_then(|edit| edit.open_tags);
     let root_tag: &TagFile = cx.page.tag;
     let selection = &cx.tab.editor.selection;
     let rows_ready = cx.tab.rows_ready();
     let edit_allowed = card_refusal(cx, &[], false).is_none();
-    let mut hold = None;
-    let mut move_to: Option<(SubjectRef, Option<usize>)> = None;
     area.show_rows(ui, row_height, lines.rows.len(), |ui, range| {
         // Justified: every row spans the list, its text at the left.
         ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
@@ -727,39 +1432,17 @@ fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, model: &ScenarioMo
                     if rows_ready && let (None, Some((objective, task))) = (entry.subject, objective)
                         && response.clicked()
                     {
-                        show_objective = Some((entry.source, objective, task));
+                        actions.show_objective = Some((entry.source, objective, task));
                     }
                     if rows_ready && let Some(subject) = entry.subject {
                         if response.double_clicked() {
-                            clicked = Some((subject, ui.input(|input| input.modifiers), true));
+                            actions.clicked = Some((subject, ui.input(|input| input.modifiers), true));
                         } else if response.clicked() {
-                            clicked = Some((subject, ui.input(|input| input.modifiers), false));
+                            actions.clicked = Some((subject, ui.input(|input| input.modifiers), false));
                         }
                         if edit_allowed {
-                            response.context_menu(|ui| {
-                                ui.menu_button("Move to folder", |ui| {
-                                    let Some(tag) = owner_document(root_tag, open, model, entry.source) else {
-                                        if ui.button("Load this layer's folders").clicked() {
-                                            hold = Some(entry.source);
-                                        }
-                                        return;
-                                    };
-                                    let folder_menu = state.folder_tools.folders_of(generation, entry.source, tag.root());
-                                    if ui.button("(root)").clicked() {
-                                        move_to = Some((subject, None));
-                                        close_menu(ui);
-                                    }
-                                    for folder in folder_menu.iter() {
-                                        if ui.button(&folder.path).clicked() {
-                                            move_to = Some((subject, Some(folder.index)));
-                                            close_menu(ui);
-                                        }
-                                    }
-                                    if folder_menu.is_empty() {
-                                        ui.label(egui::RichText::new("No folders: add one with Folders on.").weak());
-                                    }
-                                });
-                            });
+                            let menu = FolderMenu { root: root_tag, open, model, generation };
+                            move_to_folder_menu(&response, &menu, &mut state.folder_tools, entry.source, subject, &mut actions);
                         }
                     }
                 }
@@ -767,6 +1450,23 @@ fn draw_instances(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, model: &ScenarioMo
         }
         });
     });
+    apply_row_actions(cx, model, state, &actions);
+}
+
+/// What a list's rows asked for as they drew.
+#[derive(Clone, Copy, Default)]
+struct RowActions {
+    clicked: Option<(SubjectRef, egui::Modifiers, bool)>,
+    show_objective: Option<(PlacementSource, usize, Option<usize>)>,
+    hold: Option<PlacementSource>,
+    move_to: Option<(SubjectRef, Option<usize>)>,
+}
+
+/// A list's row clicks and Move to folder picks, after it drew.
+fn apply_row_actions(cx: &mut CardCx<'_, '_>, model: &ScenarioModel, state: &mut HierarchyState, actions: &RowActions) {
+    let RowActions { clicked, show_objective, hold, move_to } = *actions;
+    let open = cx.edit.as_ref().and_then(|edit| edit.open_tags);
+    let root_tag: &TagFile = cx.page.tag;
     if let Some((source, objective, task)) = show_objective {
         if source.is_scenario() {
             super::ai_objectives::show(cx.tab, objective, task);
@@ -1100,6 +1800,9 @@ struct FolderTools {
     confirm: Option<(usize, usize, usize)>,
     owner: Option<(PlacementSource, TagKey, u64)>,
     folders: HashMap<PlacementSource, (u64, Arc<[FolderInfo]>)>,
+    /// The layer a single-list folder menu asked about, until its name or
+    /// answer is given.
+    pinned: Option<PlacementSource>,
 }
 
 impl FolderTools {
@@ -1118,6 +1821,18 @@ impl FolderTools {
 enum Naming {
     New,
     Rename,
+}
+
+/// The folder of `source`'s document that `member` is in, as its own folder
+/// field says.
+fn member_folder(root: TagStruct<'_>, model: &ScenarioModel, source: PlacementSource, member: SubjectRef) -> Option<usize> {
+    let target = root.field(FOLDERS_BLOCK)?.as_block()?.definition().name();
+    let (block_path, index) = selected_elements(root, model, source, &[member]).pop()?;
+    let element_path = format!("{block_path}[{index}]");
+    let element = root.field_path(&block_path)?.as_block()?.element(index)?;
+    let field_path = element_folder_field(element, &element_path, target)?;
+    let value = root.field_path(&field_path)?.value()?.block_index()?;
+    usize::try_from(value).ok()
 }
 
 /// Resolve only subjects owned by the document containing the destination folder.
@@ -1166,18 +1881,42 @@ fn submit(cx: &mut CardCx<'_, '_>, source: PlacementSource, label: &'static str,
 /// (under it), Rename, Delete (asks: move its contents up, or delete them
 /// too), and Move the selection into it. Buttons only: nothing needs a
 /// wheel or a middle button.
-fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, model: &ScenarioModel, generation: u64, tools: &mut FolderTools) {
-    let source = if GameSet::H4.contains(model.game) {
+///
+/// Without `toolbar`, only a name or a delete's answer while one is asked
+/// for (the single list's folder menus ask for them).
+fn draw_folder_tools(
+    ui: &mut egui::Ui,
+    cx: &mut CardCx<'_, '_>,
+    model: &ScenarioModel,
+    generation: u64,
+    tools: &mut FolderTools,
+    hidden_folders: &mut BTreeSet<String>,
+    toolbar: bool,
+) {
+    if toolbar || (tools.naming.is_none() && tools.confirm.is_none()) {
+        tools.pinned = None;
+    }
+    if !toolbar && tools.naming.is_none() && tools.confirm.is_none() {
+        return;
+    }
+    let source = if let Some(source) = tools.pinned {
+        source
+    } else if GameSet::H4.contains(model.game) {
         cx.tab.editor.active_layer
     } else {
         cx.tab.editor.selection.anchor().and_then(|subject| target_of(model, &subject)).map_or(PlacementSource::Scenario, |target| target.source)
     };
     let owner = (source, model.layer(source).key.clone(), generation);
     if tools.owner.as_ref() != Some(&owner) {
+        // Another layer, or its folders changed under the prompt: a
+        // folder index picked before may name another folder now.
         tools.owner = Some(owner);
         tools.picked = None;
         tools.naming = None;
         tools.confirm = None;
+        if tools.pinned.take().is_some() {
+            return;
+        }
     }
     let Some(tag) = owner_document(cx.page.tag, cx.edit.as_ref().and_then(|edit| edit.open_tags), model, source) else {
         if ui.add_enabled(cx.edit.is_some(), egui::Button::new("Load this layer's folders")).clicked() {
@@ -1197,6 +1936,7 @@ fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, model: &Scenari
     let structural = card_refusal(cx, &[], true);
     let values = card_refusal(cx, &[], false);
     let picked_path = tools.picked.and_then(|i| folders.get(i)).map_or("(root)".to_owned(), |folder| folder.path.clone());
+    if toolbar {
     ui.horizontal(|ui| {
         ui.label("Folder");
         ValueComboBox::from_id_salt(("scenario-hierarchy-folder", cx.page.key)).selected_text(picked_path.clone()).width(ui.available_width() - 4.0).show_ui(ui, |ui| {
@@ -1214,7 +1954,7 @@ fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, model: &Scenari
     });
     let tip = |what: &str, why: &Option<String>| why.as_ref().map_or_else(|| what.to_owned(), |why| format!("{what}: refused, {why}"));
     ui.horizontal(|ui| {
-        if icon_button(ui, ButtonIcon::Add, &tip("New folder under the picked one", &structural), structural.is_none(), text_dark()).clicked() {
+        if icon_button(ui, ButtonIcon::NewFolder, &tip("New folder under the picked one", &structural), structural.is_none(), text_dark()).clicked() {
             tools.naming = Some(Naming::New);
             tools.text.clear();
         }
@@ -1241,6 +1981,7 @@ fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, model: &Scenari
             }
         }
     });
+    }
     if let Some(naming) = tools.naming {
         ui.horizontal(|ui| {
             let hint = if naming == Naming::New { "New folder's name" } else { "Folder's new name" };
@@ -1255,6 +1996,21 @@ fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, model: &Scenari
                 match result {
                     Ok((label, ops)) => {
                         if submit(cx, source, label, ops, &format!("\"{}\"", tools.text.trim())) {
+                            // A folder hidden in the view stays hidden renamed,
+                            // and so do the folders under it; a new folder
+                            // shows, whatever was hidden by its name before.
+                            let picked = tools.picked.and_then(|index| folders.get(index));
+                            let under = |parent: Option<&FolderInfo>| {
+                                parent.map_or_else(|| tools.text.trim().to_owned(), |parent| format!("{}/{}", parent.path, tools.text.trim()))
+                            };
+                            match (naming, picked) {
+                                (Naming::Rename, Some(folder)) => {
+                                    let to = under(folder.parent.and_then(|parent| folders.get(parent)));
+                                    rename_hidden_folders(hidden_folders, &folder.path, &to);
+                                }
+                                (Naming::New, parent) => forget_hidden_folders(hidden_folders, &under(parent)),
+                                (Naming::Rename, None) => {}
+                            }
                             tools.naming = None;
                         }
                     }
@@ -1287,6 +2043,7 @@ fn draw_folder_tools(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, model: &Scenari
                     Ok(ops) => {
                         if submit(cx, source, "Delete folder", ops, &format!("{name} ({mode:?})")) {
                             tools.picked = None;
+                            forget_hidden_folders(hidden_folders, &name);
                             if mode == FolderDelete::DeleteContents && elements > 0 {
                                 // Its elements went: the selection would
                                 // name the elements that moved into their
@@ -1630,6 +2387,38 @@ mod tests {
 
     fn paths(tag: &TagFile) -> Vec<String> {
         document_folders(tag.root()).into_iter().map(|folder| folder.path).collect()
+    }
+
+    #[test]
+    fn hidden_folders_follow_their_folder() {
+        let folder = |name: &str, parent| EditorFolder { name: name.to_owned(), parent };
+        let mut hidden = BTreeSet::from(["outer/inner".to_owned()]);
+        let before = [folder("outer", None), folder("spare", None), folder("inner", Some(0))];
+        assert_eq!(hidden_folder_indices(&before, &hidden), [2].into());
+        // "spare" deleted: "inner" is now index 1, and still the hidden one.
+        let after = [folder("outer", None), folder("inner", Some(0))];
+        assert_eq!(hidden_folder_indices(&after, &hidden), [1].into());
+        // Renaming its parent keeps it hidden; another folder starting with
+        // the same letters isn't touched.
+        hidden.insert("outermost".to_owned());
+        rename_hidden_folders(&mut hidden, "outer", "shell");
+        assert_eq!(hidden, BTreeSet::from(["shell/inner".to_owned(), "outermost".to_owned()]));
+    }
+
+    /// A hidden path left over once its folder is gone (deleted, or its
+    /// rename undone) hides no folder that later takes the name; control:
+    /// a hidden folder renamed still drops a stale path at its new name.
+    #[test]
+    fn a_stale_hidden_folder_hides_no_new_folder() {
+        let mut hidden = BTreeSet::from(["cover".to_owned(), "cover/inner".to_owned(), "covered".to_owned()]);
+        // Deleted: it and the folders under it forgotten, not its neighbour.
+        forget_hidden_folders(&mut hidden, "cover");
+        assert_eq!(hidden, BTreeSet::from(["covered".to_owned()]));
+        // Undo left "crates" hidden; a hidden folder renamed to it now.
+        hidden.insert("crates/old".to_owned());
+        hidden.insert("props".to_owned());
+        rename_hidden_folders(&mut hidden, "props", "crates");
+        assert_eq!(hidden, BTreeSet::from(["covered".to_owned(), "crates".to_owned()]));
     }
 
     #[test]

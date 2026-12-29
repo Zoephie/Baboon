@@ -8,9 +8,9 @@ use super::bitmap_paint::paint_page_image;
 use super::bitmap_state::{BitmapPageAnswer, BitmapPageJob, LevelPrint, PageImage, PageImageHandle};
 use crate::app::ui_kit::wheel::{combo_box_with_wheel_step, combo_popup_just_opened, combo_scroll_next_index, viewport_wheel_zoom};
 use super::bitmap_sprites::{
-    SpriteCanvas, apply_selection, draw_sequence_sidebar, draw_sprite_view_options, frame_rect,
+    SpriteCanvas, apply_selection, draw_sequence_panes, draw_sprite_view_options, frame_rect,
     paint_image_registration, paint_sprite_overlay, pan_to, playback_selection, selected_sprite,
-    selection_rect, selection_summary, split_bitmap_page, tag_sequences,
+    selection_rect, selection_summary, tag_sequences,
 };
 use crate::app::documents::changes::ChangeBatch;
 use crate::app::model_preview::next::host::state::host;
@@ -648,10 +648,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
     // frame playback is on, which does not.
     let mut picked = SpritePick::Keep;
     let played = sprites.and_then(|definition| playback_selection(ui, preview, definition));
-    let page = sprites.map(|_| split_bitmap_page(ui, preview));
-    if let (Some(definition), Some((_, sidebar))) = (sprites, page) {
-        draw_sequence_sidebar(ui, sidebar, preview, definition, &mut picked);
-    }
+    let page = sprites.map(|definition| draw_sequence_panes(ui, preview, definition, &mut picked));
     let canvas = sprites.map(|definition| SpriteCanvas {
         definition,
         image: preview.decoded_for.map_or(preview.image_index, |(image, _)| image),
@@ -707,7 +704,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
         );
     };
     match page {
-        Some((main, _)) => crate::app::ui_kit::dock::in_rect(ui, main, "bitmap_preview_canvas_card", |ui| {
+        Some(main) => crate::app::ui_kit::dock::in_rect(ui, main, "bitmap_preview_canvas_card", |ui| {
             draw_section(ui, preview)
         }),
         None => draw_section(ui, preview),
@@ -882,12 +879,7 @@ fn draw_bitmap_selection_controls(
 }
 
 fn draw_bitmap_header_separator(ui: &mut Ui) {
-    let (separator_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, BUTTON_HEIGHT), Sense::hover());
-    ui.painter().vline(
-        separator_rect.center().x,
-        separator_rect.y_range(),
-        Stroke::new(1.0_f32, foundation_group_edge()),
-    );
+    crate::app::ui_kit::toolbar_divider(ui);
 }
 
 fn draw_bitmap_index_control(
@@ -1110,7 +1102,7 @@ fn draw_bitmap_camera_menu(ui: &mut Ui, preview: &mut BitmapPreviewState, has_se
     const ZOOM_SETTINGS_WIDTH: f32 = 240.0;
     right_aligned_icon_text_dropdown_button(
         ui,
-        ButtonIcon::Find,
+        ButtonIcon::Zoom,
         &label,
         ZOOM_SETTINGS_WIDTH,
         |ui| {

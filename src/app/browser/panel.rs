@@ -1581,7 +1581,7 @@ fn draw_folder_browser_controls(
                     *action = Some(BrowserAction::NewTagInFolder { folder_rel: folder_rel.clone() });
                     close_menu(ui);
                 }
-                if icon_text_button(ui, ButtonIcon::FolderOpen, "New Folder...", true).clicked() {
+                if icon_text_button(ui, ButtonIcon::NewFolder, "New Folder...", true).clicked() {
                     *action = Some(BrowserAction::NewContainerFolder { parent_rel: folder_rel });
                     close_menu(ui);
                 }

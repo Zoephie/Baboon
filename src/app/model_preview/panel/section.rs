@@ -6,6 +6,7 @@ use crate::app::ui_kit::style::{
     bold_font, foundation_block_text, foundation_group_bg, foundation_group_edge,
     foundation_section_bar,
 };
+use crate::app::ui_kit::pane_grid::Side;
 use super::layout::{PREVIEW_HEADER_HEIGHT, PanelRects};
 use eframe::egui;
 use eframe::egui::{RichText, Sense, Stroke, Ui, Vec2};
@@ -50,9 +51,13 @@ pub(in crate::app::model_preview) fn draw_model_preview_loading_shells(
     ui: &mut Ui,
     rects: &PanelRects,
 ) {
-    in_rect(ui, rects.setup, "model_setup_loading", |ui| {
-        draw_loading_section_body(ui, rects.setup.height());
-    });
+    for side in [Side::Left, Side::Right] {
+        if let Some(column) = rects.setup.column(side) {
+            in_rect(ui, column.rect, &format!("model_setup_loading_{side:?}"), |ui| {
+                draw_loading_section_body(ui, column.rect.height());
+            });
+        }
+    }
     let chrome = PREVIEW_HEADER_HEIGHT + animation_extra_header_height(rects.animation.width()) + 16.0;
     let body = (rects.animation.height() - chrome).max(1.0);
     in_rect(ui, rects.animation, "model_animation_loading", |ui| {

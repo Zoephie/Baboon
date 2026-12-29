@@ -247,7 +247,13 @@ fn draw_box(
                     .fill(foundation_group_bg())
                     .corner_radius(foundation_body_rounding())
                     .inner_margin(foundation_body_margin())
-                    .show(ui, |ui| (contents.borrow_mut())(ui, BoxPart::Body));
+                    .show(ui, |ui| {
+                        // Across the whole card, however narrow its
+                        // contents: the fill stopping where they do left a
+                        // band of the card's own colour beside them.
+                        ui.set_min_width(ui.available_width());
+                        (contents.borrow_mut())(ui, BoxPart::Body)
+                    });
             })
     });
     finish_foundation_container_spacing(ui, header.response.rect);
@@ -334,8 +340,14 @@ pub(super) fn draw_foundation_collapsing_header_inner(
     let sizes_id = id.with("header_control_sizes");
     let (trailing_width, controls_width, wrapped_height) =
         ui.data(|data| data.get_temp::<(f32, f32, f32)>(sizes_id)).unwrap_or_default();
-    let title_width = ICON_BUTTON_SIZE.x + HEADER_TITLE_GAP
-        + ui.painter().layout_no_wrap(title.to_owned(), bold_font(12.5), foundation_block_text()).size().x;
+    // A header with no title is a toolbar: its controls start at the left.
+    let untitled = title.is_empty();
+    let title_width = if untitled {
+        0.0
+    } else {
+        ICON_BUTTON_SIZE.x + HEADER_TITLE_GAP
+            + ui.painter().layout_no_wrap(title.to_owned(), bold_font(12.5), foundation_block_text()).size().x
+    };
     let inner_width = row_width - 2.0 * header_inset.x;
     let wrapped = header_controls.is_some() && controls_width > 0.0
         && title_width + 16.0 + controls_width + 8.0 + trailing_width > inner_width;
@@ -365,6 +377,8 @@ pub(super) fn draw_foundation_collapsing_header_inner(
             let top = first_row.bottom() + HEADER_ROW_GAP;
             egui::Rect::from_min_max(egui::pos2(first_row.left(), top),
                 egui::pos2(first_row.right(), top + BUTTON_HEIGHT))
+        } else if untitled {
+            egui::Rect::from_min_max(first_row.min, egui::pos2(trailing_left, first_row.bottom()))
         } else {
             let left = (trailing_left - controls_width).max(first_row.left() + title_width + 16.0);
             egui::Rect::from_min_max(egui::pos2(left.min(trailing_left), first_row.top()),

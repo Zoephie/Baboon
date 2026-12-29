@@ -381,6 +381,12 @@ pub(in crate::app) struct BitmapPreviewState {
     pub(in crate::app) refresh: Option<bool>,
     /// Refresh Bitmap was clicked: the pane reads the tag from disk again.
     pub(in crate::app) refresh_clicked: bool,
+    /// Where the Sequences tab is, on a bitmap with sequences
+    /// (`ui_kit::pane_grid`), the saved layout it shows, and one picked, laid
+    /// out when the panes next draw.
+    pub(in crate::app) panes: crate::app::ui_kit::pane_grid::GridState,
+    pub(in crate::app) layout_pick: crate::app::ui_kit::pane_layouts::LayoutPick,
+    pub(in crate::app) pending_layout: Option<crate::app::ui_kit::pane_layouts::LayoutChange>,
 }
 
 /// Which block a selection is in.
@@ -448,6 +454,9 @@ impl Default for BitmapPreviewState {
             scroll_to_selection: false,
             refresh: None,
             refresh_clicked: false,
+            panes: super::bitmap_sprites::new_sequence_grid(),
+            layout_pick: Default::default(),
+            pending_layout: None,
         }
     }
 }

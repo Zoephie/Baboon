@@ -42,7 +42,6 @@ const fn card(id: &'static str, title: &'static str, body: super::cards::ObjectC
         title,
         icon: ButtonIcon::Model,
         games: EVERY_GAME,
-        default_open: true,
         needs_level: false,
         header: None,
         body,

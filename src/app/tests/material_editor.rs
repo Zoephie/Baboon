@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::model_preview::state::{ModelPreviewState, PreviewTab};
+use crate::app::ui_kit::pane_grid::Side;
 use crate::app::tests::typed_edits::press_key;
 use blam_tags::{OpenTag, TagKey};
 
@@ -33,8 +34,7 @@ fn the_material_editor_is_always_simplified() {
     let shader = kit.key("shaders\\smoke.shader");
     show_object_page(&mut h, &model, ModelPreviewState::loaded_with_shaders_for_test(&model, &[(b"rmsh", "shaders\\smoke")]));
     h.idle(4);
-    h.toggle("Materials");
-    h.idle(4);
+    h.pick_setup_tab("materials");
     h.click("None", 0);
     h.idle(4);
     let smoke = h.painted_rects.iter().filter(|(text, _)| text.trim() == "smoke").map(|(_, rect)| *rect).next_back().unwrap();
@@ -47,11 +47,94 @@ fn the_material_editor_is_always_simplified() {
     assert!(h.app.model.prefs.shader_grid_classic, "the shader pages keep Classic");
 }
 
-/// The Material Editor is the sidebar's Materials card, after
-/// Permutations and before Weapons, closed at first. Opened, it shows its
-/// dropdown alone, on "None", holding nothing; a material picked, it
-/// opens that shader as a document of its own, with no tab, held for the
-/// preview, and draws it; closed, it lets go of it.
+/// Clicking the sidebar's strip shows that tab's cards alone; its top
+/// button folds the sidebar away, and clicking a tab while folded opens it.
+#[test]
+fn clicking_the_sidebars_strip_changes_folds_and_opens_it() {
+    let mut h = Harness::new();
+    let (_kit, model) = switch_card(&mut h, "sidebar_strip", "objects\\smoke.render_model", &[(b"rmsh", "shaders\\smoke")]);
+    let id = h.app.model.kits[h.app.model.active].id;
+    h.idle(4);
+    let shows = |h: &Harness, card: &str| h.painted.iter().any(|text| text.trim() == card);
+    let folded = |h: &Harness| crate::app::model_preview::setup_folded(&h.app.views[id].caches.model_previews[&model].object, Side::Right);
+    h.click_rail("Object");
+    assert!(shows(&h, "Permutations") && !shows(&h, "Materials"), "{:?}", h.painted);
+    h.click_rail("Materials");
+    assert!(shows(&h, "Materials") && !shows(&h, "Permutations"), "{:?}", h.painted);
+    h.click_rail("Hide the sidebar");
+    assert!(folded(&h) && !shows(&h, "Materials"), "{:?}", h.painted);
+    // Folded, a tab slides out over the view, and the side stays folded.
+    h.click_rail("Object");
+    h.idle(30);
+    assert!(folded(&h) && shows(&h, "Permutations"), "{:?}", h.painted);
+    // The fold button opens the side for good, on the tab that was out.
+    h.click_rail("Show the sidebar");
+    h.idle(30);
+    assert!(!folded(&h) && shows(&h, "Permutations") && !shows(&h, "Materials"), "{:?}", h.painted);
+}
+
+/// A setup tab dragged to the viewport's left edge gets a side of its own
+/// there, beside the one it left, both showing at once; the saved width
+/// stays the right side's. A shader picked there widens the left side, and
+/// folding it away lets the shader go. Reset layout puts the tab back.
+#[test]
+fn a_setup_tab_drags_to_a_left_side_and_back() {
+    let mut h = Harness::new();
+    let (_kit, model) = switch_card(&mut h, "setup_left_side", "objects\\smoke.render_model", &[(b"rmsh", "shaders\\smoke")]);
+    h.app.model.prefs.viewport.setup_width = crate::app::model_preview::DEFAULT_MODEL_SETUP_WIDTH;
+    let id = h.app.model.kits[h.app.model.active].id;
+    h.idle(4);
+    let title = |h: &Harness, card: &str| h.painted_rects.iter().find(|(text, _)| text.trim() == card).map(|(_, rect)| *rect);
+    let tab = |h: &Harness, tip: &str| {
+        let id = crate::app::ui_kit::dock::rail_button_id(tip);
+        h.ctx.data(|data| data.get_temp::<egui::Rect>(id)).unwrap_or_else(|| panic!("no {tip:?} on the strip")).center()
+    };
+    let editing = |h: &Harness| h.app.views[id].caches.model_previews[&model].object.material_editor.is_some();
+    assert!(title(&h, "Permutations").is_none(), "Materials' pane shows it alone");
+    let viewport = h.painted_rects.iter().find(|(text, _)| text.trim() == "Refresh Model").map(|(_, rect)| *rect).expect("the header");
+
+    let from = tab(&h, "Materials");
+    let width = h.app.model.prefs.viewport.setup_width;
+    // The viewport's left edge: past the folders beside the page.
+    let left = h.painted_rects.iter().find(|(text, _)| text.trim() == "Animation Player").map(|(_, rect)| rect.left()).expect("the player");
+    h.drag(from, egui::vec2(left + 20.0 - from.x, 300.0));
+    let (materials, permutations) = (title(&h, "Materials").expect("on the left"), title(&h, "Permutations").expect("on the right"));
+    assert!(materials.right() < permutations.left(), "{materials:?} left of {permutations:?}");
+    assert!(materials.left() < viewport.left(), "{materials:?} left of the viewport");
+    assert!(editing(&h), "still open");
+    assert_eq!(h.app.model.prefs.viewport.setup_width, width, "the right side's width is kept");
+
+    // Folding the right side leaves the left as it is, and its own folds it.
+    let folded = |h: &Harness, side| crate::app::model_preview::setup_folded(&h.app.views[id].caches.model_previews[&model].object, side);
+    // Its strip's own top button, level with its card's title: both sides'
+    // have the same name.
+    h.click_at(egui::pos2(tab(&h, "Materials").x, materials.center().y - 2.0));
+    // Once it has slid shut.
+    h.idle(30);
+    assert!(folded(&h, Side::Left) && !folded(&h, Side::Right));
+    assert!(!editing(&h), "put away with its side");
+    // Its fold button opens it again (a tab on its strip would only slide
+    // out over the view).
+    h.click_at(egui::pos2(tab(&h, "Materials").x, materials.center().y - 2.0));
+    h.idle(30);
+    assert!(!folded(&h, Side::Left) && editing(&h), "opened again");
+
+    let at = tab(&h, "Materials");
+    h.frame(vec![pointer_at(at)]);
+    for pressed in [true, false] {
+        h.frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE }]);
+    }
+    h.idle(4);
+    h.click("Reset layout", 0);
+    h.idle(4);
+    assert!(title(&h, "Permutations").is_some() && title(&h, "Materials").is_none(), "one pane again: {:?}", h.painted);
+}
+
+/// The Material Editor is the sidebar's Materials card, on a tab of its
+/// own after Permutations', closed at first. Shown, it shows its dropdown
+/// alone, on "None", holding nothing; a material picked, it opens that
+/// shader as a document of its own, with no tab, held for the preview, and
+/// draws it; another tab shown, it lets go of it.
 #[test]
 fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     let mut h = Harness::new();
@@ -66,14 +149,13 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     let rect = |h: &Harness, needle: &str| {
         h.painted_rects.iter().find(|(text, _)| text.trim() == needle).map(|(_, rect)| *rect)
     };
-    let card = rect(&h, "Materials").expect("the Materials card");
-    let permutations = rect(&h, "Permutations").expect("Permutations");
-    assert!(card.top() > permutations.top(), "after Permutations: {card:?} {permutations:?}");
-    assert!(!h.painted_contains("Material Editor"), "no header button");
+    assert!(rect(&h, "Permutations").is_some(), "Permutations' tab first");
+    assert!(rect(&h, "Materials").is_none(), "Materials on a tab of its own: {:?}", h.painted);
     assert!(page(&h, &model).object.material_editor.is_none(), "closed at first");
 
-    h.toggle("Materials");
-    h.idle(4);
+    h.pick_setup_tab("materials");
+    assert!(rect(&h, "Materials").is_some(), "the Materials card");
+    assert!(!h.painted_contains("Material Editor"), "no header button");
     assert!(page(&h, &model).object.material_editor.is_some(), "opened");
     assert!(h.painted.iter().any(|text| text.trim() == "None"), "on None: {:?}", h.painted);
     assert!(!h.app.model.kits[0].parsed_tags.contains_key(&shader), "None holds nothing");
@@ -105,14 +187,13 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     h.idle(4);
     assert_eq!(hovered(&h), None, "unlit away from it");
 
-    // Closed from its header, its clean shader goes.
-    h.toggle("Materials");
-    h.idle(4);
+    // Another tab shown, its clean shader goes.
+    h.pick_setup_tab("object");
     assert!(!h.app.model.kits[0].parsed_tags.contains_key(&shader), "let go");
     assert!(h.app.model.kits[0].held_documents.is_empty());
 
-    // Opened again, it shows the shader it showed, not None.
-    h.toggle("Materials");
+    // Shown again, it shows the shader it showed, not None.
+    h.pick_setup_tab("materials");
     frames_until(&mut h, "the shader to open again", |h| h.app.model.kits[0].parsed_tags.contains_key(&shader));
     h.idle(4);
     let selected = page(&h, &model).object.material_editor.as_ref().and_then(|editor| editor.selected.clone());
@@ -723,4 +804,117 @@ fn an_edit_in_the_material_editor_loads_no_model() {
     h.idle(4);
     assert!(page(&h, &model).object.job.is_none(), "no load of the model");
     assert_eq!(shown_load(&h, &model), before);
+}
+
+/// A Model Preview showing a saved layout keeps that layout's right-side
+/// width when another tab's resizing changes the shared width, and leaves
+/// the shared width alone; control: on Standard it follows the shared one.
+#[test]
+fn a_saved_layout_keeps_its_own_right_width() {
+    let mut h = Harness::new();
+    let kit = crate::app::loose_fixture::LooseKit::new("model_layout_width", "halo3_mcc");
+    kit.write_mcc("objects\\smoke", "render_model", |_| {});
+    kit.install(&mut h.app);
+    let model = kit.open(&mut h.app, "objects\\smoke.render_model");
+    let id = h.app.model.kits[h.app.model.active].id;
+    h.app.model.prefs.viewport.setup_width = crate::app::model_preview::DEFAULT_MODEL_SETUP_WIDTH;
+    let state = crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test(&model, &[(b"rmsh", "shaders\\smoke")]);
+    show_object_page(&mut h, &model, state);
+    h.idle(4);
+    let right = |h: &Harness| h.app.views[id].caches.model_previews[&model].object.sidebar.grid.width(Side::Right);
+    let shared = h.app.model.prefs.viewport.setup_width;
+    let saved_width = right(&h);
+
+    h.click("Standard", 0);
+    h.click("Save as New Layout\u{2026}", 0);
+    h.frame(vec![egui::Event::Text("Mine".to_owned())]);
+    h.click("Save", 0);
+    h.idle(4);
+    // Another tab widened the shared width.
+    h.app.model.prefs.viewport.setup_width = shared + 60.0;
+    h.idle(4);
+    assert_eq!(right(&h), saved_width, "the layout's own width");
+    assert_eq!(h.app.model.prefs.viewport.setup_width, shared + 60.0, "the shared width left alone");
+    assert!(h.painted.iter().any(|text| text.trim() == "Mine"), "unchanged: {:?}", h.painted);
+
+    h.click("Mine", 0);
+    h.click("Standard", 0);
+    h.idle(4);
+    assert_eq!(right(&h), shared + 60.0 + crate::app::ui_kit::dock::TAB_RAIL_WIDTH, "Standard follows the shared width");
+}
+
+/// Textured shading reads none of a Halo 3 model's shader tags, but the
+/// Materials tab stays: it says to switch to Game Shaders, and its button
+/// does, for the page and the shading new pages open with. With
+/// `BLAM_TEST_H3EK` naming the kit's tags.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn the_materials_tab_offers_game_shaders_while_textured() {
+    let root = crate::core::test_kits::kit_tags(GameId::Halo3);
+    let folder = "objects/vehicles/warthog";
+    if !root.join(folder).exists() {
+        return crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &root.join(folder));
+    }
+    if super::shots::wgpu_render_state().is_none() {
+        eprintln!("skip: no wgpu adapter");
+        return;
+    }
+    let mut h = Harness::shooting();
+    h.frame(Vec::new());
+    let entries = super::shots::install_kit_subtree(&mut h, &root, GameId::Halo3, folder);
+    let key = super::shots::open_model_page(&mut h, &entries, &format!("{folder}/warthog.model"));
+    assert!(!page(&h, &key).object.game_shaders, "the page opens textured");
+    h.pick_setup_tab("materials");
+    assert!(h.painted.iter().any(|text| text == "Use Game Shaders"), "the tab offers Game Shaders: {:?}", h.painted);
+    h.click("Use Game Shaders", 0);
+    h.idle(4);
+    assert!(page(&h, &key).object.game_shaders, "the button switches the page to Game Shaders");
+    assert_eq!(h.app.model.prefs.viewport.shading, crate::app::model_preview::state::ModelShading::GameShaders);
+}
+
+/// The Windows menu lists a group's cards under the group's name, as its
+/// tab is named, even with only one of them on the page.
+#[test]
+fn the_windows_menu_heads_a_groups_cards_with_its_name() {
+    let mut h = Harness::new();
+    let (_kit, _model) = switch_card(&mut h, "windows_groups", "objects\\smoke.render_model", &[(b"rmsh", "shaders\\smoke")]);
+    h.idle(4);
+    let count = |h: &Harness, text: &str| h.painted.iter().filter(|painted| *painted == text).count();
+    let (objects, permutations) = (count(&h, "Object"), count(&h, "Permutations"));
+    h.click("Windows", 0);
+    h.idle(2);
+    assert_eq!(count(&h, "Permutations"), permutations + 1, "its row: {:?}", h.painted);
+    assert_eq!(count(&h, "Object"), objects + 1, "under the Object heading, though the render model has no Weapons: {:?}", h.painted);
+}
+
+/// The Model Preview's Windows menu has a checkbox per card the object
+/// has: unticked, the card and its tab go; ticked again, both come back.
+#[test]
+fn the_windows_menu_hides_and_shows_a_card() {
+    let mut h = Harness::new();
+    let (_kit, model) = switch_card(&mut h, "windows_menu", "objects\\smoke.render_model", &[(b"rmsh", "shaders\\smoke")]);
+    let id = h.app.model.kits[h.app.model.active].id;
+    h.idle(4);
+    let hidden = |h: &Harness| h.app.views[id].caches.model_previews[&model].object.sidebar.hidden.contains(&crate::app::model_preview::next::host::sidebar::CardId("materials"));
+    assert!(!hidden(&h), "Materials shows at first");
+
+    h.click("Windows", 0);
+    h.idle(2);
+    // The menu's row: drawn last, over the card's title.
+    let row = h.painted.iter().filter(|text| *text == "Materials").count() - 1;
+    h.click("Materials", row);
+    h.idle(4);
+    assert!(hidden(&h), "unticked, Materials is hidden");
+
+    // The menu stays open for the next row; the hidden card's title is gone,
+    // so its row is the one "Materials" left.
+    if !h.painted.iter().any(|text| text == "Materials") {
+        h.click("Windows", 0);
+        h.idle(2);
+    }
+    // The menu's row: drawn last, over the card's title.
+    let row = h.painted.iter().filter(|text| *text == "Materials").count() - 1;
+    h.click("Materials", row);
+    h.idle(4);
+    assert!(!hidden(&h), "ticked again, Materials shows");
 }

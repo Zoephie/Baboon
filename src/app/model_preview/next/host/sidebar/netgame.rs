@@ -33,7 +33,6 @@ pub const CARD: CardDef = CardDef {
     title: "Netgame / MP",
     icon: ButtonIcon::Markers,
     games: GameSet::ALL,
-    default_open: false,
     needs_level: true,
     header: None,
     body: draw_body,

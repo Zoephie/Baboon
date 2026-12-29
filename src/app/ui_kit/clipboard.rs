@@ -1,4 +1,22 @@
-//! The system clipboard's change counter.
+//! The system clipboard's change counter, and the marching ants round
+//! copied or cut rows.
+
+/// Marching ants round `rect`: copied or cut rows, in the Strings table, a
+/// block's table and the Objectives page alike. They march only while the app
+/// has focus: a copy can stay up indefinitely, and 30 repaints a second behind
+/// another window would keep the app from idling.
+pub(in crate::app) fn paint_clipboard_mark(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    if !rect.is_positive() || !rect.is_finite() {
+        return;
+    }
+    let animate = ctx.input(|input| input.focused);
+    let offset = if animate { ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32) } else { 0.0 };
+    let outline = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
+    painter.extend(egui::Shape::dashed_line_with_offset(&outline, egui::Stroke::new(1.6, color), &[6.0], &[6.0], offset));
+    // A copy mark can stay up indefinitely: decoration's pace, still while
+    // the window is in the background.
+    super::pace::pace(ctx, super::pace::Pace::Decoration);
+}
 
 /// A number the system changes whenever any program writes the clipboard, so a
 /// reader can tell that nothing changed without reading it: `NSPasteboard`'s

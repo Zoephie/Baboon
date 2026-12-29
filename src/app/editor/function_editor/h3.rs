@@ -358,7 +358,7 @@ fn draw_function_type_row(
                 // Basic/constant functions render their output controls without
                 // a graph, so its view settings do not apply to this type.
                 if editor.master_type() != EngineMasterType::Basic {
-                    icon_menu_button(ui, ButtonIcon::Find, "Zoom and grid", |ui| {
+                    icon_menu_button(ui, ButtonIcon::Zoom, "Zoom and grid", |ui| {
                         plain_railed_slider(
                             ui,
                             egui::Slider::new(&mut graph_view.zoom_percent, 50.0..=100.0)

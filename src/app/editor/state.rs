@@ -958,6 +958,8 @@ pub(in crate::app) struct EditOutputs {
     pub(in crate::app) open_request: Option<OpenTagRequest>,
     /// The String Editor's About was pressed.
     pub(in crate::app) string_list_help_requested: bool,
+    /// The AI Objectives page's About was pressed.
+    pub(in crate::app) objectives_help_requested: bool,
     /// A string-list row copy or paste, which the pane turns into a command
     /// against its document after the draw.
     pub(in crate::app) string_row_request: Option<super::string_row_clipboard::RowRequest>,
@@ -976,6 +978,10 @@ pub(in crate::app) struct EditOutputs {
 pub(in crate::app) struct LabelledStep {
     pub(in crate::app) label: &'static str,
     pub(in crate::app) documents: Vec<(TagKey, LayoutStamp, DeferredOps)>,
+    /// Ops for the pane's own document, made in the same step as the others
+    /// (one Undo takes them all back) rather than with the pane's own ops.
+    /// The pane adds them to `documents` with its tag's key and stamp.
+    pub(in crate::app) own: DeferredOps,
 }
 
 /// What a [`FieldEditContext`]'s string-list editor reads and sets. The
@@ -1102,6 +1108,13 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// Shader pages draw the Classic grid, with Default and Override columns,
     /// rather than the Simplified one. The tabs over a shader page set it.
     pub(in crate::app) shader_grid_classic: bool,
+    /// The AI Objectives task rows' density: the task table's View menu
+    /// sets it, saved as a preference.
+    pub(in crate::app) task_density: crate::app::prefs::TaskDensity,
+    /// The task rows spaced apart rather than banded: the View menu's Rows.
+    pub(in crate::app) task_rows_spaced: bool,
+    /// Task rows show their priority numbers: the View menu's checkbox.
+    pub(in crate::app) task_show_priority: bool,
     /// What a string-list editor reads and sets (see [`StringListContext`]).
     pub(in crate::app) string_list: StringListContext,
     pub(in crate::app) buffers: &'a mut EditDrafts,
@@ -1568,6 +1581,9 @@ impl<'a> FieldEditContext<'a> {
             show_block_sizes: false,
             hud_message_usage: Default::default(),
             shader_grid_classic: false,
+            task_density: Default::default(),
+            task_rows_spaced: true,
+            task_show_priority: true,
             string_list: StringListContext::default(),
             document_revision: (0, 0),
             buffers: &mut sinks.buffers,

@@ -469,11 +469,152 @@ fn app_shots_of_the_compare_view() {
     h.shoot(&dir.join("app_compare_nested_blocks.png"));
 }
 
+/// A `BABOON_APP_SHOTS` shot of the AI Objectives page of `BABOON_SHOT_TAG`
+/// (a `.scenario` under `BLAM_TEST_H2EK`'s tags, in `BABOON_SHOT_GAME`'s
+/// kit), as `objectives_{theme}.png`; with `BABOON_SHOT_CLICK` (`x,y`, several
+/// split by `;`), `objectives_{theme}_clicked.png` after them.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_ai_objectives() {
+    let (Some(dir), Ok(root), Ok(tag)) =
+        (std::env::var_os("BABOON_APP_SHOTS"), std::env::var("BLAM_TEST_H2EK"), std::env::var("BABOON_SHOT_TAG"))
+    else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let dir = std::path::PathBuf::from(dir);
+    let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
+    let game = std::env::var("BABOON_SHOT_GAME").map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
+    let dark = std::env::var_os("BABOON_SHOT_DARK").is_some();
+    let theme = if dark { "dark" } else { "light" };
+    let mut h = Harness::shooting().with_theme(dark);
+    // `BABOON_SHOT_SCREEN=<width>x<height>`: a bigger window, to see whole rows.
+    if let Ok(size) = std::env::var("BABOON_SHOT_SCREEN") {
+        let (w, h_) = size.split_once('x').expect("<width>x<height>");
+        h.screen = egui::vec2(w.parse().expect("a width"), h_.parse().expect("a height"));
+    }
+    h.frame(Vec::new());
+    let entries = install_kit_subtree(&mut h, &root, game, &subtree);
+    let key = entry_ending_with(&entries, &tag).key.clone();
+    h.app.select_entry(key, &h.ctx.clone());
+    let started = Instant::now();
+    let mut clicked = false;
+    loop {
+        h.frame(Vec::new());
+        if !clicked && h.painted.iter().any(|text| text.trim() == "AI Objectives") {
+            h.click("AI Objectives", 0);
+            clicked = true;
+        }
+        // `BABOON_SHOT_PAGE_ONLY`: any tag, shot on the page it opens on.
+        if (clicked || std::env::var_os("BABOON_SHOT_PAGE_ONLY").is_some()) && started.elapsed().as_secs() > 3 {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 120, "{tag} never showed: {:?}", h.painted);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.shoot(&dir.join(format!("objectives_{theme}.png")));
+    let Ok(clicks) = std::env::var("BABOON_SHOT_CLICK") else {
+        return;
+    };
+    // `r` before a click makes it a right-click; `h` only moves the pointer
+    // there, to show what hovering does.
+    for click in clicks.split(';') {
+        if let Some(at) = click.trim().strip_prefix('h') {
+            let (x, y) = at.split_once(',').expect("x,y");
+            h.frame(vec![pointer_at(egui::pos2(x.trim().parse().unwrap(), y.trim().parse().unwrap()))]);
+            for _ in 0..3 {
+                h.frame(Vec::new());
+            }
+            continue;
+        }
+        let (button, click) = match click.trim().strip_prefix('r') {
+            Some(rest) => (egui::PointerButton::Secondary, rest),
+            None => (egui::PointerButton::Primary, click),
+        };
+        let (x, y) = click.split_once(',').expect("x,y");
+        let target = egui::pos2(x.trim().parse().unwrap(), y.trim().parse().unwrap());
+        let press = |pressed| egui::Event::PointerButton { pos: target, button, pressed, modifiers: egui::Modifiers::NONE };
+        h.frame(vec![pointer_at(target)]);
+        h.frame(vec![press(true)]);
+        h.frame(vec![press(false)]);
+        for _ in 0..10 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    h.shoot(&dir.join(format!("objectives_{theme}_clicked.png")));
+}
+
+/// `BABOON_APP_SHOTS` shot of the Bitmap Preview of `BABOON_SHOT_TAG` (a
+/// `.bitmap` under `BLAM_TEST_H2EK`'s tags, in `BABOON_SHOT_GAME`'s kit),
+/// as `bitmap_{theme}.png`; with `BABOON_SHOT_DRAG` and `BABOON_SHOT_CLICK`
+/// as the Model Preview's, `bitmap_{theme}_clicked.png` after them.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_a_bitmap_preview() {
+    let (Some(dir), Ok(root), Ok(tag)) =
+        (std::env::var_os("BABOON_APP_SHOTS"), std::env::var("BLAM_TEST_H2EK"), std::env::var("BABOON_SHOT_TAG"))
+    else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let dir = std::path::PathBuf::from(dir);
+    let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
+    let game = std::env::var("BABOON_SHOT_GAME").map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
+    let dark = std::env::var_os("BABOON_SHOT_DARK").is_some();
+    let theme = if dark { "dark" } else { "light" };
+    let mut h = Harness::shooting().with_theme(dark);
+    h.frame(Vec::new());
+    let entries = install_kit_subtree(&mut h, &root, game, &subtree);
+    let key = entry_ending_with(&entries, &tag).key.clone();
+    h.app.select_entry(key, &h.ctx.clone());
+    let started = Instant::now();
+    loop {
+        h.frame(Vec::new());
+        if h.painted.iter().any(|text| text == "Bitmap Preview") && !h.painted.iter().any(|text| text.trim() == "Refresh Bitmap") {
+            h.click("Bitmap Preview", 0);
+        }
+        if h.painted.iter().any(|text| text.trim() == "Refresh Bitmap") {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 60, "{tag} never showed: {:?}", h.painted);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for _ in 0..30 {
+        h.frame(Vec::new());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.shoot(&dir.join(format!("bitmap_{theme}.png")));
+    if let Ok(drags) = std::env::var("BABOON_SHOT_DRAG") {
+        for drag in drags.split(';') {
+            let parts: Vec<f32> = drag.split(',').map(|part| part.trim().parse().unwrap()).collect();
+            h.drag(egui::pos2(parts[0], parts[1]), egui::vec2(parts[2] - parts[0], parts[3] - parts[1]));
+        }
+    }
+    if let Ok(click) = std::env::var("BABOON_SHOT_CLICK") {
+        let (x, y) = click.split_once(',').expect("x,y");
+        let target = egui::pos2(x.trim().parse().unwrap(), y.trim().parse().unwrap());
+        h.frame(vec![pointer_at(target)]);
+        h.frame(vec![primary(target, true)]);
+        h.frame(vec![primary(target, false)]);
+    }
+    for _ in 0..20 {
+        h.frame(Vec::new());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.shoot(&dir.join(format!("bitmap_{theme}_clicked.png")));
+}
+
 /// A screenshot of Halo 2's brute on its Model Preview tab in light
 /// mode, as `model_light.png` in `BABOON_APP_SHOTS`, with
 /// `BLAM_TEST_H2EK` naming the kit's tags. With `BABOON_SHOT_CLICK` as
 /// `x,y`, it then clicks there (the Other menu, say) and saves
 /// `model_light_clicked.png`.
+/// `BABOON_SHOT_DRAG` (`x,y,x,y`, several
+/// split by `;`) drags first, as a setup tab to another pane, and saves
+/// `model_light_dragged.png`.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
@@ -602,17 +743,31 @@ fn app_shots_of_the_model_preview() {
         }
         h.shoot(&dir.join(format!("model_{theme}_clip.png")));
     }
-    let Ok(click) = std::env::var("BABOON_SHOT_CLICK") else {
+    if let Ok(drags) = std::env::var("BABOON_SHOT_DRAG") {
+        for drag in drags.split(';') {
+            let parts: Vec<f32> = drag.split(',').map(|part| part.trim().parse().unwrap()).collect();
+            h.drag(egui::pos2(parts[0], parts[1]), egui::vec2(parts[2] - parts[0], parts[3] - parts[1]));
+        }
+        for _ in 0..20 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.shoot(&dir.join(format!("model_{theme}_dragged.png")));
+    }
+    let Ok(clicks) = std::env::var("BABOON_SHOT_CLICK") else {
         return;
     };
-    let (x, y) = click.split_once(',').expect("x,y");
-    let target = egui::pos2(x.trim().parse().unwrap(), y.trim().parse().unwrap());
-    h.frame(vec![pointer_at(target)]);
-    h.frame(vec![primary(target, true)]);
-    h.frame(vec![primary(target, false)]);
-    for _ in 0..20 {
-        h.frame(Vec::new());
-        std::thread::sleep(Duration::from_millis(10));
+    // `x,y`, or several split by `;`, each let settle.
+    for click in clicks.split(';') {
+        let (x, y) = click.split_once(',').expect("x,y");
+        let target = egui::pos2(x.trim().parse().unwrap(), y.trim().parse().unwrap());
+        h.frame(vec![pointer_at(target)]);
+        h.frame(vec![primary(target, true)]);
+        h.frame(vec![primary(target, false)]);
+        for _ in 0..30 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
     h.shoot(&dir.join(format!("model_{theme}_clicked.png")));
 }
@@ -1744,7 +1899,13 @@ fn distinct_colours(image: &image::RgbaImage, rect: egui::Rect, pixels_per_point
 fn app_on_wgpu_draws_a_scenario() {
     use crate::app::model_preview::next::camera::ViewCamera;
     use crate::app::model_preview::next::host;
-    let root = crate::core::test_kits::kit_tags(GameId::Halo3);
+    // `BABOON_APP_GAME=h2` shoots a Halo 2 kit's level (its kit variable
+    // set), Halo 3's by default.
+    let game = match std::env::var("BABOON_APP_GAME").as_deref() {
+        Ok("h2") => GameId::Halo2,
+        _ => GameId::Halo3,
+    };
+    let root = crate::core::test_kits::kit_tags(game);
     // `BABOON_APP_SCENARIO` (a Halo 3 kit path) shoots another level the
     // same way, to look at with `BABOON_APP_SHOTS`.
     let wanted = std::env::var("BABOON_APP_SCENARIO").unwrap_or_else(|_| "levels/multi/guardian/guardian.scenario".to_owned());
@@ -1753,7 +1914,7 @@ fn app_on_wgpu_draws_a_scenario() {
         .unwrap_or_else(|_| std::path::Path::new(&wanted).parent().and_then(|p| p.to_str()).unwrap_or("levels").replace('\\', "/"));
     let scenario_leaf = std::path::Path::new(&wanted).file_name().and_then(|n| n.to_str()).unwrap_or("guardian.scenario").to_owned();
     if !scenario.exists() {
-        crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &scenario);
+        crate::core::test_kits::skip_missing(crate::core::test_kits::kit_var(game).unwrap_or("BLAM_TEST_H3EK"), &scenario);
         return;
     }
     let Some(render_state) = wgpu_render_state() else {
@@ -1765,7 +1926,7 @@ fn app_on_wgpu_draws_a_scenario() {
     host::install(&h.ctx, &render_state);
     assert!(host::active(&h.ctx), "the host installs from a render state");
     h.frame(Vec::new());
-    let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, &subtree);
+    let entries = install_kit_subtree(&mut h, &root, game, &subtree);
     println!("{} tags in the subtree", entries.len());
     // Opens the preview of `rel` and waits for it to load; its key.
     let open_preview = |h: &mut Harness, rel: &str| {
@@ -1825,6 +1986,106 @@ fn app_on_wgpu_draws_a_scenario() {
             h.frame(Vec::new());
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+    // The level's own state on its page.
+    fn level_tab<'h>(h: &'h mut Harness, id: crate::app::kits::kit::KitId, key: &str) -> &'h mut host::level_tab::LevelTab {
+        let page = h.app.views[id].caches.model_previews.get_mut(key).expect("the level's page");
+        page.level.as_mut().expect("the level's state")
+    }
+    // `BABOON_APP_MOVE=<tab>:<place>,…` moves tabs in order: `left` or
+    // `right` joins that column's first pane (`view:left`), and a tab's
+    // name goes in a pane of its own under that tab's (`log:properties`).
+    if let Ok(moves) = std::env::var("BABOON_APP_MOVE") {
+        let state = &mut level_tab(&mut h, id, &key).sidebar;
+        for spec in moves.split(',') {
+            use crate::app::ui_kit::pane_grid::{Side, TabDrop};
+            let (tab, place) = spec.split_once(':').expect("tab:place");
+            let into = |side| TabDrop::Into { side, pane: 0, index: usize::MAX };
+            let to = match place {
+                "left" => into(Side::Left),
+                "right" => into(Side::Right),
+                other => {
+                    let (side, pane, _) = state.grid.place(other).expect("a tab with a place");
+                    TabDrop::Split { side, pane, below: true }
+                }
+            };
+            let tab: &'static str = Box::leak(tab.to_owned().into_boxed_str());
+            state.move_tab(host::sidebar::Cards::level(Some(game)), tab, to);
+        }
+        for _ in 0..30 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // `BABOON_APP_NODE=<catalog key>` (`scen` for Scenery) picks that
+    // Hierarchy node, so its elements list under the tree.
+    if let Ok(node) = std::env::var("BABOON_APP_NODE") {
+        let node: &'static str = Box::leak(node.into_boxed_str());
+        let state = &mut level_tab(&mut h, id, &key).hierarchy;
+        state.node = Some(node);
+        // `BABOON_APP_SINGLE=1` lays it out as one list.
+        if std::env::var_os("BABOON_APP_SINGLE").is_some() {
+            state.layout = host::sidebar::hierarchy::HierarchyLayout::Single;
+        }
+        // `BABOON_APP_FOLDERS=1` ticks Group by folder.
+        state.folders = std::env::var_os("BABOON_APP_FOLDERS").is_some();
+        // `BABOON_APP_EXPAND=<key>,…` opens those nodes too (`item,unit`).
+        for key in std::env::var("BABOON_APP_EXPAND").unwrap_or_default().split(',').filter(|key| !key.is_empty()) {
+            state.expanded.insert(Box::leak(key.to_owned().into_boxed_str()));
+        }
+        // `BABOON_APP_SELECT=<n>` selects the node's nth listed element, so
+        // the Properties card shows it, once the listing is built.
+        if let Some(n) = std::env::var("BABOON_APP_SELECT").ok().and_then(|n| n.parse::<usize>().ok()) {
+            let started = Instant::now();
+            let listed = loop {
+                h.frame(Vec::new());
+                if let Some(listed) = level_tab(&mut h, id, &key).hierarchy.listed(node) {
+                    break listed;
+                }
+                assert!(started.elapsed().as_secs() < 60, "the Hierarchy never listed {node}");
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let subject = *listed.get(n).expect("a listed element to select");
+            println!("selected {}", subject.label());
+            // `BABOON_APP_TAB=<tab>` shows that right-pane tab (`properties`).
+            if let Ok(tab) = std::env::var("BABOON_APP_TAB") {
+                let tab: &'static str = Box::leak(tab.into_boxed_str());
+                level_tab(&mut h, id, &key).sidebar.show_tab(host::sidebar::Cards::level(Some(game)), tab, f32::INFINITY);
+            }
+            level_tab(&mut h, id, &key).editor.select(crate::app::model_preview::next::editor::selection::Selection::single(subject));
+        }
+        for _ in 0..30 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // `BABOON_APP_MENU=windows` opens the Windows menu for the shot.
+    if std::env::var("BABOON_APP_MENU").as_deref() == Ok("windows") {
+        h.click("Windows", 0);
+        h.idle(6);
+    }
+    // `BABOON_APP_TAB_MENU=<tab>` right-clicks that tab in its strip
+    // (`view`, `markers`), opening its menu for the shot.
+    if let Ok(tab) = std::env::var("BABOON_APP_TAB_MENU") {
+        // The panel sits inside the tag page, under its header: move the
+        // page's edges by however far the view laid out from it misses the
+        // view drawn.
+        let mut page = h.tag_page_rect(id, &key);
+        let drawn = h.paint_callback_rects()[0];
+        let rects_of = |h: &mut Harness, page| host::panel::page_rects(&mut level_tab(h, id, &key).sidebar, Some(game), page);
+        let guess = rects_of(&mut h, page).view;
+        page.min += drawn.min - guess.min;
+        page.max += drawn.max - guess.max;
+        let rects = rects_of(&mut h, page);
+        assert_eq!(rects.view, drawn, "the panel's page found");
+        let at = [host::sidebar::Side::Left, host::sidebar::Side::Right]
+            .into_iter()
+            .filter_map(|side| rects.sidebar.column(side))
+            .flat_map(|column| &column.panes)
+            .find_map(|pane| Some(pane.tab_rect(pane.tabs.iter().position(|held| held.id == tab)?).center()))
+            .expect("the tab is in a pane");
+        h.press_at(at, egui::PointerButton::Secondary);
+        h.idle(6);
     }
     let rects = h.paint_callback_rects();
     assert_eq!(rects.len(), 1, "one paint callback for the scenario's view");

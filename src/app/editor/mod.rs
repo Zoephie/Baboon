@@ -330,7 +330,7 @@ fn draw_scenario_tabs(
             objectives_page.active = false;
             *active = ModelTagPanelTab::ModelPreview;
         }
-        if view_tab_button(ui, ButtonIcon::Group, "AI Objectives", objectives_page.active).clicked() {
+        if view_tab_button(ui, ButtonIcon::Objectives, "AI Objectives", objectives_page.active).clicked() {
             objectives_page.active = true;
         }
     });

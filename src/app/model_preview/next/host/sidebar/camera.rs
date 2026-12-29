@@ -36,7 +36,6 @@ pub const CARD: CardDef = CardDef {
     title: "Camera",
     icon: ButtonIcon::Camera,
     games: GameSet::ALL,
-    default_open: true,
     needs_level: true,
     header: Some(draw_header),
     body: draw_body,
@@ -333,7 +332,7 @@ fn draw_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>) {
                 close_menu(ui);
             }
         }
-        ToolbarMenu::File | ToolbarMenu::Scenario => {}
+        ToolbarMenu::File | ToolbarMenu::Windows | ToolbarMenu::Scenario => {}
     }
 }
 

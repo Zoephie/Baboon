@@ -30,7 +30,7 @@ pub(in crate::app) use panel::{
 #[cfg(test)]
 pub(in crate::app) use panel::SETUP_PANEL_PADDING;
 #[cfg(test)]
-pub(in crate::app) use panel::snapshot_chevron_id;
+pub(in crate::app) use panel::{setup_folded, show_setup_tab, snapshot_chevron_id};
 #[cfg(test)]
 pub(in crate::app) use state::{DEFAULT_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelShading};
 pub(in crate::app) use state::ModelTagPanelTab;

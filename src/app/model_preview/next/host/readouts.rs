@@ -108,15 +108,25 @@ pub fn draw_status_strip(ui: &mut egui::Ui, rect: egui::Rect, state: &mut Viewpo
         return;
     }
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
     let slider_rect = egui::Rect::from_min_max(egui::pos2((rect.max.x - SLIDER_WIDTH - 6.0).max(rect.min.x), rect.min.y), rect.max);
     let mut multiplier = state.speed.multiplier;
     let response = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(slider_rect.shrink2(egui::vec2(0.0, 2.0))), |ui| {
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(slider_rect.shrink2(egui::vec2(0.0, 2.0)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| {
             ui.spacing_mut().slider_width = SLIDER_WIDTH - 10.0;
-            ui.add(egui::Slider::new(&mut multiplier, SPEED_MIN..=SPEED_MAX).logarithmic(true).show_value(false))
+            // The app's railed slider, as the other previews' footers have.
+            crate::app::ui_kit::railed_slider(
+                ui,
+                egui::Slider::new(&mut multiplier, SPEED_MIN..=SPEED_MAX).logarithmic(true).show_value(false),
+                true,
+                |_| Vec::new(),
+            )
                 .on_hover_text("Camera speed: drag, or tap Shift / press [ and ]")
-        })
+            },
+        )
         .inner;
     if response.changed() {
         state.speed.set_multiplier(multiplier);

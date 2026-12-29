@@ -54,9 +54,8 @@ use crate::core::document::ops::{ObjectiveEdit, ObjectiveOp};
 pub const CARD: CardDef = CardDef {
     id: CARD_AI_OBJECTIVES,
     title: "AI Objectives",
-    icon: ButtonIcon::TableView,
+    icon: ButtonIcon::Objectives,
     games: GameSet::H3_ON,
-    default_open: false,
     // The grid reads the document; the render checks need the level only to draw.
     needs_level: false,
     header: None,
@@ -411,11 +410,11 @@ fn draw_body(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>) {
 
 fn draw_menu(ui: &mut egui::Ui, menu: ToolbarMenu, cx: &mut CardCx<'_, '_>) {
     overlay::card_menu(ui, menu, cx, CARD_AI_OBJECTIVES);
-    if menu == ToolbarMenu::View
-        && GameSet::H3_ON.admits(cx.game())
-        && ui.baboon_checkbox(&mut cx.tab.cards.objectives.open, "AI Objectives window").changed()
-    {
-        close_menu(ui);
+    if menu == ToolbarMenu::Windows && GameSet::H3_ON.admits(cx.game()) {
+        ui.separator();
+        if ui.baboon_checkbox(&mut cx.tab.cards.objectives.open, "AI Objectives window").changed() {
+            close_menu(ui);
+        }
     }
 }
 

@@ -23,7 +23,6 @@ pub(in crate::app) const SIMULATION: ObjectCard = CardDef {
     title: "Simulation",
     icon: ButtonIcon::Play,
     games: EVERY_GAME,
-    default_open: true,
     needs_level: false,
     header: None,
     body: draw,

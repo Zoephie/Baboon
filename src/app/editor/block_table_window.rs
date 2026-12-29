@@ -376,14 +376,7 @@ fn draw_block_table(
                                     rect.max.x = band_right;
                                     // Clear of the window's border at the sides.
                                     let rect = rect.intersect(mark_painter.clip_rect()).shrink2(Vec2::new(3.0, 1.0));
-                                    if rect.is_positive() && rect.is_finite() {
-                                        let offset = ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32);
-                                        mark_painter.extend(egui::Shape::dashed_line_with_offset(
-                                            &[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()],
-                                            Stroke::new(1.6, color), &[6.0], &[6.0], offset));
-                                        // A copy mark can stay up indefinitely.
-                                        pace(ctx, Pace::Decoration);
-                                    }
+                                    crate::app::ui_kit::paint_clipboard_mark(ctx, &mark_painter, rect, color);
                                 }
                                 if response.dnd_hover_payload::<BlockTableDrag>().is_some() {
                                     let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);

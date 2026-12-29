@@ -121,6 +121,11 @@ pub(crate) enum ObjectiveEdit {
     /// Copied tasks of this scenario, appended to the block and placed as
     /// `place` says.
     PasteTasks { place: blam_tags::objectives::PastePlace, copies: CopiedTasks },
+    /// A cut pasted into another objective: `tasks` (whole subtrees) moved
+    /// to objective `to`, appended there and placed as `place` says, then
+    /// deleted here. Every index naming a moved task follows it to `to`, so
+    /// a squad starting in one still starts in it.
+    MoveTasksTo { tasks: Vec<usize>, to: usize, place: blam_tags::objectives::PastePlace },
     /// A new activation script, saved uncompiled as Sapien saves an edit.
     SetActivationScript { task: usize, source: String },
     /// Rebuild a broken tree's links from each task's `parent` and
@@ -163,7 +168,7 @@ impl ObjectiveEdit {
     /// Whether applying it needs the game's index targets: deletes repair
     /// every index into their block, and a paste clears indices past the end.
     pub(crate) fn needs_index_targets(&self) -> bool {
-        matches!(self, Self::DeleteTasks { .. } | Self::DeleteObjective | Self::PasteObjective { .. })
+        matches!(self, Self::DeleteTasks { .. } | Self::MoveTasksTo { .. } | Self::DeleteObjective | Self::PasteObjective { .. })
     }
 }
 

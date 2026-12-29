@@ -38,7 +38,6 @@ pub const CARD: CardDef = CardDef {
     title: "Clusters & structure",
     icon: ButtonIcon::Group,
     games: GameSet::ALL,
-    default_open: false,
     needs_level: true,
     header: None,
     body: draw_body,

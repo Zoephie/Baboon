@@ -17,7 +17,6 @@ pub const CARD: CardDef = CardDef {
     title: "Comments",
     icon: ButtonIcon::Doc,
     games: GameSet::ALL,
-    default_open: false,
     needs_level: true,
     header: None,
     body: draw_body,

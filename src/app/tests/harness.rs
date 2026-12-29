@@ -397,6 +397,19 @@ impl Harness {
         self.idle(4);
     }
 
+    /// Shows the Model Preview sidebar's `tab` on every preview, as its tab
+    /// strip does, and lets the frames after it settle.
+    /// `tab` is a card's id (or a tab group's) of a Halo 3 page.
+    pub(super) fn pick_setup_tab(&mut self, tab: &'static str) {
+        let ids: Vec<_> = self.app.model.kits.iter().map(|kit| kit.id).collect();
+        for id in ids {
+            for state in self.app.views[id].caches.model_previews.values_mut() {
+                crate::app::model_preview::show_setup_tab(&mut state.object, Some(crate::core::game::GameId::Halo3), tab);
+            }
+        }
+        self.idle(4);
+    }
+
     /// Click the chevron of the container titled `title`: its title is a
     /// label, and only the chevron opens and closes it.
     pub(super) fn toggle(&mut self, title: &str) -> Vec<egui::OutputCommand> {

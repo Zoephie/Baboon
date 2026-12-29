@@ -1,7 +1,9 @@
 //! The page the preview tab fills, laid out as Blender lays out its editors.
-//! The Animation Player is docked along the bottom at a fixed height; above
-//! it the viewport takes every point the Model Setup sidebar leaves, and the
-//! sidebar is as wide as its edge was last dragged. A scenario has a page of
+//! The Layout menu runs along the top and the Animation Player is docked
+//! along the bottom at a fixed height; between them the viewport takes every
+//! point the setup's panes leave (`ui_kit::pane_grid`, the level's sidebar
+//! drawn with the object's cards), the right column as wide as its edge was
+//! last dragged. A scenario has a page of
 //! its own (`next::host::panel`), which this one is the way in to.
 
 use std::sync::Arc;
@@ -13,7 +15,11 @@ use eframe::egui;
 use eframe::egui::{Rect, Sense, Ui, Vec2};
 
 use super::animation::{animation_card_height, draw_animation_card};
-use super::cards::{NOTES, OBJECT_REGISTRY, ObjectCardCx, owns_sound};
+use super::cards::{NOTES, OBJECT_REGISTRY, ObjectCardCheck, ObjectCardCx, ObjectCardFn, ObjectCardMenuFn, owns_sound};
+use super::decorators::{
+    DISTANCE as DECORATOR_DISTANCE, LAYOUT as DECORATOR_LAYOUT, LIGHTING as DECORATOR_LIGHTING, TYPES as DECORATOR_TYPES, WIND as DECORATOR_WIND,
+};
+use super::functions::MATERIALS;
 use super::section::{
     MODEL_PREVIEW_SECTION_GAP, MODEL_PREVIEW_STATS_FOOTER_HEIGHT, MODEL_PREVIEW_TITLE, ModelPreviewSectionPart,
     draw_model_preview_loading_shells, draw_model_preview_section, section_title,
@@ -30,19 +36,22 @@ use crate::app::editor::{FieldEditContext, is_previewable_geometry_group_for_gam
 use crate::app::kits::kit::KitId;
 use crate::app::model_preview::frame::object_feed::note_mesh;
 use crate::app::model_preview::next::host::panel::{draw_panel, is_scenario};
+use crate::app::ui_kit::dock::RailIcon;
 use crate::app::model_preview::next::host::present::draw_failure;
-use crate::app::model_preview::next::host::sidebar::{self, SidebarLayout, draw_sidebar};
+use crate::app::model_preview::next::host::sidebar::{self, Cards, GridLayout, Side, SidebarSpec, SidebarState, TabGroup, draw_sidebar};
 use crate::app::model_preview::prefs::ViewportPrefs;
 use crate::app::model_preview::state::{
     MAX_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelPreviewState, PreviewHelp, PreviewTab,
 };
-use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button, icon_text_button};
-use crate::app::ui_kit::dock::{SidebarLimits, SidebarSplit, draw_sidebar_resize_handle, in_rect, split_sidebar};
+use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button, icon_text_button, text_dropdown_button};
+use crate::app::ui_kit::dock::{SidebarLimits, TAB_RAIL_WIDTH, in_rect};
+use crate::app::ui_kit::pane_grid::{ColumnSpec, GridSpec};
+use crate::app::ui_kit::pane_layouts::{LayoutKind, draw_in_menu_strip, split_menu_strip};
 use crate::app::ui_kit::style::text_dark;
 use crate::app::{GameId, TagEntry, TagNameIndex};
 use crate::core::document::ContentStamp;
 
-/// The narrowest the viewport is squeezed to by a wide sidebar.
+/// The narrowest the viewport is squeezed to by wide panes.
 pub(in crate::app::model_preview) const MIN_MODEL_VIEWPORT_WIDTH: f32 = 320.0;
 
 /// What a preview's page draws from: the open tag, and its tab.
@@ -113,89 +122,164 @@ fn draw_object_page(ui: &mut Ui, page: Rect, cx: &mut ObjectCardCx<'_, '_>) {
         }
         return;
     }
-    let mut rects = panel_rects(page, setup_width_for(&cx.tab.object, cx.prefs.setup_width));
-    let sidebar = &cx.tab.object.sidebar;
-    let side = if sidebar.rail_on(page.width()) && cx.tab.object.shown().is_some() {
-        let top = Rect::from_min_max(page.min, egui::pos2(page.right(), rects.preview.bottom()));
-        let rail = sidebar::layout(sidebar, top);
-        (rects.preview, rects.handle, rects.setup) = (rail.main, rail.handle, rail.side);
-        rail
-    } else {
-        draw_setup_resize_handle(ui, &rects, page.width(), &mut cx.prefs.setup_width);
-        SidebarLayout {
-            main: rects.preview,
-            // This page saves its width in ViewportPrefs.
-            handle: Rect::from_min_size(rects.setup.min, Vec2::ZERO),
-            side: rects.setup,
-            rail: false,
-            page_width: page.width(),
+    let loading = cx.tab.object.shown().is_none();
+    // Until the object is read, no card can tell whether it has anything to
+    // show: hold the room for every one, so the sidebar doesn't jump in.
+    let absent = if loading { Vec::new() } else { sidebar::absent_cards(OBJECT_REGISTRY, cx) };
+    // Wide enough for a shader's grid while the Materials card shows one.
+    let editing = cx.tab.object.material_editor.as_ref().is_some_and(|editor| editor.selected.is_some());
+    let least_widths = if editing { &[(MATERIALS.id, MATERIALS_SETUP_WIDTH)][..] } else { &[] };
+    let cards = Cards { registry: OBJECT_REGISTRY, spec: &OBJECT_SIDEBAR, game: cx.game, absent: &absent, least_widths };
+    sidebar::start_layout(&mut cx.tab.object.sidebar, ui.ctx(), cards);
+    let rects = panel_rects(&mut cx.tab.object.sidebar, page, cx.prefs.setup_width, cards);
+    draw_in_menu_strip(ui, rects.menus, "model_preview_menus", |ui| {
+        if !loading {
+            sidebar::draw_layout_picker(ui, &mut cx.tab.object.sidebar, LayoutKind::Model, false);
+            // The cards this object has, to show or hide (a card's Hide
+            // card points here).
+            text_dropdown_button(ui, "Windows", None, |ui| sidebar::windows_menu_rows(ui, &mut cx.tab.object.sidebar, cards));
         }
-    };
-    in_rect(ui, rects.preview, "model_preview_viewport_card", |ui| {
-        draw_preview_card(ui, cx, rects.preview.height());
     });
-    if cx.tab.object.shown().is_none() {
+    in_rect(ui, rects.setup.main, "model_preview_viewport_card", |ui| {
+        draw_preview_card(ui, cx, rects.setup.main.height());
+    });
+    if loading {
         draw_model_preview_loading_shells(ui, &rects);
         return;
     }
-    draw_sidebar(ui, &side, OBJECT_REGISTRY, cx);
+    // What the sidebar was laid out as, to tell the user's resizing from a
+    // layout applied (picked, or the page's first) as it draws.
+    let (laid, pick) = (cx.tab.object.sidebar.grid.width(Side::Right), cx.tab.object.sidebar.layout_pick.clone());
+    let applying = cx.tab.object.sidebar.pending_layout.is_some();
+    let drawn = draw_sidebar(ui, &rects.setup, cards, cx);
+    let materials = drawn.cards.iter().any(|(card, _)| *card == MATERIALS.id) && !cx.tab.object.sidebar.collapsed.contains(&MATERIALS.id);
+    super::functions::follow_card(ui, cx, materials);
+    // Every object on Standard shares the right column's width, which
+    // follows the user's resizing; a saved layout keeps its own.
+    let state = &cx.tab.object.sidebar;
+    let resized = state.grid.width(Side::Right) != laid && !applying && state.layout_pick == pick;
+    if resized && !state.layout_pick.is_saved() && state.pending_layout.is_none() {
+        cx.prefs.setup_width = (state.grid.width(Side::Right) - TAB_RAIL_WIDTH).clamp(MIN_MODEL_SETUP_WIDTH, MAX_MODEL_SETUP_WIDTH);
+    }
     in_rect(ui, rects.animation, "model_preview_animation_card", |ui| draw_animation_card(ui, cx));
 }
 
+/// The object's sidebar: related cards share a tab (Object, Behavior and the
+/// decorator set's), all in the column right of the view to start.
+pub(in crate::app::model_preview) const OBJECT_SIDEBAR: SidebarSpec = SidebarSpec { groups: OBJECT_GROUPS, grid: SETUP_GRID, kind: LayoutKind::Model };
+
+/// The object's tabs of several cards: what it is made of and holds
+/// (Object), how it moves, sounds and plays (Behavior), and the decorator
+/// set's. Notes keeps a tab of its own.
+///
+/// Materials is a tab of one card for its icon: the shader tag's, as the
+/// tab had before cards named only button icons.
+const OBJECT_GROUPS: &[TabGroup] = &[
+    TabGroup {
+        id: "object",
+        title: "Object",
+        icon: RailIcon::Button(ButtonIcon::Model),
+        cards: &[super::variants::PERMUTATIONS.id, super::weapons::WEAPONS.id],
+    },
+    TabGroup {
+        id: "behavior",
+        title: "Behavior",
+        icon: RailIcon::Button(ButtonIcon::Function),
+        cards: &[super::functions::OBJECT_FUNCTIONS.id, super::functions::EFFECTS.id, super::vehicle::SIMULATION.id, super::cards::SCENE_SOUND.id],
+    },
+    TabGroup {
+        id: "decorators",
+        title: "Decorators",
+        icon: RailIcon::Button(ButtonIcon::Model),
+        cards: &[DECORATOR_TYPES.id, DECORATOR_LAYOUT.id, DECORATOR_DISTANCE.id, DECORATOR_LIGHTING.id, DECORATOR_WIND.id],
+    },
+    TabGroup { id: "materials", title: "Materials", icon: RailIcon::Tag(*b"rmsh"), cards: &[MATERIALS.id] },
+];
+
 /// Where each card of the panel goes in `page`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(in crate::app::model_preview) struct PanelRects {
-    /// The Model Preview card: the viewport and its stats footer.
-    pub(in crate::app::model_preview) preview: Rect,
-    /// The gap between the viewport and the sidebar, which drags the
-    /// sidebar's width.
-    pub(in crate::app::model_preview) handle: Rect,
-    /// The Model Setup sidebar.
-    pub(in crate::app::model_preview) setup: Rect,
+    /// The viewport's card in the middle, and the setup's panes beside it.
+    pub(in crate::app::model_preview) setup: GridLayout,
     /// The Animation Player, along the bottom.
     pub(in crate::app::model_preview) animation: Rect,
+    /// The menu row along the top, over the rest.
+    pub(in crate::app::model_preview) menus: Rect,
 }
 
-/// The Model Setup sidebar's limits.
+/// A column of the setup's panes, with its tab strip: the width the
+/// preferences keep is its cards' alone, as before the strip, so a saved
+/// width shows the cards as wide as it did.
 const SETUP_LIMITS: SidebarLimits = SidebarLimits {
-    min: MIN_MODEL_SETUP_WIDTH,
-    max: MAX_MODEL_SETUP_WIDTH,
+    min: MIN_MODEL_SETUP_WIDTH + TAB_RAIL_WIDTH,
+    max: MAX_MODEL_SETUP_WIDTH + TAB_RAIL_WIDTH,
     min_main: MIN_MODEL_VIEWPORT_WIDTH,
     gap: MODEL_PREVIEW_SECTION_GAP,
 };
 
-/// Splits `page` into the panel's cards for a sidebar `setup_width` wide.
-pub(in crate::app::model_preview) fn panel_rects(page: Rect, setup_width: f32) -> PanelRects {
+/// The setup's two columns, either side of the viewport: the left leaves
+/// the right one its least width too. Neither folds by the page's width.
+const SETUP_GRID: GridSpec = [
+    ColumnSpec {
+        limits: SidebarLimits { min_main: SETUP_LIMITS.min_main + SETUP_LIMITS.gap + SETUP_LIMITS.min, ..SETUP_LIMITS },
+        fold_below: 0.0,
+    },
+    ColumnSpec { limits: SETUP_LIMITS, fold_below: 0.0 },
+];
+
+/// Splits `page` into the panel's cards: the setup's tabs where the user
+/// left them, the right column's cards `setup_width` wide on Standard.
+pub(in crate::app::model_preview) fn panel_rects(
+    state: &mut SidebarState,
+    page: Rect,
+    setup_width: f32,
+    cards: Cards<'_, ObjectCardFn, ObjectCardMenuFn, ObjectCardCheck>,
+) -> PanelRects {
+    let (menus, page) = split_menu_strip(page);
     let gap = MODEL_PREVIEW_SECTION_GAP;
     let animation_height = animation_card_height(page.width()).min((page.height() - gap).max(0.0));
     let animation = Rect::from_min_max(egui::pos2(page.left(), page.bottom() - animation_height), page.max);
-    let top_bottom = (animation.top() - gap).max(page.top());
-    let top = Rect::from_min_max(page.min, egui::pos2(page.right(), top_bottom));
-    let split = split_sidebar(top, setup_width, SETUP_LIMITS);
-    PanelRects { preview: split.main, handle: split.handle, setup: split.sidebar, animation }
+    let bottom = (animation.top() - gap).max(page.top());
+    let above = Rect::from_min_max(page.min, egui::pos2(page.right(), bottom));
+    if !state.layout_pick.is_saved() {
+        state.grid.set_width(Side::Right, setup_width + TAB_RAIL_WIDTH);
+        // Standard's width is the one every object page shares, so another
+        // page's resizing changes nothing here.
+        state.layout_pick.follow_shared_width(Side::Right, setup_width + TAB_RAIL_WIDTH);
+    }
+    PanelRects { setup: sidebar::layout(state, above, cards), animation, menus }
 }
 
-/// The sidebar's width: as it was left, but wide enough for a shader's grid
-/// while the Materials card shows one, as the page allows. What was left is
-/// kept, for when it shows none.
-fn setup_width_for(state: &ModelPreviewState, setup_width: f32) -> f32 {
-    let editing = state.material_editor.as_ref().is_some_and(|editor| editor.selected.is_some());
-    if editing { setup_width.max(MATERIALS_SETUP_WIDTH) } else { setup_width }
+/// Picks the setup's tab `tab` (a card's id, or a group's) on a page of
+/// `game`'s, as its tab strip does.
+#[cfg(test)]
+pub(in crate::app) fn show_setup_tab(state: &mut ModelPreviewState, game: Option<GameId>, tab: &'static str) {
+    let cards = Cards { registry: OBJECT_REGISTRY, spec: &OBJECT_SIDEBAR, game, absent: &[], least_widths: &[] };
+    state.sidebar.show_tab(cards, tab, f32::INFINITY);
 }
 
-/// The sidebar's width for a shader's grid: the grid's least, with the
-/// sidebar's and the card's padding.
-const MATERIALS_SETUP_WIDTH: f32 = crate::app::editor::SHADER_GRID_MIN_WIDTH + 4.0 * SETUP_PANEL_PADDING + 24.0;
+/// [`panel_rects`] of a fresh Halo 3 object page, its right column's cards
+/// `setup_width` wide.
+#[cfg(test)]
+pub(in crate::app::model_preview) fn test_panel_rects(page: Rect, setup_width: f32) -> PanelRects {
+    let game = Some(blam_tags::game::GameId::Halo3);
+    let cards = Cards { registry: OBJECT_REGISTRY, spec: &OBJECT_SIDEBAR, game, absent: &[], least_widths: &[] };
+    panel_rects(&mut SidebarState::default(), page, setup_width, cards)
+}
+
+/// Whether the setup's `side` is folded to its tab strips.
+#[cfg(test)]
+pub(in crate::app) fn setup_folded(state: &ModelPreviewState, side: Side) -> bool {
+    state.sidebar.grid.folded(&SETUP_GRID, side, f32::INFINITY)
+}
+
+/// The least width of a column showing a shader's grid: the grid's own,
+/// with the pane's and the card's padding and the tab strip.
+const MATERIALS_SETUP_WIDTH: f32 =
+    crate::app::editor::SHADER_GRID_MIN_WIDTH + 4.0 * SETUP_PANEL_PADDING + 24.0 + TAB_RAIL_WIDTH;
 
 /// The room between the setup panel's border and its cards.
 pub(in crate::app) const SETUP_PANEL_PADDING: f32 = 8.0;
-
-/// The sidebar's left edge: dragging it widens or narrows the sidebar, and
-/// the viewport takes what is left.
-fn draw_setup_resize_handle(ui: &mut Ui, rects: &PanelRects, page_width: f32, setup_width: &mut f32) {
-    let split = SidebarSplit { main: rects.preview, handle: rects.handle, sidebar: rects.setup };
-    draw_sidebar_resize_handle(ui, &split, page_width, setup_width, SETUP_LIMITS, "model_setup_resize");
-}
 
 /// The Model Preview card, `height` tall: the view of the object over its
 /// stats footer.
@@ -519,10 +603,10 @@ mod tests {
             let mut drawn = [Rect::NOTHING; 2];
             let mut asked = [Rect::NOTHING; 2];
             painted(&mut tab_with_a_joint(), Vec2::new(page_width, 800.0), |ui, page, cx| {
-                let rects = panel_rects(page, setup_width);
-                asked = [rects.preview, rects.animation];
-                drawn[0] = in_rect(ui, rects.preview, "preview", |ui| {
-                    ui.scope(|ui| draw_preview_card(ui, cx, rects.preview.height())).response.rect
+                let rects = test_panel_rects(page, setup_width);
+                asked = [rects.setup.main, rects.animation];
+                drawn[0] = in_rect(ui, rects.setup.main, "preview", |ui| {
+                    ui.scope(|ui| draw_preview_card(ui, cx, rects.setup.main.height())).response.rect
                 });
                 drawn[1] = in_rect(ui, rects.animation, "animation", |ui| ui.scope(|ui| draw_animation_card(ui, cx)).response.rect);
             });

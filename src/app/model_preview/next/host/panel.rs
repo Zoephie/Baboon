@@ -30,6 +30,7 @@
 //! sidebar's card column scrolls.
 
 use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use blam_render::render::render_debug_commands::FrameOverlay;
@@ -40,6 +41,7 @@ use blam_render::render::render_world::{RenderWorld, WorldId, WorldRef};
 use blam_render::render::views::render_view_frame::{ViewFrame, ViewId, ViewInput, ViewProblem};
 use blam_sim::camera::flying_camera::FlyingCamera;
 use blam_sim::game::game_rules::GameRules;
+use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::scenario::scenario_ai_shapes::AreaKind;
 use blam_sim::scenario::scenario_subjects::SubjectRef;
 use blam_sim::scenario::scenario_zone_sets::BspSelection;
@@ -54,14 +56,15 @@ use eframe::egui;
 use super::clock::{PreviewClock, WorldMoments};
 use super::gizmo::{self, GizmoCx, GizmoOutput, SnapTargets, SubjectTransform};
 use super::input::{Action, HistoryStep, InputTable, Intent, MenuTarget, Probe, ViewInputCx, ViewportState, view_input};
-use super::level_tab::{Asked, LevelPageCx, LevelTab, Retry};
+use super::level_tab::{Asked, FolderHidden, FolderOnly, LevelPageCx, LevelTab, Retry};
+use super::sidebar::hierarchy::HierarchyState;
 use super::present::{draw_failure, draw_loading_card, draw_reload_ring, problem_text};
 use super::readouts::{StripValues, draw_status_strip};
 use super::sidebar::log::ScenarioLog;
 use super::sidebar::palettes::PaletteState;
 use super::sidebar::{self, CardCx, CardId, LogLevel, SidebarState};
 use super::state::{Host, host};
-use super::toolbar::{TOOLBAR_HEIGHT, ToolMode, draw_toolbar};
+use super::toolbar::{CARD_RADIUS, MENU_STRIP_HEIGHT, TOOLBAR_HEIGHT, ToolMode, draw_toolbar};
 use super::view::{Eye, Pane, PanePicture, ViewContent, ViewHost, WorldAdoption, WorldView};
 use super::viewport::{draw_view_marks, view_rect};
 use crate::app::audio::publisher::SoundView;
@@ -74,7 +77,7 @@ use crate::app::model_preview::next::editor::edit::EditRequests;
 use crate::app::model_preview::next::editor::facts::why_not_moved;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, ScreenRect, Selection, box_select};
 use crate::app::model_preview::next::editor::sync::{LiveStep, LiveSync, ShownLevel};
-use crate::app::model_preview::next::editor::{band_candidates, edit, subject_box};
+use crate::app::model_preview::next::editor::{band_candidates, catalog, edit, subject_box};
 use crate::app::model_preview::next::level::picking::{SubjectPick, pick_subject};
 use crate::app::model_preview::next::overlay::ai::{AREAS, AREAS_AERIAL, AREAS_GROUND, AREAS_VEHICLE, area_at, toggle_encounter_labels};
 use crate::app::model_preview::next::overlay::labels::{MAX_LABEL_DISTANCE, draw_labels};
@@ -92,7 +95,7 @@ use crate::app::ui_kit::style::{editor_bg, foundation_group_edge};
 use crate::core::document::ContentStamp;
 
 /// The status strip under the view.
-pub const STATUS_STRIP_HEIGHT: f32 = 22.0;
+pub const STATUS_STRIP_HEIGHT: f32 = crate::app::model_preview::panel::MODEL_PREVIEW_STATS_FOOTER_HEIGHT;
 
 /// The page of a scenario that is open without a kit.
 const LOOSE_ONLY_NOTE: &str = "The level view reads loose editing kits only.";
@@ -197,29 +200,46 @@ fn hold_page_still(ui: &egui::Ui) {
 }
 
 /// Where the scenario tab's parts go in the page.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct PanelRects {
-    /// The toolbar row, across the page.
+    /// The menus' strip, over the panes.
+    pub menus: egui::Rect,
+    /// The view card's header, over the view.
     pub toolbar: egui::Rect,
     /// The level view.
     pub view: egui::Rect,
     /// The status strip under the view.
     pub strip: egui::Rect,
-    /// The sidebar or rail, beside the view and its strip.
-    pub sidebar: sidebar::SidebarLayout,
+    /// The panes at either side of the toolbar, the view and its strip.
+    pub(in crate::app) sidebar: sidebar::GridLayout,
 }
 
 /// Lays `page` out for a sidebar in `state`.
-pub fn page_rects(state: &SidebarState, page: egui::Rect) -> PanelRects {
-    let toolbar_bottom = (page.top() + TOOLBAR_HEIGHT).min(page.bottom());
-    let toolbar = egui::Rect::from_min_max(page.min, egui::pos2(page.right(), toolbar_bottom));
-    let body = egui::Rect::from_min_max(egui::pos2(page.left(), toolbar_bottom), page.max);
-    let sidebar = sidebar::layout(state, body);
+pub fn page_rects(state: &mut SidebarState, game: Option<GameId>, page: egui::Rect) -> PanelRects {
+    let menus_bottom = (page.top() + MENU_STRIP_HEIGHT).min(page.bottom());
+    let menus = egui::Rect::from_min_max(page.min, egui::pos2(page.right(), menus_bottom));
+    // The panes under the menus. A pixel short of the page's bottom, so the
+    // card's bottom border isn't cut in half there.
+    let panes = egui::Rect::from_min_max(
+        egui::pos2(page.left(), (menus_bottom + 4.0).min(page.bottom())),
+        egui::pos2(page.right(), page.bottom() - 1.0),
+    );
+    let sidebar = sidebar::layout(state, panes, sidebar::Cards::level(game));
     let main = sidebar.main;
-    let strip_top = (main.bottom() - STATUS_STRIP_HEIGHT).max(main.top());
-    let view = egui::Rect::from_min_max(main.min, egui::pos2(main.right(), strip_top));
+    let toolbar_bottom = (main.top() + TOOLBAR_HEIGHT).min(main.bottom());
+    let toolbar = egui::Rect::from_min_max(main.min, egui::pos2(main.right(), toolbar_bottom));
+    let strip_top = (main.bottom() - STATUS_STRIP_HEIGHT).max(toolbar_bottom);
+    // The view, a pixel in from the card's border at either side.
+    let view = egui::Rect::from_min_max(egui::pos2(main.left() + 1.0, toolbar_bottom), egui::pos2(main.right() - 1.0, strip_top));
     let strip = egui::Rect::from_min_max(egui::pos2(main.left(), strip_top), main.max);
-    PanelRects { toolbar, view, strip, sidebar }
+    PanelRects { menus, toolbar, view, strip, sidebar }
+}
+
+impl PanelRects {
+    /// The view's card: its header, the view and its footer.
+    pub fn card(&self) -> egui::Rect {
+        egui::Rect::from_min_max(self.toolbar.min, self.strip.max)
+    }
 }
 
 /// One drawing of the page: the tab's parts, borrowed side by side.
@@ -269,7 +289,8 @@ impl<'e> LevelPage<'_, 'e> {
             self.take_load(&ctx, now, host.as_deref());
             self.follow_documents(&ctx, now);
         }
-        let rects = page_rects(&self.level.sidebar, area);
+        sidebar::start_layout(&mut self.level.sidebar, ui.ctx(), sidebar::Cards::level(self.tag.game));
+        let rects = page_rects(&mut self.level.sidebar, self.tag.game, area);
         self.draw_cards(ui, &rects);
         // A card that asked for this pass to be drawn again hides the rest of
         // it, yet only this pass has the frame's input.
@@ -380,8 +401,11 @@ impl<'e> LevelPage<'_, 'e> {
         // level's.
         self.level.page.snapshot = std::mem::take(self.snapshot);
         self.with_cards(&ctx, |cx| {
-            draw_toolbar(ui, rects.toolbar, sidebar::REGISTRY, cx);
-            sidebar::draw_sidebar(ui, &rects.sidebar, sidebar::REGISTRY, cx);
+            draw_toolbar(ui, rects.menus, rects.toolbar, rects.sidebar.page_width, sidebar::REGISTRY, cx);
+            // The view card's border, as the other previews' cards: the view
+            // sits a pixel inside it, so it never paints over it.
+            ui.painter().rect_stroke(rects.card(), f32::from(CARD_RADIUS), egui::Stroke::new(1.0, foundation_group_edge()), egui::StrokeKind::Inside);
+            sidebar::draw_sidebar(ui, &rects.sidebar, sidebar::Cards::level(cx.page.game), cx);
         });
         *self.snapshot = std::mem::take(&mut self.level.page.snapshot);
         if let Some(said) = self.level.page.status.take() {
@@ -444,6 +468,7 @@ impl<'e> LevelPage<'_, 'e> {
         let nothing = Selection::new();
         let named = live.rows_ready();
         let mut view = camera.view(pane.size, rules, self.prefs);
+        let folder_hidden = hidden_folder_subjects(&mut page.folder_hidden, hierarchy, &level);
         let markers = analytic_subjects(overlays, &OverlayCx {
             ctx: &ctx,
             game,
@@ -454,6 +479,7 @@ impl<'e> LevelPage<'_, 'e> {
             selection: if named { &editor.selection } else { &nothing },
             hover: editor.hover.filter(|_| named),
             hidden: hierarchy,
+            folder_hidden: &folder_hidden,
             view_id: pane.id,
             view: &view,
             pointer: input.pointer_world,
@@ -532,7 +558,13 @@ impl<'e> LevelPage<'_, 'e> {
                     }
                     Intent::BoxSelect { rect: band, op, finished: true } => {
                         let band = ScreenRect::from_corners(pixel_of(pane, band.min), pixel_of(pane, band.max));
-                        let inside = box_select(&view, band, band_candidates(&level, world, &markers));
+                        // What the hierarchy hides, by its node or its folder, isn't picked.
+                        let shown = |subject: &SubjectRef| {
+                            !folder_hidden.contains(subject)
+                                && !catalog::row_of_subject(game, subject).is_some_and(|row| hierarchy.is_hidden(game, row.key))
+                        };
+                        let candidates = band_candidates(&level, world, &markers).filter(|(subject, _)| shown(subject));
+                        let inside = box_select(&view, band, candidates);
                         editor.apply_box(&inside, op);
                     }
                     Intent::History(HistoryStep::Back) => {
@@ -585,6 +617,7 @@ impl<'e> LevelPage<'_, 'e> {
             selection: if named { &editor.selection } else { &nothing },
             hover: editor.hover.filter(|_| named),
             hidden: hierarchy,
+            folder_hidden: &folder_hidden,
             view_id: pane.id,
             view: &view,
             pointer: input.pointer_world,
@@ -595,11 +628,11 @@ impl<'e> LevelPage<'_, 'e> {
         let lines = frame_overlay(overlays, &overlay_cx);
         let overlay = overlay_input(overlays, &overlay_cx, &lines, None);
         let labels = self.views.feedback(pane.id).and_then(|feedback| label_request(overlays, &overlay_cx, &lines, feedback));
-        let only = only_selected(overlays, &overlay_cx);
         let hidden = hierarchy.hidden_types(game);
         if *page.hidden != *hidden {
             page.hidden = hidden.into();
         }
+        let only = without_hidden_folders(&mut page.folder_only, only_selected(overlays, &overlay_cx), (hierarchy, &folder_hidden), &level, &page.hidden);
         let asked = Asked {
             pane: pane.id,
             view,
@@ -742,13 +775,16 @@ impl<'e> LevelPage<'_, 'e> {
         if rect.height() < 1.0 || rect.width() < 1.0 {
             return;
         }
+        // The card's footer, as the other previews' footers.
         let painter = ui.painter_at(rect);
+        let corners = egui::CornerRadius { sw: CARD_RADIUS, se: CARD_RADIUS, ..Default::default() };
+        painter.rect_filled(rect, corners, crate::app::ui_kit::style::foundation_section_bar());
         painter.hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0, foundation_group_edge()));
         let switching = self.level.switching();
         let LevelTab { shown, camera, input, editor, page, .. } = &mut *self.level;
         let (Some(shown), Some(ViewCamera::Fly(camera))) = (shown, camera) else {
             let hint = if switching { LOADING_TITLE } else { BINDINGS_HINT };
-            let at = rect.left_center() + egui::vec2(6.0, 0.0);
+            let at = rect.left_center() + egui::vec2(10.0, 0.0);
             painter.text(at, egui::Align2::LEFT_CENTER, hint, egui::FontId::proportional(12.0), ui.visuals().weak_text_color());
             return;
         };
@@ -768,7 +804,7 @@ impl<'e> LevelPage<'_, 'e> {
             selected: Some(editor.selection.len()),
             note: if switching { Some(LOADING_TITLE) } else { page.picked.as_deref() },
         };
-        draw_status_strip(ui, rect.shrink2(egui::vec2(0.0, 1.0)), input, self.prefs, &values);
+        draw_status_strip(ui, rect.shrink2(egui::vec2(4.0, 1.0)), input, self.prefs, &values);
     }
 
     /// Do what the keys pressed in the view asked of the page.
@@ -922,6 +958,66 @@ fn with_gizmo<R>(ctx: &egui::Context, aim: &Aim<'_>, eye: Eye<'_>, keyboard: boo
 }
 
 /// What the renderer says of `world` in `pane`: not of the one before it.
+/// The slots the view draws, with the Hierarchy's hidden folders taken out:
+/// from what Only Selected leaves, or else from every placement the hidden
+/// types leave. Kept in `kept` while what it is made from stays the same.
+/// The placements in `hierarchy`'s hidden folders (or folders under them),
+/// worked out once while the level and the hidden folders stay the same.
+fn hidden_folder_subjects(kept: &mut Option<FolderHidden>, hierarchy: &HierarchyState, level: &ShownLevel) -> Arc<HashSet<SubjectRef>> {
+    if hierarchy.hidden_folders.is_empty() {
+        *kept = None;
+        static NONE: std::sync::OnceLock<Arc<HashSet<SubjectRef>>> = std::sync::OnceLock::new();
+        return Arc::clone(NONE.get_or_init(Default::default));
+    }
+    if let Some(kept) = kept.as_ref().filter(|kept| kept.generation == level.generation && kept.folders == hierarchy.hidden_folders) {
+        return Arc::clone(&kept.subjects);
+    }
+    let subjects: Arc<HashSet<SubjectRef>> = Arc::new(hierarchy.hidden_subjects(&level.level.scenario).into_iter().collect());
+    *kept = Some(FolderHidden { generation: level.generation, folders: hierarchy.hidden_folders.clone(), subjects: Arc::clone(&subjects) });
+    subjects
+}
+
+fn without_hidden_folders(
+    kept: &mut Option<FolderOnly>,
+    only: Option<Arc<[u32]>>,
+    (hierarchy, folder_hidden): (&HierarchyState, &HashSet<SubjectRef>),
+    level: &ShownLevel,
+    types: &Arc<[ObjectType]>,
+) -> Option<Arc<[u32]>> {
+    if hierarchy.hidden_folders.is_empty() {
+        *kept = None;
+        return only;
+    }
+    let same = |a: &Option<Arc<[u32]>>, b: &Option<Arc<[u32]>>| match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    };
+    if let Some(kept) = kept.as_ref().filter(|kept| {
+        kept.generation == level.generation && kept.folders == hierarchy.hidden_folders && Arc::ptr_eq(&kept.types, types) && same(&kept.from, &only)
+    }) {
+        return Some(Arc::clone(&kept.slots));
+    }
+    let model = &level.level.scenario;
+    let out: HashSet<u32> = folder_hidden.iter().flat_map(|subject| level.index.instances_of(subject)).copied().collect();
+    let mut slots: Vec<u32> = match &only {
+        Some(only) => only.iter().copied().filter(|slot| !out.contains(slot)).collect(),
+        None => model
+            .placements
+            .living()
+            .filter(|(_, placement)| !types.contains(&placement.kind))
+            .flat_map(|(_, placement)| level.index.instances_of(&SubjectRef::of_placement(placement)))
+            .copied()
+            .filter(|slot| !out.contains(slot))
+            .collect(),
+    };
+    slots.sort_unstable();
+    slots.dedup();
+    let slots: Arc<[u32]> = slots.into();
+    *kept = Some(FolderOnly { generation: level.generation, folders: hierarchy.hidden_folders.clone(), types: Arc::clone(types), from: only, slots: Arc::clone(&slots) });
+    Some(slots)
+}
+
 fn problem_of(views: &ViewHost, pane: ViewId, world: WorldId) -> Option<ViewProblem> {
     views.report(pane, |report| report.problem.clone().filter(|_| report.world == Some(world))).flatten()
 }
@@ -1038,23 +1134,34 @@ mod tests {
     #[test]
     fn the_page_is_the_toolbar_over_the_view_and_its_strip_beside_the_sidebar() {
         let page = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(1400.0, 800.0));
-        let rects = page_rects(&SidebarState::default(), page);
-        assert_eq!(rects.toolbar, egui::Rect::from_min_size(page.min, egui::vec2(1400.0, TOOLBAR_HEIGHT)));
+        let rects = page_rects(&mut SidebarState::default(), Some(GameId::Halo3), page);
+        assert_eq!((rects.menus.min, rects.menus.width()), (page.min, page.width()), "the menus span the page's top");
+        assert_eq!(rects.menus.height(), MENU_STRIP_HEIGHT);
+        assert_eq!(rects.toolbar.height(), TOOLBAR_HEIGHT);
         assert_eq!(rects.view.top(), rects.toolbar.bottom());
         assert_eq!(rects.view.bottom(), rects.strip.top());
         assert_eq!(rects.strip.height(), STATUS_STRIP_HEIGHT);
-        assert_eq!(rects.strip.bottom(), page.bottom());
-        assert_eq!((rects.view.left(), rects.view.right()), (rects.strip.left(), rects.strip.right()));
-        assert!(!rects.sidebar.rail);
-        assert_eq!(rects.sidebar.side.width(), sidebar::DEFAULT_WIDTH);
-        assert_eq!(rects.sidebar.side.top(), rects.toolbar.bottom(), "the sidebar starts under the toolbar");
-        assert_eq!(rects.view.right(), rects.sidebar.handle.left());
+        assert_eq!(rects.strip.bottom(), page.bottom() - 1.0, "a pixel short, so its border shows");
+        assert_eq!((rects.view.left(), rects.view.right()), (rects.strip.left() + 1.0, rects.strip.right() - 1.0), "inside the card's border");
+        let side = rects.sidebar.column(sidebar::Side::Right).expect("the sidebar");
+        assert!(!side.folded);
+        assert_eq!(side.rect.width(), sidebar::DEFAULT_WIDTH);
+        assert_eq!(side.rect.top(), rects.toolbar.top(), "the sidebar starts level with the view's card, under the menus");
+        assert_eq!(rects.view.right() + 1.0, side.handle.left());
+        let left = rects.sidebar.column(sidebar::Side::Left).expect("the Hierarchy's pane");
+        let (pane, handle) = (left.rect, left.handle);
+        assert_eq!((pane.left(), pane.top()), (page.left(), rects.toolbar.top()));
+        assert_eq!(rects.toolbar.left(), handle.right(), "the card spans the view, between the panes");
         // Control: a laptop-narrow page folds the sidebar to the rail and
         // gives the view the room.
         let narrow = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 800.0));
-        let rects = page_rects(&SidebarState::default(), narrow);
-        assert!(rects.sidebar.rail);
-        assert_eq!(rects.view.width(), 800.0 - sidebar::RAIL_WIDTH - sidebar::LIMITS.gap);
+        let rects = page_rects(&mut SidebarState::default(), Some(GameId::Halo3), narrow);
+        assert!(rects.sidebar.column(sidebar::Side::Right).is_some_and(|side| side.folded));
+        let pane = rects.sidebar.column(sidebar::Side::Left).expect("the Hierarchy's pane").rect;
+        assert_eq!(
+            rects.view.width() + 2.0,
+            800.0 - pane.width() - sidebar::LEFT_LIMITS.gap - crate::app::ui_kit::dock::TAB_RAIL_WIDTH - sidebar::LIMITS.gap
+        );
     }
 
     /// A scenario's tab as the editor hosts it: a header over the panel,
@@ -1197,8 +1304,9 @@ mod tests {
         let mut rig = PageRig::new();
         rig.pass(Vec::new());
         let first = rig.pass(Vec::new());
-        let rects = page_rects(&SidebarState::default(), egui::Rect::from_min_max(first.given.min, egui::pos2(first.given.max.x, first.drawn_bottom)));
-        assert!(!rects.sidebar.rail, "the rig's page is wide enough for the card column");
+        let rects = page_rects(&mut SidebarState::default(), Some(GameId::Halo3), egui::Rect::from_min_max(first.given.min, egui::pos2(first.given.max.x, first.drawn_bottom)));
+        let side = rects.sidebar.column(sidebar::Side::Right).expect("the sidebar");
+        assert!(!side.folded, "the rig's page is wide enough for the card column");
         let header_top = first.header_top;
 
         // Over the view: the page neither scrolls nor rubber-bands, and the
@@ -1208,19 +1316,29 @@ mod tests {
             assert_eq!(pass.header_top, header_top, "pass {i}: the header moved");
         }
 
-        // Control: the same scroll over the card column scrolls the column
-        // (its first text rises), and still not the page.
-        let side = rects.sidebar.side;
+        // Control: a scroll over a card scrolls its body, and still not the
+        // page: the Log's, filled, as no level loads here to fill the other
+        // tabs. It sits at its newest line, so the scroll goes back up and
+        // its first text drops.
+        for line in 0..80 {
+            rig.level.log.push(sidebar::log::LogLine { time: 0.0, level: LogLevel::Info, text: format!("line {line}") });
+        }
+        rig.level.sidebar.show_tab(sidebar::Cards::level(Some(GameId::Halo3)), sidebar::CardId::LOG.0, f32::INFINITY);
+        rig.pass(Vec::new());
+        let content = crate::app::ui_kit::dock::tab_content_rect_at(side.rect, crate::app::ui_kit::dock::RailEdge::Left);
+        let side = egui::Rect::from_min_max(content.min + egui::vec2(0.0, 56.0), content.max);
         let before = rig.pass(Vec::new());
-        let (text, _) = first_text_in(&before.output, side).expect("the card column paints text");
+        let (text, _) = first_text_in(&before.output, side).expect("the card paints text");
         let at = crate::app::text_rect(&before.output, &text).expect("the card's text is painted");
-        let passes = rig.scroll_at(side.center(), egui::vec2(0.0, -120.0));
+        let passes = rig.scroll_at(side.center(), egui::vec2(0.0, 120.0));
         for (i, pass) in passes.iter().enumerate() {
             assert_eq!(pass.offset, 0.0, "pass {i}: the tag page scrolled under the cards");
             assert_eq!(pass.header_top, header_top, "pass {i}: the header moved");
         }
-        let after = crate::app::text_rect(&passes.last().unwrap().output, &text).expect("the card's text is still painted");
-        assert!(after.top() < at.top() - 1.0, "the card column scrolled: {text:?} from {} to {}", at.top(), after.top());
+        // Its rows are drawn only while in view: the first in view now is an
+        // older line.
+        let (after, _) = first_text_in(&passes.last().unwrap().output, side).expect("the card still paints text");
+        assert_ne!(after, text, "the card scrolled: {text:?} at {} is still first", at.top());
     }
 
     /// Without a level there is nothing to look at: the page says why, and

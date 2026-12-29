@@ -62,9 +62,10 @@ use crate::app::model_preview::{
 };
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use crate::app::ui_kit::dock::{
-    RailIcon, RailTab, SidebarLimits, TAB_RAIL_WIDTH, draw_sidebar_resize_handle, draw_tab_rail, in_rect,
-    split_left_sidebar, split_tabbed_sidebar,
+    RailIcon, SidebarLimits, TAB_RAIL_WIDTH, in_rect,
 };
+use crate::app::ui_kit::pane_layouts::{LayoutChange, LayoutKind, LayoutPage, LayoutPick, draw_in_menu_strip, draw_layout_menu, split_menu_strip};
+use crate::app::ui_kit::pane_grid::{ColumnSpec, GridSpec, GridState, GridTab, Side};
 use crate::app::ui_kit::pace::{self, Pace};
 use crate::app::ui_kit::picker::{PickerButton, PickerSearch, picker_searchable_when};
 use crate::app::ui_kit::style::{grid_line, hud_area_guide, hud_title_safe_guide, subtle_dark};
@@ -195,10 +196,11 @@ const LOOKS: [(Look, &str, &str); 2] = [
     (Look::Bitmaps, "Bitmaps Only", "Each widget's bitmap as it is, as Foundation shows them."),
 ];
 
-/// The Widgets pane, left of the preview.
+/// The left column, which holds Widgets at first, as layers sit beside a
+/// canvas: its strip included.
 const WIDGETS_LIMITS: SidebarLimits = SidebarLimits {
-    min: 180.0,
-    max: 420.0,
+    min: 180.0 + TAB_RAIL_WIDTH,
+    max: 420.0 + TAB_RAIL_WIDTH,
     min_main: 560.0,
     gap: 8.0,
 };
@@ -210,13 +212,25 @@ const SIDEBAR_LIMITS: SidebarLimits = SidebarLimits {
     gap: 8.0,
 };
 
+/// The page's two columns, neither folding by the page's width.
+const GRID: GridSpec = [
+    ColumnSpec { limits: WIDGETS_LIMITS, fold_below: 0.0 },
+    ColumnSpec { limits: SIDEBAR_LIMITS, fold_below: 0.0 },
+];
+
+/// The panes' tabs where they start: Widgets left of the screen, the rest
+/// right of it.
+fn new_grid() -> GridState {
+    GridState::new([260.0 + TAB_RAIL_WIDTH, 280.0 + TAB_RAIL_WIDTH])
+}
+
 /// The room between the sidebar's border and its cards.
 const SIDEBAR_PADDING: f32 = 8.0;
 
-/// The sidebar's sections, one shown at a time from its tab strip.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+/// The page's tabs, in the panes of the shared grid (`ui_kit::pane_grid`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SidebarTab {
-    #[default]
+    Widgets,
     Details,
     Weapons,
     Values,
@@ -224,12 +238,21 @@ enum SidebarTab {
 }
 
 impl SidebarTab {
-    fn rail(self) -> RailTab<Self> {
-        RailTab { tab: self, icon: self.icon(), name: self.name() }
+    const ALL: [Self; 5] = [Self::Widgets, Self::Details, Self::Weapons, Self::Values, Self::GameState];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Widgets => "widgets",
+            Self::Details => "details",
+            Self::Weapons => "weapons",
+            Self::Values => "values",
+            Self::GameState => "states",
+        }
     }
 
     fn icon(self) -> RailIcon {
         match self {
+            Self::Widgets => RailIcon::Button(ButtonIcon::Group),
             Self::Details => RailIcon::Tag(*b"chdt"),
             Self::Weapons => RailIcon::Tag(*b"weap"),
             Self::Values => RailIcon::Button(ButtonIcon::Function),
@@ -239,6 +262,7 @@ impl SidebarTab {
 
     fn name(self) -> &'static str {
         match self {
+            Self::Widgets => "Widgets",
             Self::Details => "Details",
             Self::Weapons => "Weapons",
             Self::Values => "Values",
@@ -553,12 +577,12 @@ pub(in crate::app) struct HudPreviewState {
     pub(in crate::app) details_documents: HashMap<String, Result<String, String>>,
     /// Those documents' own definitions, for their fields' help.
     pub(in crate::app) details_docs: HashMap<String, Arc<crate::app::help::DefDocs>>,
-    sidebar_width: f32,
-    /// The sidebar's section shown, and whether it is folded to its tabs.
-    sidebar_tab: SidebarTab,
-    sidebar_folded: bool,
-    /// The Widgets pane's width, left of the preview.
-    widgets_width: f32,
+    /// Where the page's tabs are, which of them show, and the panes' sizes.
+    panes: GridState,
+    /// The saved layout the panes show (`ui_kit::pane_layouts`), and one
+    /// picked, laid out once the panes next draw.
+    layout_pick: LayoutPick,
+    pending_layout: Option<LayoutChange>,
     /// The HUDs folded shut in the Widgets pane, on a page that shows
     /// several.
     folded_huds: std::collections::HashSet<Layer>,
@@ -677,10 +701,9 @@ impl Default for HudPreviewState {
             details_height: None,
             details_documents: HashMap::new(),
             details_docs: HashMap::new(),
-            sidebar_width: 280.0 + TAB_RAIL_WIDTH,
-            sidebar_tab: SidebarTab::Details,
-            sidebar_folded: false,
-            widgets_width: 260.0,
+            panes: new_grid(),
+            layout_pick: LayoutPick::default(),
+            pending_layout: None,
             folded_huds: std::collections::HashSet::new(),
             built: None,
             made: MadeFrom::default(),
@@ -806,17 +829,6 @@ impl HudPreviewState {
 
 #[cfg(test)]
 impl HudPreviewState {
-    /// Select a sidebar section in the headless picker and screenshot tests.
-    pub(in crate::app) fn sidebar_for_shot(&mut self, tab: &str) {
-        match tab {
-            "folded" => self.sidebar_folded = true,
-            "weapons" => self.sidebar_tab = SidebarTab::Weapons,
-            "values" => self.sidebar_tab = SidebarTab::Values,
-            "states" => self.sidebar_tab = SidebarTab::GameState,
-            _ => self.sidebar_tab = SidebarTab::Details,
-        }
-    }
-
     /// Every HUD definition the preview shows, by path, but the page's own.
     pub(in crate::app) fn shown_huds(&self) -> Vec<String> {
         let Some(built) = &self.built else {
@@ -871,6 +883,20 @@ impl HudPreviewState {
         let (collection, widget) = self.selected?;
         let widget = self.built.as_ref()?.hud.collections.get(collection)?.widgets.get(widget)?;
         Some(widget.base.placements.first()?.offset.to_array())
+    }
+}
+
+#[cfg(test)]
+impl HudPreviewState {
+    /// For screenshots: the sidebar's `tab` (details, weapons, values or
+    /// states) shown, or with `folded`, the sidebar folded.
+    pub(in crate::app) fn sidebar_for_shot(&mut self, tab: &str) {
+        if tab == "folded" {
+            self.panes.set_folded(Side::Right, true);
+            return;
+        }
+        let tab = SidebarTab::ALL.into_iter().find(|known| known.id() == tab).unwrap_or(SidebarTab::Details);
+        self.panes.show(&every_tab(), tab.id(), &GRID, f32::INFINITY);
     }
 }
 
@@ -1771,23 +1797,33 @@ fn draw_page(ui: &mut Ui, tab: &mut PreviewTab) {
     let (whole, _) = ui.allocate_exact_size(size, Sense::hover());
     // A pixel short of the page's bottom, so the cards' bottom borders,
     // drawn on their edges, aren't cut in half there: level with the
-    // sidebar's, drawn inside its own.
+    // panes', drawn inside their own.
     let whole = Rect::from_min_max(whole.min, whole.max - Vec2::new(0.0, 1.0));
-    // The Widgets pane left of the preview, as layers sit beside a canvas.
-    let left = split_left_sidebar(whole, state.widgets_width, WIDGETS_LIMITS);
-    draw_sidebar_resize_handle(ui, &left, whole.width(), &mut state.widgets_width, WIDGETS_LIMITS, "hud_preview_widgets_resize");
-    in_rect(ui, left.sidebar, "hud_preview_widgets_pane", |ui| draw_widgets_pane(ui, state));
-    let page = left.main;
-    let split = split_tabbed_sidebar(page, state.sidebar_width, SIDEBAR_LIMITS, state.sidebar_folded);
-    if !state.sidebar_folded {
-        draw_sidebar_resize_handle(ui, &split, page.width(), &mut state.sidebar_width, SIDEBAR_LIMITS, "hud_preview_resize");
+    let (menus, whole) = split_menu_strip(whole);
+    // A new tab opens on the kind's default layout; one laid out last pass
+    // is the layout as picked.
+    if let Some(change) = state.layout_pick.start(ui.ctx(), LayoutKind::Hud) {
+        state.pending_layout = Some(change);
     }
-    let tabs: Vec<RailTab<SidebarTab>> = sidebar_tabs(state).map(SidebarTab::rail).collect();
-    // Its border is drawn inside its frame: down to the page's bottom, level
-    // with the cards' borders drawn on their edges.
-    let sidebar = Rect::from_min_max(split.sidebar.min, split.sidebar.max + Vec2::new(0.0, 1.0));
-    let content = draw_tab_rail(ui, sidebar, "hud_preview_rail", &tabs, &mut state.sidebar_tab, &mut state.sidebar_folded);
-    in_rect(ui, split.main, "hud_preview_screen_card", |ui| {
+    match state.pending_layout.take() {
+        Some(LayoutChange::Standard) => state.panes = new_grid(),
+        Some(LayoutChange::Apply(saved)) => state.panes = GridState::restore(&saved, &every_tab()),
+        None => {}
+    }
+    let tabs = page_tabs(state);
+    let layout = state.panes.layout(&GRID, whole, &tabs);
+    let panes = &state.panes;
+    state.layout_pick.settle(|| panes.save(Vec::new()));
+    // The menu row: for now the Layout menu alone.
+    draw_in_menu_strip(ui, menus, "hud_preview_menus", |ui| {
+        let panes = &state.panes;
+        let page = LayoutPage { kind: LayoutKind::Hud, matches: &|saved| panes.matches(saved), now: &|| panes.save(Vec::new()), sides: panes.side_shapes() };
+        if let Some(change) = draw_layout_menu(ui, &page, &mut state.layout_pick, false) {
+            state.pending_layout = Some(change);
+            ui.ctx().request_repaint();
+        }
+    });
+    in_rect(ui, layout.main, "hud_preview_screen_card", |ui| {
         draw_model_preview_section_with_header_wrap(ui, SectionKind::Bitmap, "HUD Preview", None, None, |ui, part| {
             match part {
                 ModelPreviewSectionPart::Header => draw_header(ui, &mut tab.hud),
@@ -1796,41 +1832,114 @@ fn draw_page(ui: &mut Ui, tab: &mut PreviewTab) {
         });
     });
     let state = &mut tab.hud;
-    let Some(content) = content else {
+    // Out of the state while the tabs, which take all of it, draw.
+    let mut grid = std::mem::replace(&mut state.panes, new_grid());
+    let mut details_shown = false;
+    let mut reset = false;
+    grid.draw(
+        ui,
+        "hud_preview",
+        &GRID,
+        &layout,
+        &tabs,
+        &mut |ui, tab| {
+            let Some(tab) = SidebarTab::ALL.into_iter().find(|known| known.id() == tab.id) else { return };
+            details_shown |= tab == SidebarTab::Details;
+            draw_tab(ui, state, tab);
+        },
+        &mut |ui, _| {
+            if ui.button("Reset layout").on_hover_text("Widgets back on the left, and every other tab on the right.").clicked() {
+                reset = true;
+                crate::app::ui_kit::button_icons::close_menu(ui);
+            }
+        },
+    );
+    if !details_shown {
         state.details_slot = None;
+    }
+    state.panes = if reset { new_grid() } else { grid };
+    if reset {
+        state.layout_pick = LayoutPick::standard();
+    }
+}
+
+/// Every tab a page can have, shown.
+fn every_tab() -> [GridTab; 5] {
+    SidebarTab::ALL.map(|tab| GridTab {
+        id: tab.id(),
+        title: tab.name(),
+        icon: tab.icon(),
+        home: if tab == SidebarTab::Widgets { Side::Left } else { Side::Right },
+        shown: true,
+        least_width: 0.0,
+    })
+}
+
+/// The page's tabs: Weapons shown only where it has some.
+fn page_tabs(state: &HudPreviewState) -> [GridTab; 5] {
+    let mut tabs = every_tab();
+    let weapons = has_weapons(state);
+    for tab in &mut tabs {
+        tab.shown = tab.id != SidebarTab::Weapons.id() || weapons;
+    }
+    tabs
+}
+
+/// `tab` filling its pane. Widgets scrolls its own rows; the other tabs'
+/// cards scroll together, clear of the scroll bar that floats over the
+/// pane's right edge.
+fn draw_tab(ui: &mut Ui, state: &mut HudPreviewState, tab: SidebarTab) {
+    if tab == SidebarTab::Widgets {
+        draw_widgets_pane(ui, state);
         return;
-    };
-    // Padded inside the sidebar's border, as the Model Preview's is; the
-    // scroll area reaches the border at the right, its floating bar riding
-    // in that padding.
-    let content = Rect::from_min_max(content.min + Vec2::splat(SIDEBAR_PADDING), content.max - Vec2::new(0.0, SIDEBAR_PADDING));
-    in_rect(ui, content, "hud_preview_sidebar", |ui| {
-        let gutter = SIDEBAR_PADDING;
+    }
+    // The scroll area reaches the pane's border at the right, its floating
+    // bar riding in the padding.
+    let mut rect = ui.max_rect();
+    rect.max.x += SIDEBAR_PADDING;
+    in_rect(ui, rect, "hud_preview_tab", |ui| {
         crate::app::ScrollArea::vertical()
-            .id_salt("hud_preview_sidebar_body")
+            .id_salt(("hud_preview_sidebar_body", tab.id()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Frame::NONE
-                    .inner_margin(egui::Margin { right: gutter as i8, ..Default::default() })
+                    .inner_margin(egui::Margin { right: SIDEBAR_PADDING as i8, ..Default::default() })
                     .show(ui, |ui| {
                         ui.add_space(-(8.0 - ui.spacing().item_spacing.y).max(0.0));
-                        draw_sidebar(ui, state);
+                        match tab {
+                            SidebarTab::Widgets | SidebarTab::Details => draw_details_card(ui, state),
+                            SidebarTab::Weapons => draw_weapons_card(ui, state),
+                            SidebarTab::Values => draw_values_card(ui, state),
+                            SidebarTab::GameState => draw_game_state_card(ui, state),
+                        }
                     });
             });
     });
 }
 
 fn draw_header(ui: &mut Ui, state: &mut HudPreviewState) {
+    const VIEW: (ButtonIcon, &str, &str) = (ButtonIcon::ToolInspect, "Inspect", "Look at the HUD: a click picks a widget to see its details.");
+    const EDIT: (ButtonIcon, &str, &str) =
+        (ButtonIcon::ToolSelect, "Edit", "Pick and drag widgets, widget groups and origins to move them in their HUD definitions.");
     let mut editing = state.editing;
-    egui::ComboBox::from_id_salt("hud_preview_edit")
-        .selected_text(if editing { "Edit" } else { "View" })
-        .width(64.0)
-        .show_ui(ui, |ui| {
-            ui.selectable_value(&mut editing, false, "View");
-            ui.selectable_value(&mut editing, true, "Edit");
-        })
-        .response
-        .on_hover_text("View looks at the HUD. Edit drags widgets, widget groups and origins to move them in their HUD definitions.");
+    let (icon, label, _) = if editing { EDIT } else { VIEW };
+    crate::app::ui_kit::button_icons::fixed_width_icon_text_menu_button(ui, icon, label, 84.0, |ui| {
+        ui.set_width(200.0);
+        for (on, (icon, label, tip)) in [(false, VIEW), (true, EDIT)] {
+            let picked = ui
+                .with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                    crate::app::ui_kit::button_icons::selectable_icon_text_button(ui, icon, label, editing == on)
+                })
+                .inner
+                .on_hover_text(tip);
+            if picked.clicked() {
+                editing = on;
+                ui.close();
+            }
+        }
+    })
+    .response
+    .on_hover_text(format!("Mode: {label}"));
     if editing != state.editing {
         cancel_drag(state);
         state.editing = editing;
@@ -3323,31 +3432,6 @@ fn has_weapons(state: &HudPreviewState) -> bool {
     state.holds_weapons || state.built.as_ref().is_some_and(|built| !built.grenades.is_empty())
 }
 
-/// The sidebar's tabs: those this page has.
-fn sidebar_tabs(state: &HudPreviewState) -> impl Iterator<Item = SidebarTab> {
-    let weapons = has_weapons(state);
-    [SidebarTab::Details, SidebarTab::Weapons, SidebarTab::Values, SidebarTab::GameState]
-        .into_iter()
-        .filter(move |tab| *tab != SidebarTab::Weapons || weapons)
-}
-
-fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
-    // A tab this page lacks (Weapons on a bare HUD) shows Details.
-    if !sidebar_tabs(state).any(|tab| tab == state.sidebar_tab) {
-        state.sidebar_tab = SidebarTab::Details;
-    }
-    let tab = state.sidebar_tab;
-    if tab != SidebarTab::Details {
-        state.details_slot = None;
-    }
-    match tab {
-        SidebarTab::Details => draw_details_card(ui, state),
-        SidebarTab::Weapons => draw_weapons_card(ui, state),
-        SidebarTab::Values => draw_values_card(ui, state),
-        SidebarTab::GameState => draw_game_state_card(ui, state),
-    }
-}
-
 /// The Values card: the game values the picked widget, group or HUD reads.
 fn draw_values_card(ui: &mut Ui, state: &mut HudPreviewState) {
     let Some(built) = &state.built else {
@@ -3502,7 +3586,7 @@ fn draw_details_card(ui: &mut Ui, state: &mut HudPreviewState) {
 /// The Details card's height before its fields have drawn: its header row.
 const DETAILS_FIRST_HEIGHT: f32 = 32.0;
 
-/// The Widgets pane, left of the preview: every HUD shown, its widget
+/// The Widgets tab: every HUD shown, its widget
 /// groups (collections) and their widgets, like layers in an image
 /// editor. Each HUD, group and widget folds and shows or hides; a widget
 /// picked here is picked in the preview.

@@ -24,7 +24,6 @@ pub const CARD: CardDef = CardDef {
     title: "AI layout",
     icon: ButtonIcon::NavigationPane,
     games: GameSet::ALL,
-    default_open: false,
     needs_level: true,
     header: None,
     body: draw_body,

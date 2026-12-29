@@ -153,7 +153,7 @@ impl Dialog for ContainerFolderDialog {
             } else {
                 "New Folder"
             };
-            WindowHeader::new(title).icon(if renaming { ButtonIcon::Rename } else { ButtonIcon::Add })
+            WindowHeader::new(title).icon(if renaming { ButtonIcon::Rename } else { ButtonIcon::NewFolder })
                 .close(&mut open).margin(WINDOW_SIDE_MARGIN).gap(10.0).show(ctx, |window| window
                 .constrain_to(window_work_area(ctx))
                 .id(egui::Id::unique("container_folder"))
@@ -222,7 +222,7 @@ impl Dialog for ContainerFolderDialog {
                     ui.add_space(10.0);
                     window_footer_band(ui, 40.0, |ui| {
                         if icon_text_button(ui, ButtonIcon::Clear, "Cancel", true).clicked() { cancel = true; }
-                        if icon_text_button(ui, if renaming { ButtonIcon::Rename } else { ButtonIcon::Add },
+                        if icon_text_button(ui, if renaming { ButtonIcon::Rename } else { ButtonIcon::NewFolder },
                             if renaming { "Rename" } else { "Create Folder" }, !state.name_input.trim().is_empty()).clicked()
                         {
                             do_apply = true;

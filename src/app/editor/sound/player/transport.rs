@@ -73,7 +73,7 @@ pub(super) fn draw_zoom_menu(
     let (Some(duration), Some(waveform)) = (duration.filter(|duration| *duration > 0.0), waveform)
     else {
         ui.add_enabled_ui(false, |ui| {
-            icon_dropdown_button(ui, ButtonIcon::Find, "Zoom", |_| {});
+            icon_dropdown_button(ui, ButtonIcon::Zoom, "Zoom", |_| {});
         });
         return;
     };
@@ -83,7 +83,7 @@ pub(super) fn draw_zoom_menu(
     let whole = view.whole(duration);
     let closest = view.span <= min_span + 1e-9;
     let mut zoomed = None;
-    icon_dropdown_button(ui, ButtonIcon::Find, "Zoom (Ctrl/Cmd + wheel)", |ui| {
+    icon_dropdown_button(ui, ButtonIcon::Zoom, "Zoom (Ctrl/Cmd + wheel)", |ui| {
         ui.horizontal(|ui| {
             // Buttons as they look outside a menu, which flattens them.
             ui.style_mut().visuals.widgets = ui.ctx().global_style().visuals.widgets.clone();

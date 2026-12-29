@@ -2,6 +2,7 @@
 //! prompt, and discarding changes.
 
 use super::*;
+use crate::app::editor::objectives::ObjectivesViewState;
 
 impl Baboon {
     /// Throw away a tag's unsaved edits and put it back the way its source has
@@ -38,6 +39,14 @@ impl Baboon {
             return;
         }
         let label = self.model.tag_path_label(key);
+        // AI Objectives edits renumber the level's performances resource in
+        // the same step; that one keeps its changes (others may be in it too),
+        // so say it's still unsaved.
+        let resources: Vec<String> = self.model.unsaved_level_resources(kit, key).iter().map(|resource| self.model.tag_path_label(resource)).collect();
+        let failure = if resources.is_empty() { String::new() } else { format!("; {} still has unsaved changes", resources.join(", ")) };
+        // Its page keeps its place through the reload: the tab showing, and
+        // on AI Objectives the objective and the page's layout.
+        let place = self.tag_page_place(kit, key);
         // A changed-on-disk banner or a pending reload goes with the edits
         // it was about.
         self.kit_and_view(kit).forget_document(key);
@@ -46,7 +55,7 @@ impl Baboon {
         // but stops nothing: the document is already gone, and stopping here
         // left an open tab with nothing loaded, or a new tag's browser entry
         // with no copy behind it.
-        let mut failure = String::new();
+        let mut failure = failure;
         if had_overlay {
             let now = ctx.input(|input| input.time);
             if let Err(error) = self.checkpoint_campaign_project(kit, now) {
@@ -68,8 +77,34 @@ impl Baboon {
             } else if !self.load_campaign_overlay_for_key(kit, key) {
                 self.load_tag_in(kit, key.to_owned(), ctx, false);
             }
+            self.restore_tag_page_place(kit, key, place);
         }
         self.model.error(format!("Discarded unsaved changes to {label}{failure}"));
+    }
+
+    /// Where tag `key`'s page is: which of its tabs shows, and its AI
+    /// Objectives page's state, as far as it outlasts a reload.
+    fn tag_page_place(&mut self, kit: usize, key: &str) -> TagPagePlace {
+        let caches = &mut self.views[self.model.kits[kit].id].caches;
+        TagPagePlace {
+            model_tab: caches.model_previews.get(key).map(|preview| preview.active_tab),
+            bitmap_tab: caches.bitmap_previews.get(key).map(|preview| preview.active_tab),
+            objectives: caches.objectives.remove(key).map(ObjectivesViewState::kept_through_reload),
+        }
+    }
+
+    /// Put tag `key`'s page back at `place`, once it has been reloaded.
+    fn restore_tag_page_place(&mut self, kit: usize, key: &str, place: TagPagePlace) {
+        let caches = &mut self.views[self.model.kits[kit].id].caches;
+        if let Some(tab) = place.model_tab {
+            caches.model_previews.entry(key.to_owned()).or_default().active_tab = tab;
+        }
+        if let Some(tab) = place.bitmap_tab {
+            caches.bitmap_previews.entry(key.to_owned()).or_default().active_tab = tab;
+        }
+        if let Some(objectives) = place.objectives {
+            caches.objectives.insert(key.to_owned(), objectives);
+        }
     }
 
     /// Drop a brand-new (never-saved) container tag's browser entry, closing its
@@ -609,6 +644,13 @@ pub(in crate::app) struct DiscardButton {
     width: f32,
     /// Whether this click only arms the discard. False means it deletes.
     arming: bool,
+}
+
+/// Where a tag's page was, kept while the tag reloads.
+struct TagPagePlace {
+    model_tab: Option<crate::app::model_preview::state::ModelTagPanelTab>,
+    bitmap_tab: Option<crate::app::editor::bitmap_state::BitmapPanelTab>,
+    objectives: Option<ObjectivesViewState>,
 }
 
 /// What the prompt's discard button says and does.
@@ -1865,6 +1907,26 @@ mod tests {
 
         app.discard_tag_changes(0, &key, &ctx());
         assert_eq!(app.model.status, "That tag has no unsaved changes");
+    }
+
+    /// Discarding keeps the tag's page where it was: the tab showing, and
+    /// the AI Objectives page on the objective it showed, not Tag Fields.
+    #[test]
+    fn discarding_keeps_the_tags_page_where_it_was() {
+        use crate::app::model_preview::state::ModelTagPanelTab;
+        let (_kit, mut app, key, _other) = edited("discard-keeps-place");
+        let id = app.model.kits[0].id;
+        app.views[id].caches.model_previews.entry(key.clone()).or_default().active_tab = ModelTagPanelTab::ModelPreview;
+        let page = app.views[id].caches.objectives.entry(key.clone()).or_default();
+        page.active = true;
+        page.objective = 3;
+        app.discard_tag_changes(0, &key, &ctx());
+        pump_until(&mut app, "the reload", |app| app.model.kits[0].parsed_tags.contains_key(&key));
+        let caches = &app.views[id].caches;
+        assert!(caches.model_previews.get(&key).is_some_and(|preview| preview.active_tab == ModelTagPanelTab::ModelPreview));
+        let page = caches.objectives.get(&key).expect("the AI Objectives page is kept");
+        assert!(page.active);
+        assert_eq!(page.objective, 3);
     }
 
     /// The Material Editor's Reset reloads a shader that is open in a tab

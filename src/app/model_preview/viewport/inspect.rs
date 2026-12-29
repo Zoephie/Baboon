@@ -12,7 +12,8 @@ use crate::app::model_preview::next::host::input::Probe;
 use crate::app::model_preview::next::host::view::Eye;
 use crate::app::model_preview::state::ModelPreviewState;
 use crate::app::ui_kit::style::{foundation_group_bg, foundation_group_edge, text_dark};
-use crate::app::ui_kit::tag_icons::{tag_icon, tag_icon_image};
+use crate::app::ui_kit::button_icons::{ButtonIcon, paint_button_icon_at};
+use crate::app::ui_kit::tag_icons::{TagIcon, tag_icon, tag_icon_colour, tag_icon_image};
 use crate::core::game::GameId;
 
 const SETTLE_SECONDS: f64 = 0.25;
@@ -143,18 +144,27 @@ pub(in crate::app::model_preview) fn probe(
     Some(Probe { point: hit.point, object: None })
 }
 
-/// Names of the surface and its shader, painted in the viewport footer corner.
+/// A line's icon in the details box.
+enum LineIcon {
+    /// The region icon, in its model's colour.
+    Region(egui::Color32),
+    Tag(TagIcon),
+}
+
+/// Names of the surface and its shader, painted in the viewport footer
+/// corner: the region icon in its model's colour, then the shader's icon.
 pub(in crate::app::model_preview) fn draw_details(ui: &mut Ui, loaded: &LoadedPreview, state: &ModelPreviewState, eye: &Eye<'_>) {
     let Some(pane) = state.inspect.pane(eye.pane.id) else { return };
     let Some(hit) = pane.hit.filter(|_| pane.query.as_ref().is_some_and(|query| query.world == loaded.world.id)) else { return };
     let assets = &loaded.world.assets;
     let game = assets.game;
     let group = if game == Some(GameId::HaloCe) { *b"mod2" } else { *b"mode" };
-    let mut rows = vec![(tag_icon(Some(u32::from_be_bytes(group)), game), format!("Mesh {} · Part {}", hit.mesh.mesh, hit.part))];
+    let region = tag_icon_colour(u32::from_be_bytes(group), game).unwrap_or_else(text_dark);
+    let mut rows = vec![(LineIcon::Region(region), format!("Mesh {} · Part {}", hit.mesh.mesh, hit.part))];
     if let Some(shader) = assets.materials.get(hit.material.0 as usize).and_then(|entry| entry.origin.as_ref()).map(|origin| &origin.shader) {
         let path = shader.name.as_str();
         let name = path.rsplit('\\').next().unwrap_or(path);
-        rows.push((tag_icon(Some(shader.group), game), name.to_owned()));
+        rows.push((LineIcon::Tag(tag_icon(Some(shader.group), game)), name.to_owned()));
     }
     let font = egui::FontId::proportional(12.0);
     let galleys: Vec<_> = rows.into_iter().map(|(icon, text)| {
@@ -172,7 +182,12 @@ pub(in crate::app::model_preview) fn draw_details(ui: &mut Ui, loaded: &LoadedPr
     for (line, (line_icon, galley)) in galleys.into_iter().enumerate() {
         let center_y = rect.top() + pad + row * (line as f32 + 0.5);
         let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + pad + icon * 0.5, center_y), egui::Vec2::splat(icon));
-        tag_icon_image(clipped.ctx(), line_icon, icon).fit_to_exact_size(icon_rect.size()).paint_at(&clipped, icon_rect);
+        match line_icon {
+            LineIcon::Region(colour) => paint_button_icon_at(&clipped, ButtonIcon::Region, icon_rect, colour),
+            LineIcon::Tag(line_icon) => {
+                tag_icon_image(clipped.ctx(), line_icon, icon).fit_to_exact_size(icon_rect.size()).paint_at(&clipped, icon_rect);
+            }
+        }
         painter.galley(egui::pos2(icon_rect.right() + gap, center_y - galley.size().y * 0.5), galley, text_dark());
     }
 }

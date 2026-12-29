@@ -388,7 +388,9 @@ fn refresh_model_is_in_the_viewport_header() {
     // Reset. The sidebar starts 36 points left of the card's title (8 of
     // padding, a 24-point toggle and a 4-point gap), and the panel's
     // border and padding before that.
-    let sidebar_right = setup.left() - 36.0 - inset + h.app.model.prefs.viewport.setup_width;
+    // The width kept is the cards', the tab strip beside them.
+    let sidebar_right =
+        setup.left() - 36.0 - inset + h.app.model.prefs.viewport.setup_width + crate::app::ui_kit::dock::TAB_RAIL_WIDTH;
     let reset = h.ctx.viewport(|viewport| {
         viewport
             .prev_pass
@@ -652,20 +654,29 @@ fn dragging_the_model_setup_edge_sets_and_saves_its_width() {
     let title = setup_title(&h);
     h.drag(title.center(), egui::vec2(-100.0, 0.0));
     assert_eq!(h.app.model.prefs.viewport.setup_width, DEFAULT_MODEL_SETUP_WIDTH);
-    // The gap left of the card (the title sits past 8 points of header
-    // padding and a 24-point toggle with its 8-point gap; then the
+    // The gap left of the sidebar (the title sits past 8 points of header
+    // padding, 8 of the panel's, the border and the 34-point tab strip; then the
     // 8-point gap): wider by what it moved.
-    let edge = egui::pos2(title.left() - 44.0, title.center().y + 100.0);
+    let edge = egui::pos2(title.left() - 47.0, title.center().y + 100.0);
     h.drag(edge, egui::vec2(-100.0, 0.0));
     let widened = h.app.model.prefs.viewport.setup_width;
     assert!((widened - (DEFAULT_MODEL_SETUP_WIDTH + 100.0)).abs() < 1.0, "{widened}");
     assert!((setup_title(&h).left() - (title.left() - 100.0)).abs() < 1.0);
-    // Far to the right: no narrower than its least.
-    let edge = egui::pos2(setup_title(&h).left() - 44.0, edge.y);
+    // A little past its least: no narrower than that.
+    let edge = egui::pos2(setup_title(&h).left() - 47.0, edge.y);
+    let past = h.app.model.prefs.viewport.setup_width - MIN_MODEL_SETUP_WIDTH + 20.0;
+    h.drag(edge, egui::vec2(past, 0.0));
+    assert_eq!(h.app.model.prefs.viewport.setup_width, MIN_MODEL_SETUP_WIDTH);
+    // Far to the right, to almost nothing: it folds, and opens at its least.
+    let edge = egui::pos2(setup_title(&h).left() - 47.0, edge.y);
     h.drag(edge, egui::vec2(2_000.0, 0.0));
+    h.idle(30);
+    assert!(!h.painted.iter().any(|text| text == "Permutations"), "folded: {:?}", h.painted);
+    h.click_rail("Show the sidebar");
+    h.idle(30);
     assert_eq!(h.app.model.prefs.viewport.setup_width, MIN_MODEL_SETUP_WIDTH);
     // Far to the left: the viewport keeps its least width.
-    let edge = egui::pos2(setup_title(&h).left() - 44.0, edge.y);
+    let edge = egui::pos2(setup_title(&h).left() - 47.0, edge.y);
     h.drag(edge, egui::vec2(-3_000.0, 0.0));
     let widest = h.app.model.prefs.viewport.setup_width;
     assert!(widest > DEFAULT_MODEL_SETUP_WIDTH + 400.0, "{widest}");
@@ -957,6 +968,7 @@ fn a_level_of_detail_switch_keeps_the_page_steady() {
     let clip = clips.iter().position(|clip| clip.name.contains("rifle:idle"));
     assert!(clip.is_some(), "the brute has an idle with a rifle");
     page.of_mut(&mut drawn.h).object.animation.pick(clip);
+    drawn.h.pick_setup_tab("behavior");
     // Settled: Game Shaders' cards drawn and the clip playing.
     drawn.until("the cards and the clip", |h| {
         let now = shown(h);

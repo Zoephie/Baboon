@@ -284,6 +284,140 @@ fn clicking_the_sidebars_strip_changes_folds_and_opens_it() {
     assert!(shows(&page, "Values"), "{:?}", page.h.painted);
 }
 
+/// Game State dragged under Values gets a pane of its own there, so both
+/// show at once; Reset layout puts it back with the others.
+#[test]
+fn a_hud_tab_stacks_under_another_and_resets() {
+    let mut page = Page::open(&REACH);
+    let shows = |page: &Page, card: &str| page.h.painted.iter().any(|text| text.trim() == card);
+    page.h.click_rail("Values");
+    let rail = |page: &Page, tip: &str| {
+        let id = crate::app::ui_kit::dock::rail_button_id(tip);
+        page.h.ctx.data(|data| data.get_temp::<egui::Rect>(id)).unwrap_or_else(|| panic!("no {tip:?}")).center()
+    };
+    let from = rail(&page, "Game State");
+    // Near the bottom of the right side's pane.
+    let to = egui::pos2(from.x + 120.0, page.h.screen.y - 90.0);
+    page.h.drag(from, to - from);
+    assert!(shows(&page, "Values") && shows(&page, "Game State"), "both show: {:?}", page.h.painted);
+    let at = rail(&page, "Game State");
+    page.h.frame(vec![pointer_at(at)]);
+    for pressed in [true, false] {
+        page.h.frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE }]);
+    }
+    page.h.idle(4);
+    page.h.click("Reset layout", 0);
+    page.h.idle(4);
+    assert!(!(shows(&page, "Values") && shows(&page, "Game State")), "one pane again: {:?}", page.h.painted);
+}
+
+/// A layout saved from the Layout menu is kept in the preferences, comes
+/// back when picked after Standard, and, set as the default, is the one a
+/// new page opens on.
+#[test]
+fn a_saved_layout_switches_back_and_opens_new_pages() {
+    use crate::app::ui_kit::pane_layouts::LayoutKind;
+    let mut page = Page::open(&REACH);
+    let shows = |page: &Page, card: &str| page.h.painted.iter().any(|text| text.trim() == card);
+    let both = |page: &Page| shows(page, "Values") && shows(page, "Game State");
+    assert!(shows(&page, "Standard") && !shows(&page, "Standard \u{2022}"), "opens unchanged: {:?}", page.h.painted);
+    page.h.click_rail("Values");
+    let rail = |page: &Page, tip: &str| {
+        let id = crate::app::ui_kit::dock::rail_button_id(tip);
+        page.h.ctx.data(|data| data.get_temp::<egui::Rect>(id)).unwrap_or_else(|| panic!("no {tip:?}")).center()
+    };
+    let from = rail(&page, "Game State");
+    page.h.drag(from, egui::pos2(from.x + 120.0, page.h.screen.y - 90.0) - from);
+    assert!(both(&page));
+    assert!(shows(&page, "Standard \u{2022}"), "changed from Standard: {:?}", page.h.painted);
+
+    page.h.click("Standard \u{2022}", 0);
+    page.h.click("Save as New Layout\u{2026}", 0);
+    page.h.frame(vec![egui::Event::Text("Tuning".to_owned())]);
+    page.h.click("Save", 0);
+    page.h.idle(4);
+    let kept = &page.h.app.model.prefs.preview_layouts;
+    assert_eq!(kept.of(LayoutKind::Hud).layouts.iter().map(|layout| layout.name.as_str()).collect::<Vec<_>>(), ["Tuning"]);
+    assert!(shows(&page, "Tuning"), "the menu names it: {:?}", page.h.painted);
+
+    page.h.click("Tuning", 0);
+    assert!(shows(&page, "default"), "Standard marked the default at its right: {:?}", page.h.painted);
+    page.h.click("Standard", 0);
+    page.h.idle(4);
+    assert!(!both(&page), "Standard: one pane");
+    page.h.click("Standard", 0);
+    page.h.click("Tuning", 0);
+    page.h.idle(4);
+    assert!(both(&page), "Tuning again: {:?}", page.h.painted);
+    assert!(!shows(&page, "Tuning \u{2022}"), "as saved");
+
+    // Set as Default is in the layout's own "…" menu, shown while its row
+    // is hovered.
+    page.h.click("Tuning", 0);
+    let row = page.h.painted_rects.iter().filter(|(text, _)| text == "Tuning").nth(1).map(|(_, rect)| *rect).expect("Tuning's row");
+    page.h.frame(vec![egui::Event::PointerMoved(row.center())]);
+    page.h.frame(Vec::new());
+    let more = page.h.ctx.data(|data| data.get_temp::<egui::Rect>(crate::app::ui_kit::pane_layouts::more_button_id("Tuning"))).expect("its \u{2026} button");
+    page.h.click_at(more.center());
+    page.h.idle(2);
+    page.h.click("Set as Default", 0);
+    page.h.idle(4);
+    assert_eq!(page.h.app.model.prefs.preview_layouts.of(LayoutKind::Hud).default.as_deref(), Some("Tuning"));
+    // A page opened afresh starts on it.
+    page.h.app.views[page.id].caches.model_previews.get_mut(&page.weapon).unwrap().hud = Default::default();
+    page.settle();
+    page.h.idle(4);
+    assert!(both(&page), "the default: {:?}", page.h.painted);
+
+    // A row's "…" menu, opened from the menu of the page on `shown`.
+    let more = |page: &mut Page, shown: &str, name: &str| {
+        page.h.click(shown, 0);
+        let row = page.h.painted_rects.iter().filter(|(text, _)| text == name).nth(usize::from(shown == name)).map(|(_, rect)| *rect).expect("the row");
+        page.h.frame(vec![egui::Event::PointerMoved(row.center())]);
+        page.h.frame(Vec::new());
+        let at = page.h.ctx.data(|data| data.get_temp::<egui::Rect>(crate::app::ui_kit::pane_layouts::more_button_id(name))).expect("its \u{2026} button");
+        page.h.click_at(at.center());
+        page.h.idle(2);
+    };
+
+    // Renaming a layout the page doesn't show leaves the page on its own.
+    page.h.click("Tuning", 0);
+    page.h.click("Save as New Layout\u{2026}", 0);
+    page.h.frame(vec![egui::Event::Text("Other".to_owned())]);
+    page.h.click("Save", 0);
+    page.h.idle(4);
+    page.h.click("Other", 0);
+    page.h.click("Tuning", 0);
+    page.h.idle(4);
+    more(&mut page, "Tuning", "Other");
+    page.h.click("Rename\u{2026}", 0);
+    page.h.idle(2);
+    page.h.frame(vec![egui::Event::Text(" 2".to_owned())]);
+    page.h.click("Rename", 0);
+    page.h.idle(4);
+    let names = |page: &Page| page.h.app.model.prefs.preview_layouts.of(LayoutKind::Hud).layouts.iter().map(|layout| layout.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&page), ["Tuning", "Other 2"]);
+    assert!(shows(&page, "Tuning") && !shows(&page, "Other 2"), "still on Tuning: {:?}", page.h.painted);
+    more(&mut page, "Tuning", "Other 2");
+    page.h.click("Delete", 0);
+    page.h.idle(4);
+    assert_eq!(names(&page), ["Tuning"]);
+
+    // Its "…" menu renames it, the name field opening under the list,
+    // and deletes it.
+    more(&mut page, "Tuning", "Tuning");
+    page.h.click("Rename\u{2026}", 0);
+    page.h.idle(2);
+    assert!(shows(&page, "New name"), "renaming: {:?}", page.h.painted);
+    page.h.frame(vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+    page.h.idle(2);
+    more(&mut page, "Tuning", "Tuning");
+    page.h.click("Delete", 0);
+    page.h.idle(4);
+    let kept = page.h.app.model.prefs.preview_layouts.of(LayoutKind::Hud);
+    assert!(kept.layouts.is_empty() && kept.default.is_none(), "deleted, and no longer the default");
+}
+
 /// The Materials card on "None" counts only its own documents: a HUD tag
 /// the Details card holds for the same page is neither let go of nor asked
 /// to be, every frame.
@@ -294,8 +428,7 @@ fn the_materials_card_leaves_a_held_hud_alone() {
     let object = ModelPreviewState::loaded_with_shaders_for_test(&page.weapon, &[(b"rmsh", "shaders\\smoke")]);
     show_object_page(&mut page.h, &page.weapon, object);
     page.h.idle(4);
-    page.h.toggle("Materials");
-    page.h.idle(4);
+    page.h.pick_setup_tab("materials");
     assert!(page.h.painted.iter().any(|text| text.trim() == "None"), "on None: {:?}", page.h.painted);
     assert!(page.h.app.model.kits[0].held_documents.contains_key(&page.hud), "still held");
     assert!(page.goes_idle(), "nothing asked for every frame");

@@ -99,5 +99,7 @@ mod tests {
         assert!(matches!(&section.blocks[0], HelpDocBlock::Markdown { text, .. } if text.contains("## Added and removed entries")));
         let section = docs.tab("doc").unwrap().sections.iter().find(|section| section.title == HUD_PREVIEW_HELP_SECTION).unwrap();
         assert!(matches!(&section.blocks[0], HelpDocBlock::Markdown { text, .. } if text.contains("## Edit mode")));
+        let section = docs.tab("doc").unwrap().sections.iter().find(|section| section.title == AI_OBJECTIVES_HELP_SECTION).unwrap();
+        assert!(matches!(&section.blocks[0], HelpDocBlock::Markdown { text, .. } if text.contains("## The task table")));
     }
 }

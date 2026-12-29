@@ -74,9 +74,10 @@ impl SidebarCx for ObjectCardCx<'_, '_> {
         &mut self.tab.object.sidebar
     }
 
-    fn game(&self) -> Option<GameId> {
-        self.game
+    fn key(&self) -> &str {
+        self.key
     }
+
 
     fn ready(&self) -> bool {
         self.loaded().is_some()
@@ -126,7 +127,6 @@ pub(in crate::app) const SCENE_SOUND: ObjectCard = CardDef {
     title: "Scene Sound",
     icon: ButtonIcon::Volume,
     games: EVERY_GAME,
-    default_open: true,
     needs_level: false,
     header: None,
     body: scene_sound,
@@ -156,7 +156,6 @@ pub(in crate::app) const NOTES: ObjectCard = CardDef {
     title: "Notes",
     icon: ButtonIcon::Warning,
     games: EVERY_GAME,
-    default_open: true,
     needs_level: false,
     header: None,
     body: notes,

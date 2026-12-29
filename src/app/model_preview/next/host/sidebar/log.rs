@@ -14,9 +14,8 @@ use crate::app::ui_kit::style::{subtle_dark, text_dark};
 pub const CARD: CardDef = CardDef {
     id: CardId::LOG,
     title: "Log",
-    icon: ButtonIcon::Doc,
+    icon: ButtonIcon::Log,
     games: GameSet::ALL,
-    default_open: false,
     needs_level: false,
     header: Some(draw_header),
     body: draw_body,

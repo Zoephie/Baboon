@@ -707,6 +707,7 @@ impl ModelPreviewState {
     pub(in crate::app) fn open_material_editor_for_test(&mut self) {
         let first = self.shown().and_then(|shown| super::material_editor::editor_materials_of(shown).first().map(|material| material.key.clone()));
         self.material_editor = Some(super::material_editor::MaterialEditorState { selected: first, ..Default::default() });
+        super::panel::show_setup_tab(self, None, "materials");
     }
 
     /// [`Self::loaded_empty_for_test`], drawing a part with each of

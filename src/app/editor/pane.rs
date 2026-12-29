@@ -570,6 +570,7 @@ pub(in crate::app) fn draw_tag_body(
     // the pane has drawn.
     let mut status = cx.model.status.clone();
     let mut sound_queue = std::collections::VecDeque::new();
+    crate::app::ui_kit::pane_layouts::load_once(ui.ctx(), &cx.model.prefs.preview_layouts);
 
     // Taken rather than read: it is a one-shot, and egui remembers the
     // state each container lands in, so forcing it for a single frame is
@@ -682,6 +683,9 @@ pub(in crate::app) fn draw_tag_body(
         expert_mode,
         show_block_sizes: cx.model.prefs.show_block_sizes,
         shader_grid_classic: cx.model.prefs.shader_grid_classic,
+        task_density: cx.model.prefs.task_density,
+        task_rows_spaced: cx.model.prefs.task_rows_spaced,
+        task_show_priority: cx.model.prefs.task_show_priority,
         string_list: StringListContext {
             checkboxes: cx.model.prefs.string_list_checkboxes,
             wrap_text: cx.model.prefs.string_list_wrap_text,
@@ -836,6 +840,9 @@ pub(in crate::app) fn draw_tag_body(
         if !own_pane {
             edit_context.shader_grid_classic = shader_grid_classic;
         }
+        if edit_context.out.objectives_help_requested {
+            cx.send(crate::app::help::HelpCommand::ShowDocSection(crate::app::help::AI_OBJECTIVES_HELP_SECTION));
+        }
         if crate::app::editor::string_list::supports_group(entry.group_tag) {
             if edit_context.out.string_list_help_requested {
                 cx.send(crate::app::help::HelpCommand::ShowDocSection(crate::app::help::STRING_EDITOR_HELP_SECTION));
@@ -853,6 +860,18 @@ pub(in crate::app) fn draw_tag_body(
         if edit_context.expert_mode != cx.model.prefs.expert_mode {
             let expert = edit_context.expert_mode;
             cx.edit_prefs(move |prefs| prefs.expert_mode = expert);
+        }
+        if edit_context.task_density != cx.model.prefs.task_density {
+            let density = edit_context.task_density;
+            cx.edit_prefs(move |prefs| prefs.task_density = density);
+        }
+        if edit_context.task_rows_spaced != cx.model.prefs.task_rows_spaced {
+            let spaced = edit_context.task_rows_spaced;
+            cx.edit_prefs(move |prefs| prefs.task_rows_spaced = spaced);
+        }
+        if edit_context.task_show_priority != cx.model.prefs.task_show_priority {
+            let shown = edit_context.task_show_priority;
+            cx.edit_prefs(move |prefs| prefs.task_show_priority = shown);
         }
         if edit_context.shader_grid_classic != cx.model.prefs.shader_grid_classic {
             let classic = edit_context.shader_grid_classic;
@@ -906,10 +925,14 @@ pub(in crate::app) fn draw_tag_body(
         open_request,
         // Read off the context above, while the document was at hand.
         string_list_help_requested: _,
+        objectives_help_requested: _,
         string_row_request: _,
         labelled_steps,
         hold_documents,
     } = outputs;
+    if let Some(layouts) = crate::app::ui_kit::pane_layouts::take_changed(ui.ctx()) {
+        cx.edit_prefs(move |prefs| prefs.preview_layouts = layouts);
+    }
     if status != cx.model.status {
         cx.set_status(status);
     }
@@ -1012,7 +1035,12 @@ pub(in crate::app) fn draw_tag_body(
     })));
     // The scenario tab's whole actions, after the pane's own ops: refused if
     // those changed the blocks.
-    for step in labelled_steps {
+    for mut step in labelled_steps {
+        if !step.own.is_empty() {
+            let Some(source) = cx.model.kits[kit_index].source.as_ref() else { continue };
+            let tag = crate::core::source::store::tag_key(&source.tags, entry);
+            step.documents.insert(0, (tag, layout_stamp, std::mem::take(&mut step.own)));
+        }
         cx.send(EditorCommand::ApplyLabelledStep { kit: kit_id, step });
     }
     // Last, with the view free again: a model's Material Editor, in the room

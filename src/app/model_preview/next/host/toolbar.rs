@@ -27,7 +27,8 @@ use eframe::egui::{Rect, Ui};
 
 use super::gizmo;
 use super::level_tab::{LevelPageCx, LevelTab};
-use super::sidebar::{CardCx, CardDef, CardId, LogLevel, SidebarCx, SidebarState, level};
+use super::sidebar::{self, CardCx, CardDef, CardId, LogLevel, SidebarCx, level};
+use crate::app::ui_kit::pane_layouts::LayoutKind;
 use crate::app::model_preview::next::editor::clipboard;
 use crate::app::model_preview::next::editor::lists::{LevelList, ListRow};
 use crate::app::model_preview::next::editor::pvs;
@@ -42,15 +43,19 @@ use blam_sim::scenario::scenario_zone_sets::BspSelection;
 use crate::app::model_preview::panel::{LevelSnapshot, draw_level_snapshot_menu};
 use crate::app::ui_kit::CheckboxUi as _;
 use crate::app::ui_kit::button_icons::{
-    ButtonIcon, close_menu, icon_button, icon_dropdown_button, selectable_icon_button, shortcut_menu_button,
+    ButtonIcon, close_menu, icon_dropdown_button, selectable_icon_button, shortcut_menu_button,
     shortcut_text, text_dropdown_button,
 };
-use crate::app::ui_kit::style::{foundation_group_edge, text_dark};
+use crate::app::ui_kit::style::{foundation_group_edge, foundation_section_bar};
 
-/// The toolbar row's height: a button and its margins.
-pub const TOOLBAR_HEIGHT: f32 = 36.0;
+/// The view card's header: the other previews' header row.
+pub const TOOLBAR_HEIGHT: f32 = crate::app::model_preview::panel::HEADER_ROW_HEIGHT;
+/// The menu strip over the panes.
+pub const MENU_STRIP_HEIGHT: f32 = crate::app::ui_kit::pane_layouts::MENU_STRIP_HEIGHT;
+/// The view card's corners, as the other previews' cards.
+pub const CARD_RADIUS: u8 = 5;
 /// Below this width the menus fold into one button.
-pub const FOLDED_BELOW: f32 = 640.0;
+pub const FOLDED_BELOW: f32 = 360.0;
 
 /// One of the toolbar's menus, as a card's [`super::sidebar::CardMenuFn`]
 /// is called with it.
@@ -59,19 +64,28 @@ pub enum ToolbarMenu {
     File,
     Edit,
     View,
+    /// Which cards show, and the AI Objectives window.
+    Windows,
     Scenario,
     Tools,
 }
 
 impl ToolbarMenu {
-    pub const ALL: [ToolbarMenu; 5] =
-        [ToolbarMenu::File, ToolbarMenu::Edit, ToolbarMenu::View, ToolbarMenu::Scenario, ToolbarMenu::Tools];
+    pub const ALL: [ToolbarMenu; 6] = [
+        ToolbarMenu::File,
+        ToolbarMenu::Edit,
+        ToolbarMenu::View,
+        ToolbarMenu::Windows,
+        ToolbarMenu::Scenario,
+        ToolbarMenu::Tools,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ToolbarMenu::File => "File",
             ToolbarMenu::Edit => "Edit",
             ToolbarMenu::View => "View",
+            ToolbarMenu::Windows => "Windows",
             ToolbarMenu::Scenario => "Scenario",
             ToolbarMenu::Tools => "Tools",
         }
@@ -139,7 +153,7 @@ impl ToolMode {
     pub fn icon(self) -> ButtonIcon {
         match self {
             ToolMode::Look => ButtonIcon::Camera,
-            ToolMode::Select => ButtonIcon::ToolInspect,
+            ToolMode::Select => ButtonIcon::ToolSelect,
             ToolMode::Move => ButtonIcon::ToolMove,
             ToolMode::Rotate => ButtonIcon::ToolRotate,
             ToolMode::Scale => ButtonIcon::ToolScale,
@@ -215,8 +229,10 @@ impl ToolbarState {
     }
 }
 
-/// The toolbar in `rect` for `cx`'s tab, with `registry`'s cards' menu items.
-pub fn draw_toolbar(ui: &mut Ui, rect: Rect, registry: &[CardDef], cx: &mut CardCx<'_, '_>) {
+/// The toolbar for `cx`'s tab, with `registry`'s cards' menu items: the
+/// menus in `menus`, over the panes, and the view card's header in `rect`:
+/// the mode buttons, centred, and the save badge.
+pub fn draw_toolbar(ui: &mut Ui, menus: Rect, rect: Rect, page_width: f32, registry: &[CardDef], cx: &mut CardCx<'_, '_>) {
     if !cx.tab.switching() {
         draw_edit_dialogs(cx);
     }
@@ -228,15 +244,16 @@ pub fn draw_toolbar(ui: &mut Ui, rect: Rect, registry: &[CardDef], cx: &mut Card
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let ui = &mut child;
+    let corners = egui::CornerRadius { nw: CARD_RADIUS, ne: CARD_RADIUS, ..Default::default() };
+    ui.painter().rect_filled(rect, corners, foundation_section_bar());
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0, foundation_group_edge()));
-    let inner = rect.shrink2(egui::vec2(4.0, 4.0));
-    let folded = rect.width() < FOLDED_BELOW;
+    let inner = rect.shrink2(egui::vec2(8.0, 4.0));
+    let folded = menus.width() < FOLDED_BELOW;
 
-    // Right: the sidebar fold and the save badge, laid out from the right.
+    // Right: the save badge, laid out from the right.
     let mut right = ui.new_child(
         egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
-    draw_rail_toggle(&mut right, rect.width(), cx);
     draw_save_badge(&mut right, cx);
     let right_used = right.min_rect().width();
 
@@ -254,21 +271,22 @@ pub fn draw_toolbar(ui: &mut Ui, rect: Rect, registry: &[CardDef], cx: &mut Card
         egui::pos2((centre_left + modes_width).max(inner.left()), inner.bottom()),
     );
 
-    // Left: the menus, up to the mode buttons.
-    let menus_rect = Rect::from_min_max(inner.min, egui::pos2(mode_rect.left().max(inner.left()), inner.bottom()));
+    // The menus, on their strip.
     let mut left = ui.new_child(
-        egui::UiBuilder::new().max_rect(menus_rect).layout(egui::Layout::left_to_right(egui::Align::Center)),
+        egui::UiBuilder::new().max_rect(menus).layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     left.spacing_mut().item_spacing.x = 2.0;
+    // The Layout menu first, as on every preview's menu row.
+    sidebar::draw_layout_picker(&mut left, &mut cx.tab.sidebar, LayoutKind::Level, folded);
     if folded {
         icon_dropdown_button(&mut left, ButtonIcon::Other, "Menus", |ui| {
             for menu in ToolbarMenu::ALL {
-                ui.menu_button(menu.label(), |ui| menu_contents(ui, menu, registry, rect.width(), cx));
+                ui.menu_button(menu.label(), |ui| menu_contents(ui, menu, registry, page_width, cx));
             }
         });
     } else {
         for menu in ToolbarMenu::ALL {
-            text_dropdown_button(&mut left, menu.label(), None, |ui| menu_contents(ui, menu, registry, rect.width(), cx));
+            text_dropdown_button(&mut left, menu.label(), None, |ui| menu_contents(ui, menu, registry, page_width, cx));
         }
     }
 
@@ -306,19 +324,6 @@ fn draw_local_chip(ui: &mut Ui, mode: ToolMode, cx: &mut CardCx<'_, '_>) {
     }
 }
 
-/// The button that folds the sidebar to its rail, or unfolds it.
-fn draw_rail_toggle(ui: &mut Ui, page_width: f32, cx: &mut CardCx<'_, '_>) {
-    let rail = cx.tab.sidebar.rail_on(page_width);
-    let (icon, tooltip) = if rail {
-        (ButtonIcon::ListDropdownLeft, "Show the sidebar")
-    } else {
-        (ButtonIcon::ListDropdownRight, "Fold the sidebar to icons")
-    };
-    if icon_button(ui, icon, tooltip, true, text_dark()).clicked() {
-        cx.tab.sidebar.rail = Some(!rail);
-    }
-}
-
 /// Why the scenario cannot be saved, when it cannot (the entry's location
 /// too, through `core::document::value::unsaveable_reason`).
 fn draw_save_badge(ui: &mut Ui, cx: &CardCx<'_, '_>) {
@@ -332,7 +337,8 @@ fn menu_contents(ui: &mut Ui, menu: ToolbarMenu, registry: &[CardDef], page_widt
     match menu {
         ToolbarMenu::File => file_menu(ui, cx),
         ToolbarMenu::Edit => edit_menu(ui, cx),
-        ToolbarMenu::View => view_menu(ui, registry, page_width, cx),
+        ToolbarMenu::View => view_menu(ui, page_width, cx),
+        ToolbarMenu::Windows => windows_menu(ui, cx),
         ToolbarMenu::Scenario => scenario_menu(ui, cx),
         ToolbarMenu::Tools => tools_menu(ui, cx),
     }
@@ -359,24 +365,21 @@ fn file_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
     }
 }
 
-/// One toggle per card the game has, the rail, Reset layout, and a snapshot
-/// of the view.
-fn view_menu(ui: &mut Ui, registry: &[CardDef], page_width: f32, cx: &mut CardCx<'_, '_>) {
-    let game = cx.game();
+/// One toggle per card the game has; the cards add their windows after it.
+fn windows_menu(ui: &mut Ui, cx: &mut CardCx<'_, '_>) {
+    sidebar::windows_menu_rows(ui, &mut cx.tab.sidebar, sidebar::Cards::level(cx.page.game));
+}
+
+/// The sidebar's fold, Reset layout, and a snapshot of the view; the cards
+/// add their view toggles after it.
+fn view_menu(ui: &mut Ui, page_width: f32, cx: &mut CardCx<'_, '_>) {
     let state = &mut cx.tab.sidebar;
-    for card in state.arranged(registry, game) {
-        let mut shown = !state.is_hidden(card.id);
-        if ui.baboon_checkbox(&mut shown, card.title).changed() {
-            state.set_hidden(card.id, !shown);
-        }
+    let mut rail = state.rail_on(&sidebar::LEVEL_SIDEBAR, page_width);
+    if ui.baboon_checkbox(&mut rail, "Fold the sidebar").on_hover_text("For narrow screens: only its tabs show until one is picked.").changed() {
+        state.grid.set_folded(sidebar::Side::Right, rail);
     }
-    ui.separator();
-    let mut rail = state.rail_on(page_width);
-    if ui.baboon_checkbox(&mut rail, "Sidebar as icons").on_hover_text("For narrow screens: each card opens over the view.").changed() {
-        state.rail = Some(rail);
-    }
-    if ui.button("Reset layout").on_hover_text("Every card shown, open as it starts, in Sapien's order.").clicked() {
-        *state = SidebarState::default();
+    if ui.button("Reset layout").on_hover_text("Every card shown, and every tab back in its pane and its place.").clicked() {
+        state.reset();
         close_menu(ui);
     }
     ui.separator();

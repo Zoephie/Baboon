@@ -16,7 +16,6 @@ pub const CARD: CardDef = CardDef {
     title: "Lighting",
     icon: ButtonIcon::Shading,
     games: GameSet::ALL,
-    default_open: false,
     needs_level: true,
     header: None,
     body: draw_body,

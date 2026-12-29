@@ -415,6 +415,23 @@ fn darken_hex_colors(svg: &str, backdrop: [u8; 3]) -> String {
     out
 }
 
+/// The colour `group`'s icon is drawn in (its SVG's first `fill`,
+/// darkened on light panels as the icon is), for something drawn to match
+/// it; `None` for an icon in the theme's ink only.
+pub(in crate::app) fn tag_icon_colour(group: u32, game: Option<GameId>) -> Option<Color32> {
+    let icon = tag_icon(Some(group), game);
+    // Its first painted colour (a `url(#clip…)` comes before it).
+    let at = icon.svg.find("fill=\"#")? + "fill=\"#".len();
+    let hex = icon.svg.get(at..at + 6)?;
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    let rgb = [(value >> 16) as u8, (value >> 8) as u8, value as u8];
+    let rgb = match icon_backdrop() {
+        Some(on) => readable_on(rgb, [on.r(), on.g(), on.b()]),
+        None => rgb,
+    };
+    Some(Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
+}
+
 /// `#RRGGBB` darkened as [`readable_on`] does, for a button icon's own
 /// colours in light mode.
 pub(in crate::app) fn darken_for_light_mode(hex: &str, backdrop: [u8; 3]) -> String {
@@ -679,6 +696,14 @@ mod tests {
 
     /// On a light backdrop every coloured icon is darkened to read at 3:1,
     /// keeping its hue; one that already reads keeps its colour.
+    #[test]
+    fn an_icons_colour_is_its_first_fill() {
+        let biped = tag_icon_colour(u32::from_be_bytes(*b"bipd"), Some(GameId::Halo3)).expect("the biped icon is coloured");
+        let weapon = tag_icon_colour(u32::from_be_bytes(*b"weap"), Some(GameId::Halo3)).expect("the weapon icon is coloured");
+        assert!(biped.r() > biped.b(), "orange: {biped:?}");
+        assert!(weapon.b() > weapon.r(), "blue: {weapon:?}");
+    }
+
     #[test]
     fn light_mode_icons_darken_until_they_read() {
         let backdrop = [235, 229, 224];

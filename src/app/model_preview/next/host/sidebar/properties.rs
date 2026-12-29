@@ -64,7 +64,6 @@ pub const CARD: CardDef = CardDef {
     title: "Properties",
     icon: ButtonIcon::ToolInspect,
     games: GameSet::ALL,
-    default_open: true,
     // Nothing can be selected before the level is shown.
     needs_level: true,
     header: Some(draw_header),
@@ -77,9 +76,6 @@ pub const CARD: CardDef = CardDef {
 /// The view scope the card's rows draw under: their widget ids are not the
 /// Tag Fields pane's.
 pub const PROPERTIES_SCOPE: &str = "scenario-properties";
-
-/// The tallest the rows' scroll area grows before it scrolls.
-const ROWS_MAX_HEIGHT: f32 = 480.0;
 
 /// What the Expert toggle says on hover.
 const EXPERT_HINT: &str = "Expert mode: show the fields the definitions hide, and edit the read-only ones. The editor's own setting.";
@@ -276,9 +272,15 @@ pub fn custom_rows(root: TagStruct<'_>, element: TagStruct<'_>, palette: Option<
 /// number, an ordinary row).
 pub const VARIANT_FIELD: &str = "permutation data/variant name";
 
+/// The block of object names under `root`: the scenario's `object names`,
+/// or a resource tag's own `names`.
+fn names_block(root: TagStruct<'_>) -> &'static str {
+    if root.field("object names").is_some() { "object names" } else { "names" }
+}
+
 /// `object names[i]`'s name: a string, or a string id from Reach on.
 fn object_name(root: TagStruct<'_>, i: usize) -> Option<String> {
-    let entry = root.field("object names")?.as_block()?.element(i)?;
+    let entry = root.field(names_block(root))?.as_block()?.element(i)?;
     entry.read_string("name").or_else(|| entry.read_string_id("name"))
 }
 
@@ -365,21 +367,22 @@ pub fn new_object_name_ops(root: TagStruct<'_>, element: &str, text: &str) -> Re
     if text.is_empty() {
         return Err("type the name first".to_owned());
     }
-    let names = root.field("object names").and_then(|field| field.as_block()).ok_or("this scenario has no object names")?;
+    let block = names_block(root);
+    let names = root.field(block).and_then(|field| field.as_block()).ok_or("this tag has no object names")?;
     if let Some(i) = (0..names.len()).find(|&i| object_name(root, i).is_some_and(|name| name.eq_ignore_ascii_case(text))) {
         return Err(format!("\"{text}\" is already name {i}: pick it from the list"));
     }
     let len = names.len();
     let max = names.definition().max_count() as usize;
     if len >= max {
-        return Err(format!("the scenario holds {max} object names at most"));
+        return Err(format!("the tag holds {max} object names at most"));
     }
     // Field edits apply before block ops: the index is written first and
     // the name appended after it; appending moves no index.
     Ok(DeferredOps {
         pending: vec![PendingFieldEdit { path: format!("{element}/name"), input: len.to_string() }],
         block_ops: vec![BlockOp {
-            path: "object names".to_owned(),
+            path: block.to_owned(),
             kind: BlockEdit::GrowAndSet { len: len + 1, index: len, field: "name".to_owned(), input: text.to_owned(), fill: None },
         }],
         ..DeferredOps::default()
@@ -478,12 +481,9 @@ fn draw_properties(
                 }
                 ui.separator();
             }
-            let queued = egui::ScrollArea::vertical()
-                .id_salt("scenario-properties-rows")
-                .max_height(ROWS_MAX_HEIGHT)
-                .auto_shrink([false, true])
-                .show(ui, |ui| draw_rows(ui, element, &element_path, editable, edit))
-                .inner;
+            // The card scrolls its whole body, so the rows take what height
+            // they need rather than a box of their own inside it.
+            let queued = draw_rows(ui, element, &element_path, editable, edit);
             if editable && !others.is_empty() && !queued.is_empty() {
                 drawn.row_ops = fan_out(&queued, &element_path, others);
                 drawn.fanned = true;
@@ -549,7 +549,15 @@ fn draw_custom_rows_editable(
     let mut actions = Vec::new();
     let weak = ui.visuals().weak_text_color();
     let all: Vec<String> = std::iter::once(element_path.to_owned()).chain(others.iter().cloned()).collect();
-    egui::Grid::new("scenario-properties-custom").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+    // A grid's cell takes the whole card's width for its own, its label's
+    // included: each control is as wide as the labels leave it.
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let label_width = ["Object name", "Type", "Variant"]
+        .map(|label| ui.painter().layout_no_wrap(label.to_owned(), font.clone(), weak).size().x)
+        .into_iter()
+        .fold(0.0, f32::max);
+    let width = (ui.available_width() - label_width - CUSTOM_ROW_GAP).max(40.0);
+    egui::Grid::new("scenario-properties-custom").num_columns(2).spacing([CUSTOM_ROW_GAP, 4.0]).show(ui, |ui| {
         // The object name.
         if let Some(name) = element.read_int_any("name") {
             ui.label(egui::RichText::new("Object name").color(weak));
@@ -557,8 +565,8 @@ fn draw_custom_rows_editable(
             let shown = current.and_then(|i| object_name(root, i)).unwrap_or_else(|| "NONE".to_owned());
             if others.is_empty() {
                 ui.vertical(|ui| {
-                    let count = root.field("object names").and_then(|f| f.as_block()).map_or(0, |b| b.len());
-                    egui::ComboBox::from_id_salt("scenario-properties-name").selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
+                    let count = root.field(names_block(root)).and_then(|f| f.as_block()).map_or(0, |b| b.len());
+                    egui::ComboBox::from_id_salt("scenario-properties-name").selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
                         if ui.selectable_label(current.is_none(), "NONE").clicked() {
                             actions.push(("Name object", set_field_ops(&all, "name", "-1")));
                         }
@@ -570,7 +578,7 @@ fn draw_custom_rows_editable(
                         }
                     });
                     ui.horizontal(|ui| {
-                        let field = ui.add(egui::TextEdit::singleline(new_name).hint_text("New name").desired_width(ui.available_width() - 56.0));
+                        let field = ui.add(egui::TextEdit::singleline(new_name).hint_text("New name").desired_width(width - 56.0));
                         let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                         let typed = !new_name.trim().is_empty();
                         if ui.add_enabled(typed, egui::Button::new("Name")).clicked() || (enter && typed) {
@@ -607,7 +615,7 @@ fn draw_custom_rows_editable(
             };
             let _ = egui::ComboBox::from_id_salt("scenario-properties-type")
                 .selected_text(current.map_or("NONE".to_owned(), path))
-                .width(ui.available_width())
+                .width(width).truncate()
                 .show_ui(ui, |ui| {
                     for i in 0..count {
                         if ui.selectable_label(current == Some(i), format!("{i}. {}", path(i))).clicked() && current != Some(i) {
@@ -624,7 +632,7 @@ fn draw_custom_rows_editable(
             ui.label(egui::RichText::new("Variant").color(weak));
             let shown = if variant.is_empty() { "default".to_owned() } else { variant.clone() };
             if let Some(object) = definition.filter(|object| !object.is_none()) {
-                let response = egui::ComboBox::from_id_salt("scenario-properties-variant").selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
+                let response = egui::ComboBox::from_id_salt("scenario-properties-variant").selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
                     if ui.selectable_label(variant.is_empty(), "default").clicked() && !variant.is_empty() {
                         actions.push(("Set variant", set_field_ops(&all, VARIANT_FIELD, "")));
                     }
@@ -800,6 +808,9 @@ fn effect_flares(ui: &mut egui::Ui, cx: &CardCx<'_, '_>) {
         });
     }
 }
+
+/// The gap between the object rows' labels and their controls.
+const CUSTOM_ROW_GAP: f32 = 12.0;
 
 /// The selection as the document has it now.
 fn reading(cx: &mut CardCx<'_, '_>, source: PlacementSource, tag: &TagFile, stamp: ContentStamp) -> Arc<Reading> {
@@ -1068,8 +1079,6 @@ mod tests {
         assert_eq!(plan_properties(root, &[], None), PropertiesPlan::Empty);
     }
 
-    /// The custom rows read the entries the element indexes; a NONE name
-    /// reads NONE, not the first name.
     #[test]
     fn custom_rows_name_the_object_its_type_and_variant() {
         let mut tag = scenario();
