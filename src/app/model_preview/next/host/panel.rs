@@ -957,10 +957,6 @@ fn with_gizmo<R>(ctx: &egui::Context, aim: &Aim<'_>, eye: Eye<'_>, keyboard: boo
     })
 }
 
-/// What the renderer says of `world` in `pane`: not of the one before it.
-/// The slots the view draws, with the Hierarchy's hidden folders taken out:
-/// from what Only Selected leaves, or else from every placement the hidden
-/// types leave. Kept in `kept` while what it is made from stays the same.
 /// The placements in `hierarchy`'s hidden folders (or folders under them),
 /// worked out once while the level and the hidden folders stay the same.
 fn hidden_folder_subjects(kept: &mut Option<FolderHidden>, hierarchy: &HierarchyState, level: &ShownLevel) -> Arc<HashSet<SubjectRef>> {
@@ -977,6 +973,9 @@ fn hidden_folder_subjects(kept: &mut Option<FolderHidden>, hierarchy: &Hierarchy
     subjects
 }
 
+/// The slots the view draws, with the Hierarchy's hidden folders taken out:
+/// from what Only Selected leaves, or else from every placement the hidden
+/// types leave. Kept in `kept` while what it is made from stays the same.
 fn without_hidden_folders(
     kept: &mut Option<FolderOnly>,
     only: Option<Arc<[u32]>>,
@@ -1018,6 +1017,7 @@ fn without_hidden_folders(
     Some(slots)
 }
 
+/// What the renderer says of `world` in `pane`: not of the one before it.
 fn problem_of(views: &ViewHost, pane: ViewId, world: WorldId) -> Option<ViewProblem> {
     views.report(pane, |report| report.problem.clone().filter(|_| report.world == Some(world))).flatten()
 }

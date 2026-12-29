@@ -68,6 +68,57 @@ pub(in crate::app) struct ColumnSpec {
 /// Each column's behaviour, `[left, right]`.
 pub(in crate::app) type GridSpec = [ColumnSpec; 2];
 
+/// Where a saved layout has a tab: its column (0 the left), the tabs of its
+/// pane in their order, and those of the panes below it. The tabs around it
+/// place it, not the pane's number: the page may lack other panes too.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) struct SavedPlace {
+    pub(in crate::app) tab: String,
+    pub(in crate::app) column: usize,
+    pub(in crate::app) share: f32,
+    pane: Vec<String>,
+    below: Vec<String>,
+}
+
+/// Where a tab goes in a column ([`SavedPlace::among`]).
+pub(in crate::app) enum PaneSpot {
+    /// Into a pane there is, before its `index`th tab.
+    In { pane: usize, index: usize },
+    /// In a pane of its own, before the `pane`th.
+    New { pane: usize },
+}
+
+impl SavedPlace {
+    /// Every tab `saved` names, with its place.
+    pub(in crate::app) fn all_of(saved: &Arrangement) -> impl Iterator<Item = SavedPlace> + '_ {
+        saved.columns.iter().enumerate().flat_map(|(column, held)| {
+            held.panes.iter().enumerate().flat_map(move |(at, pane)| {
+                pane.tabs.iter().map(move |tab| SavedPlace {
+                    tab: tab.clone(),
+                    column,
+                    share: pane.share,
+                    pane: pane.tabs.clone(),
+                    below: held.panes[at + 1..].iter().flat_map(|pane| pane.tabs.iter().cloned()).collect(),
+                })
+            })
+        })
+    }
+
+    /// The tab's spot among its column's `panes`: the pane holding a tab it
+    /// shared one with, in the saved order, or one of its own above the
+    /// first pane that was below it.
+    pub(in crate::app) fn among<P, T: AsRef<str>>(&self, panes: &[P], tabs: impl Fn(&P) -> &Vec<T>) -> PaneSpot {
+        let any_of = |pane: &P, names: &[String]| tabs(pane).iter().any(|tab| names.iter().any(|name| name == tab.as_ref()));
+        if let Some(pane) = panes.iter().position(|pane| any_of(pane, &self.pane)) {
+            let after = self.pane.iter().skip_while(|name| **name != self.tab).skip(1);
+            let held = tabs(&panes[pane]);
+            let index = after.filter_map(|name| held.iter().position(|tab| tab.as_ref() == name)).next().unwrap_or(held.len());
+            return PaneSpot::In { pane, index };
+        }
+        PaneSpot::New { pane: panes.iter().position(|pane| any_of(pane, &self.below)).unwrap_or(panes.len()) }
+    }
+}
+
 /// Tabs that share a pane.
 #[derive(Clone, Debug, PartialEq)]
 struct Pane {
@@ -247,18 +298,16 @@ impl GridState {
         })
     }
 
-    /// Puts `tab`, which no pane holds yet, at the end of pane `pane` of
-    /// column `column` (0 the left), or below the column's panes in one of
-    /// its own `share` tall when it has fewer: where a saved layout put a
-    /// tab that arrived after the layout was applied.
-    pub(in crate::app) fn put(&mut self, tab: &'static str, column: usize, pane: usize, share: f32) {
+    /// Puts `tab`, which no pane holds yet, where `place` had it: where a
+    /// saved layout put a tab that arrived after the layout was applied.
+    pub(in crate::app) fn put(&mut self, tab: &'static str, place: &SavedPlace) {
         if self.place(tab).is_some() {
             return;
         }
-        let Some(column) = self.columns.get_mut(column) else { return };
-        match column.panes.get_mut(pane) {
-            Some(held) => held.tabs.push(tab),
-            None => column.panes.push(Pane { tabs: vec![tab], current: Some(tab), share }),
+        let Some(column) = self.columns.get_mut(place.column) else { return };
+        match place.among(&column.panes, |pane| &pane.tabs) {
+            PaneSpot::In { pane, index } => column.panes[pane].tabs.insert(index, tab),
+            PaneSpot::New { pane } => column.panes.insert(pane, Pane { tabs: vec![tab], current: Some(tab), share: place.share }),
         }
     }
 

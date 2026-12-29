@@ -619,3 +619,43 @@ fn a_late_tab_is_saved_once() {
     let count = again.columns.iter().flat_map(|c| &c.panes).flat_map(|p| &p.tabs).filter(|t| *t == "beta").count();
     assert_eq!(count, 1, "{again:?}");
 }
+
+/// `first`, then the other of alpha and beta, moved to the left; that layout
+/// applied while BETA is absent, and BETA then arrived.
+fn arrives(first: &'static str, drop_second: TabDrop) -> (SidebarState, Arrangement) {
+    let page = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIDE, 600.0));
+    let mut state = SidebarState::default();
+    super::layout(&mut state, page, late_cards(&[]));
+    let second = if first == "beta" { "alpha" } else { "beta" };
+    state.move_tab(late_cards(&[]), first, TabDrop::Column(Side::Left));
+    state.move_tab(late_cards(&[]), second, drop_second);
+    let saved = state.saved_layout();
+    let absent = [BETA.id];
+    let mut late = SidebarState::default();
+    late.apply_layout(LayoutChange::Apply(saved.clone()), late_cards(&absent));
+    super::layout(&mut late, page, late_cards(&absent));
+    super::layout(&mut late, page, late_cards(&[]));
+    (late, saved)
+}
+
+#[test]
+fn a_late_tab_keeps_its_own_pane_above_another() {
+    let (late, saved) = arrives("beta", TabDrop::Column(Side::Left));
+    assert_eq!(saved.columns[0].panes.len(), 2, "control: two panes on the left");
+    assert_eq!(late.saved_layout().columns[0].panes.iter().map(|p| p.tabs.clone()).collect::<Vec<_>>(), saved.columns[0].panes.iter().map(|p| p.tabs.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_late_tab_keeps_its_own_pane_below_another() {
+    let (late, saved) = arrives("alpha", TabDrop::Column(Side::Left));
+    assert_eq!(saved.columns[0].panes.len(), 2, "control: two panes on the left");
+    assert_eq!(late.saved_layout().columns[0].panes.iter().map(|p| p.tabs.clone()).collect::<Vec<_>>(), saved.columns[0].panes.iter().map(|p| p.tabs.clone()).collect::<Vec<_>>());
+    assert!(late.matches_layout(&saved));
+}
+
+#[test]
+fn a_late_tab_comes_first_in_a_shared_pane() {
+    let (late, saved) = arrives("beta", TabDrop::Into { side: Side::Left, pane: 0, index: 1 });
+    assert_eq!(saved.columns[0].panes[0].tabs, ["beta", "alpha"], "control");
+    assert!(late.matches_layout(&saved), "marked changed with nothing moved: {:?}", late.saved_layout().columns[0]);
+}

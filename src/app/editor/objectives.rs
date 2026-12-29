@@ -6228,4 +6228,40 @@ mod tests {
         assert_eq!(edits(&ops), vec![ObjectiveEdit::DeleteTasks { tasks: vec![0, 1] }]);
         assert!(state.picked_tasks().is_empty());
     }
+
+    /// Several tasks cut together land below the selected one, in order.
+    #[test]
+    fn several_cut_tasks_land_in_order() {
+        let Some(tag) = m10() else { return };
+        let mut tried = 0;
+        for o in 0..obj::objective_count(&tag) {
+            let Ok(tree) = obj::read_task_tree(obj::objective(&tag, o).unwrap()) else { continue };
+            let top = tree.children(None).to_vec();
+            if top.len() < 4 { continue }
+            for (a, b, t) in [(0, 2, 3), (1, 3, 0), (0, 3, 1), (2, 3, 0)] {
+                let (a, b, target) = (top[a], top[b], top[t]);
+                let mut state = page_on_airsupport_cov();
+                state.objective = o;
+                run(&tag, &mut state, vec![Vec::new(); 2]);
+                let at = rects(&state, a).1.center();
+                run(&tag, &mut state, click(at));
+                state.select_all_of([a, b]);
+                run(&tag, &mut state, vec![vec![egui::Event::Cut], Vec::new()]);
+                assert!(state.marked.is_some(), "control: cut pending");
+                state.select_only(target);
+                let ops = run(&tag, &mut state, vec![vec![egui::Event::Paste(String::new())]]);
+                let mut sim = tree.clone();
+                for edit in edits(&ops) {
+                    let ObjectiveEdit::DropBetween { task, parent, at } = edit else { panic!("{edit:?}") };
+                    sim.drop_between(task, parent, at).expect("a legal drop");
+                }
+                let mut want: Vec<usize> = top.iter().copied().filter(|t| *t != a && *t != b).collect();
+                let at = want.iter().position(|t| *t == target).unwrap() + 1;
+                want.splice(at..at, [a, b]);
+                assert_eq!(sim.children(None).to_vec(), want, "objective {o}: {a},{b} below {target}");
+                tried += 1;
+            }
+        }
+        assert!(tried > 0);
+    }
 }

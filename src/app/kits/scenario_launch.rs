@@ -296,10 +296,9 @@ impl Baboon {
         }
     }
 
-    /// Save the scenario at `key` if it has unsaved edits, so the tool reads
-    /// what the user sees. `false` (reported) when that save failed.
-    /// Saves the scenario `key`, and its performances resource where AI
-    /// Objectives edits left that unsaved, so the tool reads both as shown.
+    /// Save the scenario at `key` if it has unsaved edits, and its
+    /// performances resource where AI Objectives edits left that unsaved, so
+    /// the tool reads both as shown. `false` (reported) when a save failed.
     fn save_scenario_before_launch(&mut self, key: &str) -> bool {
         let kit = self.model.active;
         let dirty = self.model.kits[kit]

@@ -94,7 +94,7 @@ use crate::app::model_preview::next::overlay as ov;
 use crate::app::ui_kit::CheckboxUi as _;
 use crate::app::ui_kit::button_icons::{ButtonIcon, close_menu, icon_button, icon_menu_button};
 use crate::app::ui_kit::dock::{RailIcon, SidebarLimits};
-use crate::app::ui_kit::pane_grid::{ColumnSpec, GridSpec, GridState, GridTab};
+use crate::app::ui_kit::pane_grid::{ColumnSpec, GridSpec, GridState, GridTab, PaneSpot, SavedPlace};
 pub(in crate::app) use crate::app::ui_kit::pane_grid::{GridLayout, Side};
 use crate::app::ui_kit::pane_layouts::{Arrangement, LayoutChange, LayoutKind, LayoutPage, LayoutPick, SavedPane, draw_layout_menu};
 use crate::app::ui_kit::style::{subtle_dark, text_dark};
@@ -753,12 +753,11 @@ struct Drawing {
     in_flyout: bool,
 }
 
-/// A saved layout's tabs and hidden cards another game has and this page
-/// doesn't: layouts are shared across games.
+/// A saved layout's tabs and hidden cards this page doesn't have: another
+/// game's, as layouts are shared across games, or ones yet to arrive.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Aside {
-    /// Each tab's column, its pane there, the pane's share and its id.
-    tabs: Vec<(usize, usize, f32, String)>,
+    tabs: Vec<SavedPlace>,
     hidden: Vec<String>,
 }
 
@@ -805,11 +804,11 @@ impl SidebarState {
         let mut hidden: Vec<String> = self.hidden.iter().map(|card| card.0.to_owned()).chain(self.aside.hidden.iter().cloned()).collect();
         hidden.sort_unstable();
         let mut saved = self.grid.save(hidden);
-        for (column, pane, share, tab) in &self.aside.tabs {
-            let panes = &mut saved.columns[*column].panes;
-            match panes.get_mut(*pane) {
-                Some(pane) => pane.tabs.push(tab.clone()),
-                None => panes.push(SavedPane { tabs: vec![tab.clone()], current: None, share: *share }),
+        for place in &self.aside.tabs {
+            let panes = &mut saved.columns[place.column].panes;
+            match place.among(panes, |pane| &pane.tabs) {
+                PaneSpot::In { pane, index } => panes[pane].tabs.insert(index, place.tab.clone()),
+                PaneSpot::New { pane } => panes.insert(pane, SavedPane { tabs: vec![place.tab.clone()], current: None, share: place.share }),
             }
         }
         saved
@@ -836,14 +835,8 @@ impl SidebarState {
                 self.hidden = cards.registry.iter().map(|card| card.id).filter(|card| saved.hidden.iter().any(|name| name == card.0)).collect();
                 // Every tab this page can have, hidden ones too.
                 let known = cards.tabs();
-                let tabs = saved.columns.iter().enumerate().flat_map(|(column, held)| {
-                    held.panes.iter().enumerate().flat_map(move |(pane, held)| held.tabs.iter().map(move |tab| (column, pane, held.share, tab)))
-                });
                 self.aside = Aside {
-                    tabs: tabs
-                        .filter(|(_, _, _, tab)| !known.iter().any(|known| known.id == tab.as_str()))
-                        .map(|(column, pane, share, tab)| (column, pane, share, tab.clone()))
-                        .collect(),
+                    tabs: SavedPlace::all_of(&saved).filter(|place| !known.iter().any(|known| known.id == place.tab)).collect(),
                     hidden: saved.hidden.iter().filter(|name| !cards.knows(name)).cloned().collect(),
                 };
             }
@@ -859,9 +852,9 @@ impl SidebarState {
             return;
         }
         let grid = &mut self.grid;
-        self.aside.tabs.retain(|(column, pane, share, id)| {
-            let Some(tab) = tabs.iter().find(|tab| tab.id == id.as_str()) else { return true };
-            grid.put(tab.id, *column, *pane, *share);
+        self.aside.tabs.retain(|place| {
+            let Some(tab) = tabs.iter().find(|tab| tab.id == place.tab) else { return true };
+            grid.put(tab.id, place);
             false
         });
     }
