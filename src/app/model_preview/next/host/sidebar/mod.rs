@@ -948,7 +948,9 @@ pub fn card_checkboxes<F, M, C>(ui: &mut Ui, tab: &SidebarTab<'_, F, M, C>, hidd
 /// tab of several under its name, in the panes' order.
 pub fn windows_menu_rows<F, M, C>(ui: &mut Ui, state: &mut SidebarState, cards: Cards<'_, F, M, C>) {
     let tabs = state.every_tab(cards);
-    let (lone, grouped): (Vec<_>, Vec<_>) = tabs.iter().partition(|tab| tab.cards.len() == 1);
+    // A group's tab keeps its heading with one of its cards present, as its
+    // tab keeps the group's name on the strip.
+    let (lone, grouped): (Vec<_>, Vec<_>) = tabs.iter().partition(|tab| tab.cards.iter().all(|card| card.id.0 == tab.id));
     for tab in lone {
         card_checkboxes(ui, tab, &mut state.hidden);
     }
@@ -964,7 +966,7 @@ pub fn windows_menu_rows<F, M, C>(ui: &mut Ui, state: &mut SidebarState, cards: 
 /// ticked again.
 fn tab_menu<F, M, C>(ui: &mut Ui, every_tab: &[SidebarTab<'_, F, M, C>], id: &'static str, hidden: &mut HashSet<CardId>, reset: &mut bool) {
     if let Some(tab) = every_tab.iter().find(|tab| tab.id == id)
-        && tab.cards.len() > 1
+        && tab.cards.iter().any(|card| card.id.0 != tab.id)
     {
         menu_heading(ui, tab.title);
         card_checkboxes(ui, tab, hidden);
@@ -981,7 +983,6 @@ pub fn menu_heading(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text).color(subtle_dark()).small());
 }
 
-/// Splits `area` (the page) for `state`, its panes holding `cards`.
 /// A new page's first pass: its kind's default layout, applied before the
 /// page is laid out, so it never shows a frame of Standard first.
 pub(in crate::app) fn start_layout<F, M, C>(state: &mut SidebarState, ctx: &egui::Context, cards: Cards<'_, F, M, C>) {
@@ -990,6 +991,7 @@ pub(in crate::app) fn start_layout<F, M, C>(state: &mut SidebarState, ctx: &egui
     }
 }
 
+/// Splits `area` (the page) for `state`, its panes holding `cards`.
 pub(in crate::app) fn layout<F, M, C>(state: &mut SidebarState, area: Rect, cards: Cards<'_, F, M, C>) -> GridLayout {
     let tabs = state.grid_tabs(cards);
     state.place_arrivals(&tabs);

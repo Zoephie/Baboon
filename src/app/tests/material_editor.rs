@@ -872,6 +872,21 @@ fn the_materials_tab_offers_game_shaders_while_textured() {
     assert_eq!(h.app.model.prefs.viewport.shading, crate::app::model_preview::state::ModelShading::GameShaders);
 }
 
+/// The Windows menu lists a group's cards under the group's name, as its
+/// tab is named, even with only one of them on the page.
+#[test]
+fn the_windows_menu_heads_a_groups_cards_with_its_name() {
+    let mut h = Harness::new();
+    let (_kit, _model) = switch_card(&mut h, "windows_groups", "objects\\smoke.render_model", &[(b"rmsh", "shaders\\smoke")]);
+    h.idle(4);
+    let count = |h: &Harness, text: &str| h.painted.iter().filter(|painted| *painted == text).count();
+    let (objects, permutations) = (count(&h, "Object"), count(&h, "Permutations"));
+    h.click("Windows", 0);
+    h.idle(2);
+    assert_eq!(count(&h, "Permutations"), permutations + 1, "its row: {:?}", h.painted);
+    assert_eq!(count(&h, "Object"), objects + 1, "under the Object heading, though the render model has no Weapons: {:?}", h.painted);
+}
+
 /// The Model Preview's Windows menu has a checkbox per card the object
 /// has: unticked, the card and its tab go; ticked again, both come back.
 #[test]
