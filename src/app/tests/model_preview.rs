@@ -968,6 +968,7 @@ fn a_level_of_detail_switch_keeps_the_page_steady() {
     let clip = clips.iter().position(|clip| clip.name.contains("rifle:idle"));
     assert!(clip.is_some(), "the brute has an idle with a rifle");
     page.of_mut(&mut drawn.h).object.animation.pick(clip);
+    drawn.h.pick_setup_tab("behavior");
     // Settled: Game Shaders' cards drawn and the clip playing.
     drawn.until("the cards and the clip", |h| {
         let now = shown(h);

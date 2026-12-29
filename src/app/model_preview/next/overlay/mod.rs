@@ -221,6 +221,8 @@ pub struct OverlayCx<'a> {
     pub selection: &'a Selection,
     pub hover: Option<SubjectRef>,
     pub hidden: &'a HierarchyState,
+    /// The placements in the hierarchy's hidden folders.
+    pub folder_hidden: &'a std::collections::HashSet<SubjectRef>,
     pub view_id: ViewId,
     pub view: &'a View,
     pub pointer: Option<[f32; 3]>,
@@ -229,8 +231,10 @@ pub struct OverlayCx<'a> {
 }
 
 impl OverlayCx<'_> {
+    /// Whether the hierarchy hides `subject`: its node, or a folder it is in.
     pub fn hides(&self, subject: &SubjectRef) -> bool {
-        catalog::row_of_subject(self.game, subject).is_some_and(|row| self.hidden.is_hidden(self.game, row.key))
+        self.folder_hidden.contains(subject)
+            || catalog::row_of_subject(self.game, subject).is_some_and(|row| self.hidden.is_hidden(self.game, row.key))
     }
 
     fn subjects(&self) -> &SubjectTable {
@@ -338,6 +342,7 @@ struct SubjectKey {
     selection: Selection,
     hover: Option<SubjectRef>,
     hidden: BTreeSet<&'static str>,
+    folders: BTreeSet<String>,
     poses: Vec<(SubjectRef, PlacementPose)>,
 }
 
@@ -347,6 +352,7 @@ impl SubjectKey {
             selection: cx.selection.clone(),
             hover: cx.hover,
             hidden: cx.hidden.hidden.clone(),
+            folders: cx.hidden.hidden_folders.clone(),
             poses: cx.selection.iter().filter_map(|subject| Some((*subject, cx.live.pose_of(subject)?))).collect(),
         }
     }
@@ -356,12 +362,13 @@ impl SubjectKey {
             selection: if selection { self.selection.clone() } else { Selection::new() },
             hover: if hover { self.hover } else { None },
             hidden: self.hidden.clone(),
+            folders: self.folders.clone(),
             poses: self.poses.clone(),
         }
     }
 
     fn matches(&self, before: &Self, selection: bool, hover: bool) -> bool {
-        self.hidden == before.hidden && self.poses == before.poses
+        self.hidden == before.hidden && self.folders == before.folders && self.poses == before.poses
             && (!selection || self.selection == before.selection)
             && (!hover || self.hover == before.hover)
     }

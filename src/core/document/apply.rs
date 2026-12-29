@@ -14,6 +14,7 @@
 //! and says what the batch changed, parses what the GUI typed, and turns
 //! their errors into the status lines it shows.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use blam_tags::models::model_variants::{ModelVariantOp, apply_model_variant_op};
@@ -602,6 +603,10 @@ fn apply_objective_ops(
                 ObjectiveEdit::PasteTasks { place, copies } => {
                     obj::paste_tasks(tag, o, &copies.0, *place).map(|new| !new.is_empty())
                 }
+                ObjectiveEdit::MoveTasksTo { tasks, to, place } => {
+                    let targets = targets.ok_or_else(unsupplied)?;
+                    move_tasks_to(tag, o, tasks, *to, *place, targets)
+                }
                 ObjectiveEdit::SetActivationScript { task, source } => {
                     obj::set_activation_script(tag, o, *task, source).map(|()| true)
                 }
@@ -652,6 +657,121 @@ fn apply_objective_ops(
 /// from a write (or from a check, counted as one to be safe).
 fn objective_failure_may_have_written(error: &blam_tags::objectives::ObjectiveError) -> bool {
     matches!(error, blam_tags::objectives::ObjectiveError::Write(_))
+}
+
+/// Move `tasks` of objective `from` (whole subtrees: a task under a moved
+/// one is in `tasks` too) to objective `to`, appended there and placed as
+/// `place` says, then delete them from `from`. Every index into `from`'s
+/// tasks that names a moved task (a squad's `initial task`, …) is pointed at
+/// its copy in `to`, its objective with it, before the delete, so the
+/// delete clears none of them; the rest follow the delete as usual.
+fn move_tasks_to(
+    tag: &mut TagFile,
+    from: usize,
+    tasks: &[usize],
+    to: usize,
+    place: blam_tags::objectives::PastePlace,
+    targets: &IndexTargets,
+) -> Result<bool, blam_tags::objectives::ObjectiveError> {
+    use blam_tags::objectives as obj;
+    if tasks.is_empty() {
+        return Ok(false);
+    }
+    if from == to {
+        return Err(obj::ObjectiveError::Write("a move within one objective is a drop, not a paste".into()));
+    }
+    let copies = obj::copy_tasks(tag, from, tasks)?;
+    let moved: HashMap<usize, usize> =
+        copies.iter().map(|copy| copy.source).zip(obj::paste_tasks(tag, to, &copies, place)?).collect();
+    repoint_task_references(tag, from, to, &moved, targets).map_err(obj::ObjectiveError::Write)?;
+    obj::delete_tasks(tag, from, tasks, targets)?;
+    Ok(true)
+}
+
+/// Point every index into objective `from`'s tasks that names a key of
+/// `moved` at its value in objective `to`, setting the objective beside it
+/// (the index's selector, the one index into the objectives block in the
+/// same struct naming `from`) to `to`. An index whose objective can't be
+/// told apart is left for the delete to clear.
+fn repoint_task_references(
+    tag: &mut TagFile,
+    from: usize,
+    to: usize,
+    moved: &HashMap<usize, usize>,
+    targets: &IndexTargets,
+) -> Result<(), String> {
+    use blam_tags::tag_files::tag_group_editing::block_references::path_without_field_ordinals;
+    use blam_tags::TagStruct;
+    let Some(objectives) = tag
+        .root()
+        .field(blam_tags::objectives::OBJECTIVES_BLOCK)
+        .and_then(|field| field.definition().as_block())
+        .map(|block| block.name().to_owned())
+    else {
+        return Ok(());
+    };
+    let from_tasks = path_without_field_ordinals(&blam_tags::objectives::tasks_path(from));
+    fn segment(path: &str, field: &TagField<'_>) -> String {
+        let segment = format!("{}#{}", field.clean_name(), field.ordinal());
+        if path.is_empty() { segment } else { format!("{path}/{segment}") }
+    }
+    let index = |field: &TagField<'_>| field.value().and_then(|value| value.int_any()).and_then(|value| usize::try_from(value).ok());
+    fn walk<'a>(holder: TagStruct<'a>, path: &str, visit: &mut dyn FnMut(TagStruct<'a>, &str)) {
+        visit(holder, path);
+        for field in holder.fields_all() {
+            let field_path = segment(path, &field);
+            if let Some(block) = field.as_block() {
+                for (i, element) in block.iter().enumerate() {
+                    walk(element, &format!("{field_path}[{i}]"), visit);
+                }
+            } else if let Some(array) = field.as_array() {
+                for (i, element) in array.iter().enumerate() {
+                    walk(element, &format!("{field_path}[{i}]"), visit);
+                }
+            } else if let Some(inner) = field.as_struct() {
+                walk(inner, &field_path, visit);
+            }
+        }
+    }
+    let root = tag.root();
+    let mut edits: Vec<(String, TagFieldData)> = Vec::new();
+    walk(root, "", &mut |holder, path| {
+        let selectors: Vec<TagField<'_>> = holder
+            .fields_all()
+            .filter(|field| field.definition().block_index_target().is_some_and(|target| target.name() == objectives))
+            .filter(|field| index(field) == Some(from))
+            .collect();
+        let [selector] = selectors.as_slice() else { return };
+        for field in holder.fields_all() {
+            if !targets.is_annotated(holder, field) {
+                continue;
+            }
+            let Some(&new) = index(&field).and_then(|task| moved.get(&task)) else { continue };
+            let points_here = targets
+                .resolve_field(root, holder, path, field)
+                .is_some_and(|target| path_without_field_ordinals(&target.path) == from_tasks);
+            if !points_here {
+                continue;
+            }
+            let (Some(task), Some(objective)) = (
+                field.value().and_then(|value| value.with_int(new as i64)),
+                selector.value().and_then(|value| value.with_int(to as i64)),
+            ) else {
+                continue;
+            };
+            edits.push((segment(path, &field), task));
+            edits.push((segment(path, selector), objective));
+        }
+    });
+    edits.dedup_by(|a, b| a.0 == b.0);
+    let mut root = tag.root_mut();
+    for (path, value) in edits {
+        root.field_path_mut(&path)
+            .ok_or_else(|| format!("{path} no longer resolves"))?
+            .set(value)
+            .map_err(|error| format!("could not rewrite {path}: {error:?}"))?;
+    }
+    Ok(())
 }
 
 /// Rebuild objective `o`'s tree from its tasks' parents and priorities.
@@ -2155,6 +2275,50 @@ mod objective_op_tests {
 
     fn tree(doc: &TagDocument) -> obj::TaskTree {
         obj::read_task_tree(obj::objective(doc.tag(), 2).unwrap()).unwrap()
+    }
+
+    /// Each squad's `(initial objective, initial task)`, by squad.
+    fn squad_starts(doc: &TagDocument) -> Vec<(i64, i64)> {
+        let Some(squads) = doc.tag().root().field("squads").and_then(|field| field.as_block()) else { return Vec::new() };
+        let int = |squad: &blam_tags::TagStruct<'_>, name| squad.field(name).and_then(|field| field.value()).and_then(|value| value.int_any()).map_or(-1, |v| v as i64);
+        squads.iter().map(|squad| (int(&squad, "initial objective"), int(&squad, "initial task"))).collect()
+    }
+
+    /// A cut pasted into another objective moves its tasks there, and a
+    /// squad starting in one of them starts in it still, in its new place;
+    /// one starting in a task after them in the old objective follows the
+    /// renumbering.
+    #[test]
+    fn tasks_moved_to_another_objective_keep_their_squads() {
+        let Some(mut doc) = m10() else { return };
+        let starts = squad_starts(&doc);
+        let objectives = obj::objective_count(doc.tag());
+        // A squad starting in a task of an objective, and another objective.
+        let Some((squad, (from, task))) = starts.iter().enumerate().find(|(_, (o, t))| *o >= 0 && *t >= 0).map(|(i, &(o, t))| (i, (o as usize, t as usize))) else {
+            panic!("m10 has a squad starting in a task");
+        };
+        let to = (0..objectives).find(|&o| o != from).expect("another objective");
+        let source = obj::read_task_tree(obj::objective(doc.tag(), from).unwrap()).unwrap();
+        let moved: Vec<usize> = (0..source.len()).filter(|&t| source.is_within(t, task)).collect();
+        let dest_len = obj::read_task_tree(obj::objective(doc.tag(), to).unwrap()).unwrap().len();
+        let applied = apply(
+            &mut doc,
+            vec![ObjectiveOp { objective: from, edit: ObjectiveEdit::MoveTasksTo { tasks: moved.clone(), to, place: obj::PastePlace::After(None) } }],
+        );
+        assert_eq!(applied.status, None);
+        let after = squad_starts(&doc);
+        let at = moved.iter().position(|&t| t == task).unwrap();
+        assert_eq!(after[squad], (to as i64, (dest_len + at) as i64), "the squad follows its task");
+        assert_eq!(obj::read_task_tree(obj::objective(doc.tag(), from).unwrap()).unwrap().len(), source.len() - moved.len());
+        assert_eq!(obj::read_task_tree(obj::objective(doc.tag(), to).unwrap()).unwrap().len(), dest_len + moved.len());
+        for (i, (&(o, t), &(o2, t2))) in starts.iter().zip(&after).enumerate() {
+            if o == from as i64 && t >= 0 && !moved.contains(&(t as usize)) {
+                let before = moved.iter().filter(|&&m| (m as i64) < t).count() as i64;
+                assert_eq!((o2, t2), (o, t - before), "squad {i} follows the renumbering");
+            } else if o != from as i64 {
+                assert_eq!((o2, t2), (o, t), "squad {i} is untouched");
+            }
+        }
     }
 
     /// The moves land as Sapien's do, in one batch, and mark the document.

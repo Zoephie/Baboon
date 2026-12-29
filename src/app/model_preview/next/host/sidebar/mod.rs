@@ -757,8 +757,8 @@ struct Drawing {
 /// doesn't: layouts are shared across games.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Aside {
-    /// Each tab's column, its pane there and its id.
-    tabs: Vec<(usize, usize, String)>,
+    /// Each tab's column, its pane there, the pane's share and its id.
+    tabs: Vec<(usize, usize, f32, String)>,
     hidden: Vec<String>,
 }
 
@@ -805,11 +805,11 @@ impl SidebarState {
         let mut hidden: Vec<String> = self.hidden.iter().map(|card| card.0.to_owned()).chain(self.aside.hidden.iter().cloned()).collect();
         hidden.sort_unstable();
         let mut saved = self.grid.save(hidden);
-        for (column, pane, tab) in &self.aside.tabs {
+        for (column, pane, share, tab) in &self.aside.tabs {
             let panes = &mut saved.columns[*column].panes;
             match panes.get_mut(*pane) {
                 Some(pane) => pane.tabs.push(tab.clone()),
-                None => panes.push(SavedPane { tabs: vec![tab.clone()], current: None, share: 1.0 }),
+                None => panes.push(SavedPane { tabs: vec![tab.clone()], current: None, share: *share }),
             }
         }
         saved
@@ -837,14 +837,33 @@ impl SidebarState {
                 // Every tab this page can have, hidden ones too.
                 let known = cards.tabs();
                 let tabs = saved.columns.iter().enumerate().flat_map(|(column, held)| {
-                    held.panes.iter().enumerate().flat_map(move |(pane, held)| held.tabs.iter().map(move |tab| (column, pane, tab)))
+                    held.panes.iter().enumerate().flat_map(move |(pane, held)| held.tabs.iter().map(move |tab| (column, pane, held.share, tab)))
                 });
                 self.aside = Aside {
-                    tabs: tabs.filter(|(_, _, tab)| !known.iter().any(|known| known.id == tab.as_str())).map(|(column, pane, tab)| (column, pane, tab.clone())).collect(),
+                    tabs: tabs
+                        .filter(|(_, _, _, tab)| !known.iter().any(|known| known.id == tab.as_str()))
+                        .map(|(column, pane, share, tab)| (column, pane, share, tab.clone()))
+                        .collect(),
                     hidden: saved.hidden.iter().filter(|name| !cards.knows(name)).cloned().collect(),
                 };
             }
         }
+    }
+
+    /// A tab the saved layout applied put aside, as the page lacked it then,
+    /// that the page has now (an object's Effects and Notes come once its
+    /// tags are read): it goes where the layout put it, and is aside no
+    /// more, so the layout still matches and is saved with it once.
+    fn place_arrivals(&mut self, tabs: &[GridTab]) {
+        if self.aside.tabs.is_empty() {
+            return;
+        }
+        let grid = &mut self.grid;
+        self.aside.tabs.retain(|(column, pane, share, id)| {
+            let Some(tab) = tabs.iter().find(|tab| tab.id == id.as_str()) else { return true };
+            grid.put(tab.id, *column, *pane, *share);
+            false
+        });
     }
 
     /// Whether the sidebar is folded to its tabs on a page `page_width` wide.
@@ -963,8 +982,17 @@ pub fn menu_heading(ui: &mut Ui, text: &str) {
 }
 
 /// Splits `area` (the page) for `state`, its panes holding `cards`.
+/// A new page's first pass: its kind's default layout, applied before the
+/// page is laid out, so it never shows a frame of Standard first.
+pub(in crate::app) fn start_layout<F, M, C>(state: &mut SidebarState, ctx: &egui::Context, cards: Cards<'_, F, M, C>) {
+    if let Some(change) = state.layout_pick.start(ctx, cards.spec.kind) {
+        state.apply_layout(change, cards);
+    }
+}
+
 pub(in crate::app) fn layout<F, M, C>(state: &mut SidebarState, area: Rect, cards: Cards<'_, F, M, C>) -> GridLayout {
     let tabs = state.grid_tabs(cards);
+    state.place_arrivals(&tabs);
     state.grid.layout(&cards.spec.grid, area, &tabs)
 }
 

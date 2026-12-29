@@ -530,7 +530,9 @@ impl Baboon {
                 opened_at,
                 input,
             } => self.apply_picked_tag_reference(kit, &tag_key, &field_path, opened_at, input),
-            EditorCommand::HoldDocuments { kit, holder, tags } => self.hold_documents_for(kit, &holder, &tags, ctx),
+            // Sent every frame a page holds tags: another frame only when
+            // it started something, or an idle page would never rest.
+            EditorCommand::HoldDocuments { kit, holder, tags } => return self.hold_documents_for(kit, &holder, &tags, ctx),
             EditorCommand::CloseFunctionDraftColorPicker => {
                 let owned_by_function_editor = self
                     .dialogs
@@ -590,11 +592,14 @@ impl Baboon {
 
     /// [`EditorCommand::HoldDocuments`]: each tag held for `holder` and read
     /// unless it is open or reading. One that cannot be found is said once.
-    fn hold_documents_for(&mut self, kit: KitId, holder: &str, tags: &[TagKey], ctx: &egui::Context) {
-        let Some(index) = self.model.kit_index(kit) else { return };
+    /// Whether anything changed: a tag newly held, a read started or a
+    /// warning given.
+    fn hold_documents_for(&mut self, kit: KitId, holder: &str, tags: &[TagKey], ctx: &egui::Context) -> bool {
+        let Some(index) = self.model.kit_index(kit) else { return false };
         if !self.model.kits[index].document_is_wanted(holder) {
-            return;
+            return false;
         }
+        let mut changed = false;
         for tag in tags {
             // The key's name is in lower case, and some disks tell letter
             // case apart: the browser's entry has the file's own spelling.
@@ -611,6 +616,7 @@ impl Baboon {
                 None => match self.reference_entry_key(index, tag.group, tag.name.as_str()) {
                     Ok(key) => key,
                     Err(error) => {
+                        changed |= self.model.status.text() != error;
                         self.model.warning(error);
                         continue;
                     }
@@ -618,11 +624,16 @@ impl Baboon {
             };
             let kit = &mut self.model.kits[index];
             let held = kit.held_documents.get(&key).is_some_and(|holders| holders.contains(holder));
+            if held {
+                continue;
+            }
+            changed = true;
             kit.hold_document(&key, holder);
-            if !kit.parsed_tags.contains_key(&key) && !kit.loading_tags.contains(&key) && !held {
+            if !kit.parsed_tags.contains_key(&key) && !kit.loading_tags.contains(&key) {
                 self.load_tag_in(index, key, ctx, false);
             }
         }
+        changed
     }
 
     fn apply_picked_tag_reference(

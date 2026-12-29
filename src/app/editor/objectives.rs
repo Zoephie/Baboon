@@ -164,6 +164,9 @@ pub(in crate::app) struct ObjectivesViewState {
     /// The copied or cut tasks, marked with marching ants until they are
     /// pasted (a cut) or Escape ends it.
     marked: Option<ClipMark>,
+    /// The document the page shows, as drawn last: a drag carries it, so
+    /// one let go over another scenario's page beside it does nothing there.
+    document: u64,
     /// The marked rows drawn this frame, outlined once every row is so the
     /// next row's fill never covers the outline.
     mark_rects: Vec<egui::Rect>,
@@ -441,9 +444,16 @@ enum ObjectiveAction {
 /// What a dragged row carries.
 #[derive(Clone, Copy, Debug)]
 struct TaskDrag {
+    /// The document it was dragged from ([`ObjectivesViewState::document`]).
+    document: u64,
     objective: usize,
     task: usize,
 }
+
+/// A dragged row of the objective list, and the document it was dragged
+/// from ([`ObjectivesViewState::document`]).
+#[derive(Clone, Copy, Debug)]
+struct ListDragged(u64, ListDrag);
 
 /// What a dragged row of the objective list carries.
 #[derive(Clone, Copy, Debug)]
@@ -844,6 +854,7 @@ pub(in crate::app) fn draw_objectives_page(
     state: &mut ObjectivesViewState,
     edit: &mut FieldEditContext<'_>,
 ) {
+    state.document = edit.document_revision.0;
     let root = tag.root();
     let Some(objectives_field) = root.field(obj::OBJECTIVES_BLOCK) else {
         ui.label(RichText::new("This scenario has no AI objectives block.").color(subtle_dark()));
@@ -914,6 +925,7 @@ pub(in crate::app) fn draw_objectives_window(
     state: &mut ObjectivesViewState,
     edit: &mut FieldEditContext<'_>,
 ) {
+    state.document = edit.document_revision.0;
     let root = tag.root();
     let Some(objectives_field) = root.field(obj::OBJECTIVES_BLOCK) else {
         ui.label(RichText::new("This scenario has no AI objectives block.").color(subtle_dark()));
@@ -1013,6 +1025,18 @@ fn objective_user_tags(tag: &TagFile, edit: &FieldEditContext<'_>) -> Vec<TagKey
         .collect()
 }
 
+/// The keys of the open documents of the level `tag`'s performances
+/// resource with unsaved changes: AI Objectives edits renumber it in the
+/// same step as the level, so saving or discarding the level should say so.
+pub(in crate::app) fn unsaved_objective_users(tag: &TagFile, open: &dyn crate::app::editor::shader::OpenTagLookup, dirty: impl Fn(&str) -> bool) -> Vec<String> {
+    objective_user_refs(tag)
+        .and_then(|(group, path)| open.open_document(blam_tags::paths::group_tag_to_extension(group)?, &path))
+        .map(|document| document.key)
+        .filter(|key| dirty(key))
+        .into_iter()
+        .collect()
+}
+
 /// The `(group, path)` of the level's performances resource, which
 /// [`objective_user_tags`] holds.
 fn objective_user_refs(tag: &TagFile) -> Option<(u32, String)> {
@@ -1076,7 +1100,7 @@ fn join_pane_ops(edit: &mut FieldEditContext<'_>, own: DeferredOps) {
 }
 
 /// Make `own`, the scenario's edit that moves or deletes objectives, with
-/// the objectives the level's resource tags name (see [`OBJECTIVE_USERS`])
+/// the objectives the level's resource tags name (see [`objective_user_tags`])
 /// renumbered as `new_index` says: one `label` step over all of them, which
 /// one Undo takes back and which changes all or none. With nothing to
 /// renumber, `own` joins the pane's ops. An error, and nothing queued,
@@ -1088,6 +1112,22 @@ fn renumber_objective_users(
     new_index: &dyn Fn(usize) -> Option<usize>,
     own: DeferredOps,
 ) -> Result<(), String> {
+    renumber_resource_users(tag, edit, label, &|resource, objectives| renumbered_objectives(resource, objectives, new_index), own)
+}
+
+/// Make `own`, the scenario's edit, with `renumbered`'s edits to each of the
+/// level's resource tags that number its objectives or their tasks (see
+/// [`objective_user_tags`]): one `label` step over all of them, which one
+/// Undo takes back and which changes all or none. With nothing to
+/// renumber, `own` joins the pane's ops. An error, and nothing queued,
+/// while one of them isn't open yet.
+fn renumber_resource_users(
+    tag: &TagFile,
+    edit: &mut FieldEditContext<'_>,
+    label: &'static str,
+    renumbered: &dyn Fn(&TagFile, &str) -> Vec<PendingFieldEdit>,
+    own: DeferredOps,
+) -> Result<(), String> {
     let Some(objectives) = tag.root().field(obj::OBJECTIVES_BLOCK).and_then(|field| field.definition().as_block()).map(|block| block.name()) else {
         join_pane_ops(edit, own);
         return Ok(());
@@ -1097,9 +1137,13 @@ fn renumber_objective_users(
         let path = key.name.as_str();
         let document = blam_tags::paths::group_tag_to_extension(key.group).and_then(|group| edit.open_tags?.open_document(group, path));
         let Some(document) = document else {
-            return Err(format!("The level's {path} is still opening. Try again in a moment."));
+            // One the kit doesn't have names nothing to renumber.
+            if edit.tags.is_some_and(|kit| !kit.tags().exists(&key)) {
+                continue;
+            }
+            return Err(format!("The level's {path} isn't open yet: it may still be opening, or it couldn't be read. Try again in a moment."));
         };
-        let pending = renumbered_objectives(document.tag, objectives, new_index);
+        let pending = renumbered(document.tag, objectives);
         if !pending.is_empty() {
             documents.push((key, document.layout, crate::core::document::apply::DeferredOps { pending, ..Default::default() }));
         }
@@ -1110,6 +1154,57 @@ fn renumber_objective_users(
         edit.out.labelled_steps.push(crate::app::editor::LabelledStep { label, documents, own });
     }
     Ok(())
+}
+
+/// The field edits that keep `resource`'s tasks of the scenario's
+/// objectives (a struct's index into a block of `objectives`' definition,
+/// which `resource` doesn't hold itself, beside a custom index named for a
+/// task: Reach's performances) on the tasks they named, once task `t` of
+/// objective `o` is task `new_index(o, t).1` of objective `new_index(o, t).0`
+/// (`None`: deleted, so none).
+fn renumbered_tasks(resource: &TagFile, objectives: &str, new_index: &dyn Fn(usize, usize) -> (usize, Option<usize>)) -> Vec<PendingFieldEdit> {
+    use blam_tags::TagFieldType;
+    fn walk(holder: blam_tags::TagStruct<'_>, prefix: &str, visit: &mut dyn FnMut(blam_tags::TagStruct<'_>, &str)) {
+        visit(holder, prefix);
+        for field in holder.fields_all() {
+            let path = append_field_path_for(prefix, &field);
+            if let Some(block) = field.as_block() {
+                for (i, element) in block.iter().enumerate() {
+                    walk(element, &format!("{path}[{i}]"), visit);
+                }
+            } else if let Some(array) = field.as_array() {
+                for (i, element) in array.iter().enumerate() {
+                    walk(element, &format!("{path}[{i}]"), visit);
+                }
+            } else if let Some(inner) = field.as_struct() {
+                walk(inner, &path, visit);
+            }
+        }
+    }
+    let index = |field: &blam_tags::TagField<'_>| field.value().and_then(|value| value.int_any()).and_then(|value| usize::try_from(value).ok());
+    let mut edits = Vec::new();
+    if resource.root().field(obj::OBJECTIVES_BLOCK).is_some() {
+        return edits;
+    }
+    walk(resource.root(), "", &mut |holder, prefix| {
+        let mut objective = holder.fields_all().filter(|field| field.definition().block_index_target().is_some_and(|target| target.name() == objectives));
+        let (Some(objective), None) = (objective.next(), objective.next()) else { return };
+        let mut task = holder.fields_all().filter(|field| {
+            matches!(field.field_type(), TagFieldType::CustomCharBlockIndex | TagFieldType::CustomShortBlockIndex | TagFieldType::CustomLongBlockIndex)
+                && field.clean_name().ends_with("task")
+        });
+        let (Some(task), None) = (task.next(), task.next()) else { return };
+        let (Some(o), Some(t)) = (index(&objective), index(&task)) else { return };
+        let (new_o, new_t) = new_index(o, t);
+        if new_o != o {
+            edits.push(PendingFieldEdit { path: append_field_path_for(prefix, &objective), input: new_o.to_string() });
+        }
+        let new_t = new_t.map_or(-1, |t| t as i64);
+        if new_t != t as i64 {
+            edits.push(PendingFieldEdit { path: append_field_path_for(prefix, &task), input: new_t.to_string() });
+        }
+    });
+    edits
 }
 
 /// Say `why` an objective edit was refused on the status line.
@@ -1200,7 +1295,7 @@ fn draw_objective_entries(
                     objective_entry(ui, tag, state, (o, None), (structural, rows), action);
                 }
             }
-            let dropped = list_drag(ui, &rows);
+            let dropped = list_drag(ui, &rows, state.document);
             list_background(ui, tag, structural, action);
             dropped
         })
@@ -1226,7 +1321,7 @@ fn draw_folders(
         let members: Vec<usize> = (0..count).filter(|&o| obj::objective_folder(tag, o) == Some(f)).collect();
         let name = if name.is_empty() { format!("folder {f}") } else { name };
         let last = members.last().copied();
-        folder_entry(ui, (f, last), (&name, &key), (structural, rows), |ui, rows| {
+        folder_entry(ui, (state.document, f, last), (&name, &key), (structural, rows), |ui, rows| {
             for &o in &members {
                 objective_entry(ui, tag, state, (o, Some(f)), (structural, rows), action);
             }
@@ -1245,13 +1340,17 @@ fn draw_folders(
     }
 }
 
-/// An objective or folder dragged over the list's `rows`: mark where it
-/// would land and, once it is let go, say so.
-fn list_drag(ui: &Ui, rows: &[ListRow]) -> Option<ListDrop> {
-    let drag = egui::DragAndDrop::payload::<ListDrag>(ui.ctx())?;
+/// An objective or folder of `document` dragged over the list's `rows`:
+/// mark where it would land and, once it is let go, say so.
+fn list_drag(ui: &Ui, rows: &[ListRow], document: u64) -> Option<ListDrop> {
+    let dragged = egui::DragAndDrop::payload::<ListDragged>(ui.ctx())?;
+    let ListDragged(from, drag) = *dragged;
+    if from != document {
+        return None;
+    }
     // Rows scrolled out of view are under the card's header and edges.
     let pointer = ui.ctx().pointer_interact_pos().filter(|&pointer| ui.clip_rect().contains(pointer))?;
-    let (dropped, mark) = plan_list_drop(rows, *drag, pointer, ui.spacing().item_spacing.y)?;
+    let (dropped, mark) = plan_list_drop(rows, drag, pointer, ui.spacing().item_spacing.y)?;
     let stroke = egui::Stroke::new(2.0, ui.visuals().selection.stroke.color);
     match mark {
         ListMark::Line { y, left, right } => {
@@ -1265,7 +1364,7 @@ fn list_drag(ui: &Ui, rows: &[ListRow]) -> Option<ListDrop> {
     if !ui.input(|i| i.pointer.any_released()) {
         return None;
     }
-    egui::DragAndDrop::take_payload::<ListDrag>(ui.ctx())?;
+    egui::DragAndDrop::take_payload::<ListDragged>(ui.ctx())?;
     Some(dropped)
 }
 
@@ -1274,7 +1373,7 @@ fn list_drag(ui: &Ui, rows: &[ListRow]) -> Option<ListDrop> {
 /// objectives in it, drawn indented below.
 fn folder_entry(
     ui: &mut Ui,
-    (f, last): (usize, Option<usize>),
+    (document, f, last): (u64, usize, Option<usize>),
     (name, key): (&str, &(String, usize)),
     (structural, rows): (bool, &mut Vec<ListRow>),
     contents: impl FnOnce(&mut Ui, &mut Vec<ListRow>),
@@ -1290,7 +1389,7 @@ fn folder_entry(
         folder.toggle(ui);
     }
     if structural {
-        row.dnd_set_drag_payload(ListDrag::Folder(f));
+        row.dnd_set_drag_payload(ListDragged(document, ListDrag::Folder(f)));
         if row.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
@@ -1478,7 +1577,7 @@ fn objective_entry(
     let (rect, entry) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ui.spacing().interact_size.y), sense);
     rows.push(ListRow { rect, kind: ListRowKind::Objective { o, group } });
     if structural {
-        entry.dnd_set_drag_payload(ListDrag::Objective(o));
+        entry.dnd_set_drag_payload(ListDragged(state.document, ListDrag::Objective(o)));
         if entry.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
@@ -2416,21 +2515,46 @@ fn add_or_duplicate(tree: &TaskTree, state: &mut ObjectivesViewState, edit: &mut
     }
 }
 
-fn delete_picked(state: &mut ObjectivesViewState, edit: &mut FieldEditContext<'_>) {
-    let tasks = state.picked_tasks();
-    if !tasks.is_empty() {
-        queue(edit, state.objective, ObjectiveEdit::DeleteTasks { tasks });
-        state.clear_selection();
-    }
-}
-
-/// Copy the selected tasks, marked with marching ants; `cut` makes the next
-/// paste move them, deleting them from here then.
-fn copy_picked(tag: &TagFile, state: &mut ObjectivesViewState, edit: &FieldEditContext<'_>, cut: bool) {
+/// Delete the selected tasks and everything under them. The level's
+/// resource tags that number this objective's tasks are renumbered in the
+/// same step, as the scenario's own indices are.
+fn delete_picked(tag: &TagFile, tree: &TaskTree, state: &mut ObjectivesViewState, edit: &mut FieldEditContext<'_>) {
     let tasks = state.picked_tasks();
     if tasks.is_empty() {
         return;
     }
+    let o = state.objective;
+    let gone = subtrees(tree, &tasks);
+    let new_index = |objective: usize, task: usize| -> (usize, Option<usize>) {
+        if objective != o {
+            return (objective, Some(task));
+        }
+        match gone.binary_search(&task) {
+            Ok(_) => (objective, None),
+            Err(before) => (objective, Some(task - before)),
+        }
+    };
+    let own = DeferredOps { objective_ops: vec![ObjectiveOp { objective: o, edit: ObjectiveEdit::DeleteTasks { tasks } }], ..DeferredOps::default() };
+    match renumber_resource_users(tag, edit, "Delete Tasks", &|resource, objectives| renumbered_tasks(resource, objectives, &new_index), own) {
+        Ok(()) => state.clear_selection(),
+        Err(why) => refuse_objective_edit(edit, why),
+    }
+}
+
+/// `tasks` and every task under one of them, ascending.
+fn subtrees(tree: &TaskTree, tasks: &[usize]) -> Vec<usize> {
+    (0..tree.len()).filter(|&task| tasks.iter().any(|&top| tree.is_within(task, top))).collect()
+}
+
+/// Copy the selected tasks, marked with marching ants; `cut` makes the next
+/// paste move them. A cut takes everything under a selected task too, since
+/// the move takes it along: the copies are then whole subtrees.
+fn copy_picked(tag: &TagFile, tree: &TaskTree, state: &mut ObjectivesViewState, edit: &FieldEditContext<'_>, cut: bool) {
+    let picked = state.picked_tasks();
+    if picked.is_empty() {
+        return;
+    }
+    let tasks = if cut { subtrees(tree, &picked) } else { picked };
     if let Ok(copies) = obj::copy_tasks(tag, state.objective, &tasks) {
         state.clipboard = Some(CopiedTasks(copies.into()));
         state.marked = Some(ClipMark { objective: state.objective, tasks, cut, revision: edit.document_revision });
@@ -2439,38 +2563,40 @@ fn copy_picked(tag: &TagFile, state: &mut ObjectivesViewState, edit: &FieldEditC
 
 /// Paste the copied tasks below the selected one (`above`: above it), or at
 /// the end of the top level (the start, above), and select them. A pending
-/// cut deletes its tasks first, which numbers the rest afresh, and is then
-/// over; it is never pasted into itself.
-fn paste(tree: &TaskTree, state: &mut ObjectivesViewState, edit: &mut FieldEditContext<'_>, above: bool) {
+/// cut moves its tasks instead, and is then over; it is never pasted into
+/// itself. Within one objective the move is a drop of each cut task, which
+/// numbers nothing afresh; into another, every index naming a moved task
+/// follows it there.
+fn paste(tag: &TagFile, tree: &TaskTree, state: &mut ObjectivesViewState, edit: &mut FieldEditContext<'_>, above: bool) {
     let Some(copies) = state.clipboard.clone() else { return };
-    let count = copies.0.len();
-    let cut = state.marked.take_if(|mark| mark.cut);
-    // In this objective, what a cut takes away: each cut task and everything
-    // under it. Tasks after one that goes are numbered one less.
-    let here = cut.as_ref().is_some_and(|mark| mark.objective == state.objective);
-    let cut_tasks = cut.as_ref().map_or(&[][..], |mark| mark.tasks.as_slice());
-    let gone = |task: usize| here && cut_tasks.iter().any(|&c| tree.is_within(task, c));
-    let renumber = |task: usize| task - (0..task).filter(|&before| gone(before)).count();
     let target = state.selected;
-    if target.is_some_and(gone) {
-        state.marked = cut;
+    let cut = state.marked.take_if(|mark| mark.cut);
+    if let Some(mark) = &cut
+        && mark.objective == state.objective
+    {
+        if target.is_some_and(|task| mark.tasks.iter().any(|&cut| tree.is_within(task, cut))) {
+            state.marked = cut;
+            return;
+        }
+        drop_cut_here(tree, state, edit, &mark.tasks, above);
         return;
     }
-    let len = tree.len() - (0..tree.len()).filter(|&task| gone(task)).count();
-    // Above a task is below the sibling before it, if one stays; else the
-    // copies go below it (or at the top level's end) and move up to the list's
-    // start, tops first.
+    let count = copies.0.len();
+    let len = tree.len();
+    let sources: Vec<usize> = copies.0.iter().map(|copy| copy.source).collect();
+    // Above a task is below the sibling before it; else the copies go below
+    // it (or at the top level's end) and move up to the list's start, tops
+    // first.
     let mut moves_to = None;
     let place = match target {
         Some(task) if above => {
             let parent = tree.node(task).and_then(|n| n.parent);
             let list = tree.children(parent);
-            let at = list.iter().position(|&t| t == task).unwrap_or(0);
-            match list[..at].iter().rev().find(|&&t| !gone(t)) {
-                Some(&before) => obj::PastePlace::After(Some(renumber(before))),
+            match list.iter().position(|&t| t == task).and_then(|at| at.checked_sub(1)) {
+                Some(before) => obj::PastePlace::After(Some(list[before])),
                 None => {
-                    moves_to = Some(parent.map(renumber));
-                    obj::PastePlace::After(Some(renumber(task)))
+                    moves_to = Some(parent);
+                    obj::PastePlace::After(Some(task))
                 }
             }
         }
@@ -2478,20 +2604,91 @@ fn paste(tree: &TaskTree, state: &mut ObjectivesViewState, edit: &mut FieldEditC
             moves_to = Some(None);
             obj::PastePlace::After(None)
         }
-        _ => obj::PastePlace::After(target.map(renumber)),
+        _ => obj::PastePlace::After(target),
     };
-    if let Some(mark) = &cut {
-        queue(edit, mark.objective, ObjectiveEdit::DeleteTasks { tasks: mark.tasks.clone() });
-        state.clipboard = None;
-    }
     let tops: Vec<usize> = copies.0.iter().enumerate().filter(|(_, copy)| copy.parent.is_none()).map(|(i, _)| len + i).collect();
-    queue(edit, state.objective, ObjectiveEdit::PasteTasks { place, copies });
+    let mut own = DeferredOps::default();
+    let here = state.objective;
+    let mut step = |op: ObjectiveEdit, objective: usize| own.objective_ops.push(ObjectiveOp { objective, edit: op });
+    match &cut {
+        Some(mark) => step(ObjectiveEdit::MoveTasksTo { tasks: mark.tasks.clone(), to: here, place }, mark.objective),
+        None => step(ObjectiveEdit::PasteTasks { place, copies }, here),
+    }
     if let Some(parent) = moves_to {
         for (at, task) in tops.into_iter().enumerate() {
-            queue(edit, state.objective, ObjectiveEdit::DropBetween { task, parent, at });
+            step(ObjectiveEdit::DropBetween { task, parent, at }, here);
         }
     }
+    let renumbered = match &cut {
+        // The level's resource tags name the moved tasks by objective and
+        // task too: they follow in the same step.
+        Some(mark) => {
+            let (from, moved) = (mark.objective, &mark.tasks);
+            let new_index = |objective: usize, task: usize| -> (usize, Option<usize>) {
+                if objective != from {
+                    return (objective, Some(task));
+                }
+                match moved.binary_search(&task) {
+                    Ok(_) => match sources.iter().position(|&source| source == task) {
+                        Some(i) => (here, Some(len + i)),
+                        None => (objective, None),
+                    },
+                    Err(before) => (objective, Some(task - before)),
+                }
+            };
+            renumber_resource_users(tag, edit, "Move Tasks", &|resource, objectives| renumbered_tasks(resource, objectives, &new_index), own)
+        }
+        None => {
+            join_pane_ops(edit, own);
+            Ok(())
+        }
+    };
+    if let Err(why) = renumbered {
+        state.marked = cut;
+        refuse_objective_edit(edit, why);
+        return;
+    }
+    if cut.is_some() {
+        state.clipboard = None;
+    }
     state.select_all_of(len..len + count);
+}
+
+/// A cut pasted into its own objective: each cut task at the top of its
+/// subtree dropped where the paste goes, in the order shown, as a drag drops
+/// it. Nothing is renumbered, so every index naming a task still does. The
+/// cut tasks stay selected.
+fn drop_cut_here(tree: &TaskTree, state: &mut ObjectivesViewState, edit: &mut FieldEditContext<'_>, cut: &[usize], above: bool) {
+    let o = state.objective;
+    let target = state.selected;
+    let parent = target.and_then(|task| tree.node(task).and_then(|n| n.parent));
+    let tops: Vec<usize> = tree
+        .walk()
+        .into_iter()
+        .map(|(task, _)| task)
+        .filter(|task| cut.binary_search(task).is_ok())
+        .filter(|&task| tree.node(task).and_then(|n| n.parent).is_none_or(|p| cut.binary_search(&p).is_err()))
+        .collect();
+    let mut sim = tree.clone();
+    let mut last: Option<usize> = None;
+    for top in tops {
+        let list = sim.children(parent);
+        let position = |task: usize| list.iter().position(|&t| t == task);
+        let at = match (last, target) {
+            (Some(last), _) => position(last).map_or(list.len(), |at| at + 1),
+            (None, Some(task)) if above => position(task).unwrap_or(0),
+            (None, Some(task)) => position(task).map_or(list.len(), |at| at + 1),
+            (None, None) if above => 0,
+            (None, None) => list.len(),
+        };
+        if sim.drop_between(top, parent, at).is_err() {
+            break;
+        }
+        queue(edit, o, ObjectiveEdit::DropBetween { task: top, parent, at });
+        last = Some(top);
+    }
+    state.clipboard = None;
+    state.select_all_of(cut.iter().copied());
 }
 
 /// The task toolbar's buttons, laid out in `ui`'s row.
@@ -2543,14 +2740,14 @@ fn draw_toolbar_buttons(
             "Delete: the selected task and every task under it. Squads starting in a deleted task start in none.".to_owned()
         };
         if icon_text_button(ui, ButtonIcon::Garbage, "Delete", structural && picked > 0).on_hover_text(delete_tip).clicked() {
-            delete_picked(state, edit);
+            delete_picked(tag, tree, state, edit);
         }
         crate::app::ui_kit::toolbar_divider(ui);
         if icon_text_button(ui, ButtonIcon::Copy, "Copy", picked > 0)
             .on_hover_text("Ctrl+C: copy the selected tasks, to paste into any objective of this scenario")
             .clicked()
         {
-            copy_picked(tag, state, edit, false);
+            copy_picked(tag, tree, state, edit, false);
         }
         let paste_tip = match &state.clipboard {
             Some(copies) => format!(
@@ -2563,7 +2760,7 @@ fn draw_toolbar_buttons(
             .on_hover_text(paste_tip)
             .clicked()
         {
-            paste(tree, state, edit, false);
+            paste(tag, tree, state, edit, false);
         }
     }
 }
@@ -2696,10 +2893,10 @@ fn handle_keys(
     let any = !state.picked_tasks().is_empty();
     match shortcut {
         Some(Shortcut::Duplicate) if structural && any => add_or_duplicate(tree, state, edit),
-        Some(Shortcut::Copy) => copy_picked(tag, state, edit, false),
-        Some(Shortcut::Cut) if structural => copy_picked(tag, state, edit, true),
-        Some(Shortcut::Paste) if structural => paste(tree, state, edit, false),
-        Some(Shortcut::Delete) if structural => delete_picked(state, edit),
+        Some(Shortcut::Copy) => copy_picked(tag, tree, state, edit, false),
+        Some(Shortcut::Cut) if structural => copy_picked(tag, tree, state, edit, true),
+        Some(Shortcut::Paste) if structural => paste(tag, tree, state, edit, false),
+        Some(Shortcut::Delete) if structural => delete_picked(tag, tree, state, edit),
         Some(Shortcut::Rename) if structural => rename_selected(tag, state),
         // Escape ends a copy or cut first, then clears the selection.
         Some(Shortcut::Deselect) if state.marked.is_some() => {
@@ -2926,12 +3123,12 @@ fn apply_task_action(tag: &TagFile, tree: &TaskTree, state: &mut ObjectivesViewS
                 queue(edit, o, ObjectiveEdit::ToggleTie { task });
             }
         }
-        TaskAction::Paste => paste(tree, state, edit, false),
-        TaskAction::PasteAbove => paste(tree, state, edit, true),
-        TaskAction::Cut => copy_picked(tag, state, edit, true),
-        TaskAction::Copy => copy_picked(tag, state, edit, false),
+        TaskAction::Paste => paste(tag, tree, state, edit, false),
+        TaskAction::PasteAbove => paste(tag, tree, state, edit, true),
+        TaskAction::Cut => copy_picked(tag, tree, state, edit, true),
+        TaskAction::Copy => copy_picked(tag, tree, state, edit, false),
         TaskAction::Duplicate => add_or_duplicate(tree, state, edit),
-        TaskAction::Delete => delete_picked(state, edit),
+        TaskAction::Delete => delete_picked(tag, tree, state, edit),
         TaskAction::Rename => rename_selected(tag, state),
         TaskAction::ExpandAll => state.collapsed.clear(),
         TaskAction::CollapseAll => {
@@ -3384,7 +3581,7 @@ fn draw_task_row(
             state.renaming = Some((objective, t, string_id(task, "name"), false));
         }
         if edit.editable {
-            row_response.dnd_set_drag_payload(TaskDrag { objective, task: t });
+            row_response.dnd_set_drag_payload(TaskDrag { document: state.document, objective, task: t });
             // Only once a drag has begun: hovering a row keeps the arrow.
             if row_response.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -3846,7 +4043,7 @@ fn handle_drop(
     let Some(pointer) = ui.ctx().pointer_interact_pos() else { return };
     // The gap between rows counts as the edge of the row above it.
     let reach = rect.with_max_y(rect.bottom() + ui.spacing().item_spacing.y);
-    if drag.objective != objective || !reach.contains(pointer) || !ui.clip_rect().contains(pointer) {
+    if drag.document != state.document || drag.objective != objective || !reach.contains(pointer) || !ui.clip_rect().contains(pointer) {
         return;
     }
     // Every selected task when the dragged one is among them; not into
@@ -4806,6 +5003,31 @@ mod tests {
             .map(|open| open as &dyn crate::app::editor::shader::OpenTagLookup)
     }
 
+    /// Deleting tasks renumbers the performances' tasks of that objective
+    /// too: one naming a deleted task names none, one after it moves up,
+    /// and those of other objectives are left alone.
+    #[test]
+    fn a_performance_keeps_its_task_through_a_delete() {
+        let Some((_, _, resource)) = m10_performances() else { return };
+        let named = std::cell::RefCell::new(Vec::new());
+        let unchanged = renumbered_tasks(&resource, "objectives_block", &|o, t| {
+            named.borrow_mut().push((o, t));
+            (o, Some(t))
+        });
+        assert!(unchanged.is_empty(), "nothing moves, nothing changes: {:?}", unchanged.iter().map(|edit| &edit.path).collect::<Vec<_>>());
+        let named = named.into_inner();
+        let &(o, t) = named.iter().find(|&&(_, t)| t >= 1).expect("a performance names a task past the first");
+        let gone = t - 1;
+        let edits = renumbered_tasks(&resource, "objectives_block", &|oo, tt| match (oo == o, tt.cmp(&gone)) {
+            (false, _) | (true, std::cmp::Ordering::Less) => (oo, Some(tt)),
+            (true, std::cmp::Ordering::Equal) => (oo, None),
+            (true, std::cmp::Ordering::Greater) => (oo, Some(tt - 1)),
+        });
+        let expected = named.iter().filter(|&&(oo, tt)| oo == o && tt >= gone).count();
+        assert_eq!(edits.len(), expected, "{:?}", edits.iter().map(|edit| (&edit.path, &edit.input)).collect::<Vec<_>>());
+        assert!(edits.iter().any(|edit| edit.input == (t - 1).to_string()));
+    }
+
     #[test]
     fn the_level_numbers_its_objectives_in_its_performances_resource() {
         let Some(tag) = m10() else { return };
@@ -4872,7 +5094,7 @@ mod tests {
                 assert_eq!(own, Some((1, 1)), "the scenario's reorder, beside the resource's edits");
             } else {
                 assert_eq!(queued, Some((0, 0)), "refused");
-                assert!(format!("{status:?}").contains("still opening"), "{status:?}");
+                assert!(format!("{status:?}").contains("isn't open yet"), "{status:?}");
             }
         }
     }
@@ -5872,8 +6094,10 @@ mod tests {
         );
         state.select_only(task);
         assert!(apply(&mut state, TaskAction::Cut).is_empty(), "a cut waits for its paste");
-        assert_eq!(state.clipboard.as_ref().unwrap().0.len(), 1, "cut copies first");
-        assert!(state.marked.as_ref().is_some_and(|mark| mark.cut && mark.tasks == vec![task]));
+        // A cut takes the task's children along.
+        let subtree = subtrees(&tree, &[task]);
+        assert_eq!(state.clipboard.as_ref().unwrap().0.len(), subtree.len(), "cut copies first");
+        assert!(state.marked.as_ref().is_some_and(|mark| mark.cut && mark.tasks == subtree));
         state.select_only(task);
         assert!(apply(&mut state, TaskAction::Rename).is_empty());
         assert!(matches!(state.renaming, Some((2, 2, _, false))), "{:?}", state.renaming);
@@ -5894,9 +6118,10 @@ mod tests {
         assert!(state.marked.as_ref().is_some_and(|mark| mark.cut));
     }
 
-    /// A cut task stays until it is pasted: the paste then deletes it from
-    /// where it was and puts it below the selected task, counted after the
-    /// delete, and selects it. The cut is then over.
+    /// A cut task stays until it is pasted: within its objective the paste
+    /// then drops it below the selected task, as a drag would, numbering
+    /// nothing afresh (so whatever names it still does), and selects it.
+    /// The cut is then over.
     #[test]
     fn a_cut_moves_its_tasks_when_pasted() {
         let Some(tag) = m10() else { return };
@@ -5906,21 +6131,51 @@ mod tests {
         let at = rects(&state, 1).1.center();
         run(&tag, &mut state, click(at));
         assert!(run(&tag, &mut state, vec![vec![egui::Event::Cut], Vec::new()]).is_empty());
-        // Below task 3, which is 2 once task 1 (and anything under it) goes.
         let at = rects(&state, 3).1.center();
         run(&tag, &mut state, click(at));
         let ops = run(&tag, &mut state, vec![vec![egui::Event::Paste(String::new())]]);
-        let gone = (0..tree.len()).filter(|&t| tree.is_within(t, 1)).count();
-        match edits(&ops).as_slice() {
-            [ObjectiveEdit::DeleteTasks { tasks }, ObjectiveEdit::PasteTasks { place, copies }] => {
-                assert_eq!(tasks, &vec![1]);
-                assert_eq!(*place, obj::PastePlace::After(Some(3 - (0..3).filter(|&t| tree.is_within(t, 1)).count())));
-                assert_eq!(copies.0.len(), 1);
-            }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(state.picked_tasks(), vec![tree.len() - gone]);
+        let parent = tree.node(3).and_then(|n| n.parent);
+        let below = tree.children(parent).iter().position(|&t| t == 3).unwrap() + 1;
+        assert_eq!(edits(&ops), vec![ObjectiveEdit::DropBetween { task: 1, parent, at: below }]);
+        let moved: Vec<usize> = (0..tree.len()).filter(|&t| tree.is_within(t, 1)).collect();
+        assert_eq!(state.picked_tasks(), moved, "the moved tasks stay selected, numbered as before");
         assert!(state.marked.is_none() && state.clipboard.is_none(), "the move is done");
+    }
+
+    /// Cutting a task with tasks under it takes them along: the cut marks
+    /// the whole subtree, and pasted in another objective the move takes
+    /// every one of them, not only the task picked.
+    #[test]
+    fn a_cut_parent_takes_its_children_along() {
+        let Some(tag) = m10() else { return };
+        let (o, parent) = (0..obj::objective_count(&tag))
+            .find_map(|o| {
+                let tree = obj::read_task_tree(obj::objective(&tag, o)?).ok()?;
+                Some((o, (0..tree.len()).find(|&t| !tree.children(Some(t)).is_empty())?))
+            })
+            .expect("an objective with a parent task");
+        let tree = obj::read_task_tree(obj::objective(&tag, o).unwrap()).unwrap();
+        let subtree: Vec<usize> = (0..tree.len()).filter(|&t| tree.is_within(t, parent)).collect();
+        assert!(subtree.len() > 1, "control: the parent has children");
+        let mut state = page_on_airsupport_cov();
+        state.objective = o;
+        run(&tag, &mut state, vec![Vec::new(); 2]);
+        let at = rects(&state, parent).1.center();
+        run(&tag, &mut state, click(at));
+        assert_eq!(state.picked_tasks(), vec![parent], "control: only the parent picked");
+        run(&tag, &mut state, vec![vec![egui::Event::Cut], Vec::new()]);
+        assert!(state.marked.as_ref().is_some_and(|mark| mark.cut && mark.tasks == subtree), "the cut marks the subtree");
+        assert_eq!(state.clipboard.as_ref().map(|copies| copies.0.len()), Some(subtree.len()));
+        // Into another objective, at the end of its top level.
+        let to = (0..obj::objective_count(&tag)).find(|&other| other != o).unwrap();
+        state.objective = to;
+        state.clear_selection();
+        run(&tag, &mut state, vec![Vec::new(); 2]);
+        let ops = run(&tag, &mut state, vec![vec![egui::Event::Paste(String::new())]]);
+        assert_eq!(
+            ops.iter().map(|op| (op.objective, op.edit.clone())).collect::<Vec<_>>(),
+            vec![(o, ObjectiveEdit::MoveTasksTo { tasks: subtree, to, place: obj::PastePlace::After(None) })]
+        );
     }
 
     /// A cut can't be pasted onto itself, and Escape ends it, leaving the
@@ -5974,4 +6229,3 @@ mod tests {
         assert!(state.picked_tasks().is_empty());
     }
 }
-

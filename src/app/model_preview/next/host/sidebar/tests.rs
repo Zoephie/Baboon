@@ -580,3 +580,42 @@ fn a_level_layout_keeps_another_games_tabs() {
     super::layout(&mut on_halo3, page, cards(REGISTRY_UNDER_TEST, H3));
     assert!(!named(&on_halo3.saved_layout()).iter().any(|tab| tab == HALO4_ONLY.id.0));
 }
+
+fn late_cards<'a>(absent: &'a [CardId]) -> Cards<'a, TestBody, TestMenu, TestCheck> {
+    Cards { registry: &[ALPHA, BETA, HALO4_ONLY], spec: &LEVEL_SIDEBAR, game: Some(GameId::Halo4), absent, least_widths: &[] }
+}
+
+/// A saved layout keeps BETA on the left, applied while BETA is absent;
+/// BETA then arrives (an object's Effects and Notes do).
+fn late_tab() -> (SidebarState, Arrangement) {
+    let page = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIDE, 600.0));
+    let mut state = SidebarState::default();
+    super::layout(&mut state, page, late_cards(&[]));
+    state.move_tab(late_cards(&[]), "beta", TabDrop::Column(Side::Left));
+    let saved = state.saved_layout();
+    let absent = [BETA.id];
+    let mut late = SidebarState::default();
+    late.apply_layout(LayoutChange::Apply(saved.clone()), late_cards(&absent));
+    super::layout(&mut late, page, late_cards(&absent));
+    assert!(late.matches_layout(&saved), "control: matches while absent");
+    super::layout(&mut late, page, late_cards(&[]));
+    (late, saved)
+}
+
+/// A tab that arrives after its layout was applied goes where the layout
+/// put it, and the layout still matches.
+#[test]
+fn a_late_tab_goes_where_the_layout_put_it() {
+    let (late, saved) = late_tab();
+    assert_eq!(late.grid.place("beta").map(|place| place.0), Some(Side::Left), "saved on the left");
+    assert!(late.matches_layout(&saved), "marked changed with nothing moved");
+}
+
+/// Saved again, the layout holds the late tab once.
+#[test]
+fn a_late_tab_is_saved_once() {
+    let (late, _) = late_tab();
+    let again = late.saved_layout();
+    let count = again.columns.iter().flat_map(|c| &c.panes).flat_map(|p| &p.tabs).filter(|t| *t == "beta").count();
+    assert_eq!(count, 1, "{again:?}");
+}

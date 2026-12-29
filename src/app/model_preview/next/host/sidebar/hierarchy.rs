@@ -195,9 +195,11 @@ pub enum HierarchyLayout {
 /// One line of the single list.
 enum TreeLine {
     Node { row: &'static CatalogRow, depth: usize, expandable: bool },
-    /// A folder group under a node's elements: its path, and the layer whose
-    /// folder it is.
-    Folder { node: &'static CatalogRow, name: String, source: PlacementSource, depth: usize, open: bool },
+    /// A folder group under a node's elements: its path, the layer whose
+    /// folder it is, and the first of its entries, whose own folder field
+    /// says which of the layer's folders the group is (`name` is the merged
+    /// folders' path, which can spell it differently).
+    Folder { node: &'static CatalogRow, name: String, source: PlacementSource, first: usize, depth: usize, open: bool },
     /// The node's entry at `index` in the listing.
     Entry { node: &'static CatalogRow, index: usize, depth: usize },
 }
@@ -708,6 +710,15 @@ fn draw_listing(ui: &mut egui::Ui, cx: &mut CardCx<'_, '_>, scenario: &ScenarioM
         if state.folders {
             draw_folder_tools(ui, cx, scenario, generation, &mut state.folder_tools, &mut state.hidden_folders, true);
             ui.separator();
+        } else if !state.hidden_folders.is_empty() {
+            // The folders' own checkboxes aren't here: say what they hide.
+            let count = state.hidden_folders.len();
+            ui.horizontal(|ui| {
+                note(ui, format!("{count} hidden folder{}", if count == 1 { "" } else { "s" }));
+                if ui.link("Show All").on_hover_text("Show the placements in every editor folder again.").clicked() {
+                    state.hidden_folders.clear();
+                }
+            });
         }
         let row = state.node.and_then(|key| catalog::row(game, key));
         draw_instance_actions(ui, cx, scenario, row);
@@ -797,8 +808,9 @@ fn draw_single(
     };
     let entry_of = |node: &CatalogRow, index: usize| listing.entries.get(node.key).and_then(|entries| entries.get(index));
     let mut picked = None;
-    // A folder row's menu: what it asked for.
-    let mut folder_action: Option<(FolderAction, PlacementSource, String)> = None;
+    // A folder row's menu: what it asked for, and an element of the folder
+    // (none: the layer's root).
+    let mut folder_action: Option<(FolderAction, PlacementSource, String, Option<SubjectRef>)> = None;
     let mut actions = RowActions::default();
     let open_tags = cx.edit.as_ref().and_then(|edit| edit.open_tags);
     let root_tag: &TagFile = cx.page.tag;
@@ -835,13 +847,13 @@ fn draw_single(
                         if matches!(row.kind, NodeKind::Objects(_)) && edit_allowed && game != GameId::HaloCe {
                             response.context_menu(|ui| {
                                 if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::NewFolder, "New Folder…").clicked() {
-                                    folder_action = Some((FolderAction::New, cx.tab.editor.active_layer, String::new()));
+                                    folder_action = Some((FolderAction::New, cx.tab.editor.active_layer, String::new(), None));
                                     close_menu(ui);
                                 }
                             });
                         }
                     }
-                    TreeLine::Folder { node, name, source, depth, open } => {
+                    TreeLine::Folder { node, name, source, first, depth, open } => {
                         let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_height), egui::Sense::click());
                         if response.hovered() {
                             ui.painter().rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -886,7 +898,8 @@ fn draw_single(
                                     let enabled = action != FolderAction::MoveHere || !selection.is_empty();
                                     let row = ui.add_enabled_ui(enabled, |ui| crate::app::browser::context_menu_icon_button(ui, icon, label));
                                     if row.inner.clicked() {
-                                        folder_action = Some((action, *source, name.clone()));
+                                        let member = entry_of(node, *first).and_then(|entry| entry.subject);
+                                        folder_action = Some((action, *source, name.clone(), member));
                                         close_menu(ui);
                                     }
                                 }
@@ -951,8 +964,8 @@ fn draw_single(
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| note(ui, format!("Instances Selected: {}", selection.len())));
     });
     apply_row_actions(cx, model, state, &actions);
-    if let Some((action, source, folder)) = folder_action {
-        start_folder_action(cx, model, generation, &mut state.folder_tools, (action, source, &folder));
+    if let Some((action, source, folder, member)) = folder_action {
+        start_folder_action(cx, model, generation, &mut state.folder_tools, (action, source, &folder, member));
     }
     picked
 }
@@ -977,10 +990,22 @@ enum FolderAction {
     Delete,
 }
 
-/// Start a folder row's menu pick on the folder at `path` (empty: the root)
-/// of the layer `source`: a name or a delete's answer is asked for at the
-/// list's top (the split view's folder tools' own prompts); a move goes now.
-fn start_folder_action(cx: &mut CardCx<'_, '_>, model: &ScenarioModel, generation: u64, tools: &mut FolderTools, (action, source, path): (FolderAction, PlacementSource, &str)) {
+/// Start a folder row's menu pick on the folder at `path` of the layer
+/// `source`, the one `member` (an element listed under it) is in, or the
+/// root without one: a name or a delete's answer is asked for at the list's
+/// top (the split view's folder tools' own prompts); a move goes now.
+///
+/// The folder is found from `member`'s own folder field, never from `path`:
+/// the rows' paths are the level's folders merged by name, which a layer
+/// can spell in another letter case or under another parent. A folder
+/// that can't be found that way is refused, not taken for the root.
+fn start_folder_action(
+    cx: &mut CardCx<'_, '_>,
+    model: &ScenarioModel,
+    generation: u64,
+    tools: &mut FolderTools,
+    (action, source, path, member): (FolderAction, PlacementSource, &str, Option<SubjectRef>),
+) {
     let Some(tag) = owner_document(cx.page.tag, cx.edit.as_ref().and_then(|edit| edit.open_tags), model, source) else {
         hold_owner(cx, model, source);
         cx.log(LogLevel::Info, "Folders: loading this layer's folders; try again in a moment");
@@ -988,7 +1013,16 @@ fn start_folder_action(cx: &mut CardCx<'_, '_>, model: &ScenarioModel, generatio
     };
     let root = tag.root();
     let folders = tools.folders_of(generation, source, root);
-    let folder = folders.iter().find(|info| info.path == path).map(|info| info.index);
+    let folder = match member {
+        None => None,
+        Some(member) => match member_folder(root, model, source, member).filter(|&index| index < folders.len()) {
+            Some(index) => Some(index),
+            None => {
+                cx.log(LogLevel::Warning, format!("Folders: couldn't tell which of this layer's folders {path} is; use the Folders view instead"));
+                return;
+            }
+        },
+    };
     if action == FolderAction::MoveHere {
         let elements = selected_elements(root, model, source, cx.tab.editor.selection.subjects());
         let (ops, skipped) = move_to_folder_ops(root, &elements, folder);
@@ -1003,6 +1037,9 @@ fn start_folder_action(cx: &mut CardCx<'_, '_>, model: &ScenarioModel, generatio
         return;
     }
     tools.pinned = Some(source);
+    // The prompt is for this generation's folders: an edit before it is
+    // answered (an Undo, say) may number them afresh, so it then closes.
+    tools.owner = Some((source, model.layer(source).key.clone(), generation));
     tools.picked = folder;
     tools.naming = None;
     tools.confirm = None;
@@ -1063,7 +1100,7 @@ fn single_lines(model: &ScenarioModel, listing: &Listing, state: &HierarchyState
             }
             if current.is_none_or(|(at, name, _)| at != source || name != folder) {
                 let open = !state.closed_folders.contains(&format!("{}/{folder}", row.key));
-                lines.push(TreeLine::Folder { node: row, name: folder.to_owned(), source, depth: depth + 1, open });
+                lines.push(TreeLine::Folder { node: row, name: folder.to_owned(), source, first: index, depth: depth + 1, open });
                 current = Some((source, folder, open));
             }
             if current.is_some_and(|(_, _, open)| open) {
@@ -1786,6 +1823,18 @@ enum Naming {
     Rename,
 }
 
+/// The folder of `source`'s document that `member` is in, as its own folder
+/// field says.
+fn member_folder(root: TagStruct<'_>, model: &ScenarioModel, source: PlacementSource, member: SubjectRef) -> Option<usize> {
+    let target = root.field(FOLDERS_BLOCK)?.as_block()?.definition().name();
+    let (block_path, index) = selected_elements(root, model, source, &[member]).pop()?;
+    let element_path = format!("{block_path}[{index}]");
+    let element = root.field_path(&block_path)?.as_block()?.element(index)?;
+    let field_path = element_folder_field(element, &element_path, target)?;
+    let value = root.field_path(&field_path)?.value()?.block_index()?;
+    usize::try_from(value).ok()
+}
+
 /// Resolve only subjects owned by the document containing the destination folder.
 fn selected_elements(root: TagStruct<'_>, model: &ScenarioModel, source: PlacementSource, selection: &[SubjectRef]) -> Vec<(String, usize)> {
     selection.iter().filter_map(|subject| {
@@ -1859,11 +1908,14 @@ fn draw_folder_tools(
     };
     let owner = (source, model.layer(source).key.clone(), generation);
     if tools.owner.as_ref() != Some(&owner) {
+        // Another layer, or its folders changed under the prompt: a
+        // folder index picked before may name another folder now.
         tools.owner = Some(owner);
-        if tools.pinned.is_none() {
-            tools.picked = None;
-            tools.naming = None;
-            tools.confirm = None;
+        tools.picked = None;
+        tools.naming = None;
+        tools.confirm = None;
+        if tools.pinned.take().is_some() {
+            return;
         }
     }
     let Some(tag) = owner_document(cx.page.tag, cx.edit.as_ref().and_then(|edit| edit.open_tags), model, source) else {

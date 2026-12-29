@@ -39,6 +39,11 @@ impl Baboon {
             return;
         }
         let label = self.model.tag_path_label(key);
+        // AI Objectives edits renumber the level's performances resource in
+        // the same step; that one keeps its changes (others may be in it too),
+        // so say it's still unsaved.
+        let resources: Vec<String> = self.model.unsaved_level_resources(kit, key).iter().map(|resource| self.model.tag_path_label(resource)).collect();
+        let failure = if resources.is_empty() { String::new() } else { format!("; {} still has unsaved changes", resources.join(", ")) };
         // Its page keeps its place through the reload: the tab showing, and
         // on AI Objectives the objective and the page's layout.
         let place = self.tag_page_place(kit, key);
@@ -50,7 +55,7 @@ impl Baboon {
         // but stops nothing: the document is already gone, and stopping here
         // left an open tab with nothing loaded, or a new tag's browser entry
         // with no copy behind it.
-        let mut failure = String::new();
+        let mut failure = failure;
         if had_overlay {
             let now = ctx.input(|input| input.time);
             if let Err(error) = self.checkpoint_campaign_project(kit, now) {
@@ -641,13 +646,6 @@ pub(in crate::app) struct DiscardButton {
     arming: bool,
 }
 
-/// What the prompt's discard button says and does.
-///
-/// On a workspace that stashes, this button deletes bytes that persist across
-/// sessions — an edit is stashed within a second of being typed, and exporting a
-/// mod does not clear it — so it is named for what it does and takes a second,
-/// confirming click. A loose kit has no stash to lose and keeps the one-click
-/// "Don't Save" every editor has.
 /// Where a tag's page was, kept while the tag reloads.
 struct TagPagePlace {
     model_tab: Option<crate::app::model_preview::state::ModelTagPanelTab>,
@@ -655,6 +653,13 @@ struct TagPagePlace {
     objectives: Option<ObjectivesViewState>,
 }
 
+/// What the prompt's discard button says and does.
+///
+/// On a workspace that stashes, this button deletes bytes that persist across
+/// sessions — an edit is stashed within a second of being typed, and exporting a
+/// mod does not clear it — so it is named for what it does and takes a second,
+/// confirming click. A loose kit has no stash to lose and keeps the one-click
+/// "Don't Save" every editor has.
 pub(in crate::app) fn discard_button(can_stash: bool, confirmed: bool) -> DiscardButton {
     match (can_stash, confirmed) {
         (false, _) => DiscardButton {

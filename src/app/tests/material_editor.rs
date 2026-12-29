@@ -57,14 +57,14 @@ fn clicking_the_sidebars_strip_changes_folds_and_opens_it() {
     h.idle(4);
     let shows = |h: &Harness, card: &str| h.painted.iter().any(|text| text.trim() == card);
     let folded = |h: &Harness| crate::app::model_preview::setup_folded(&h.app.views[id].caches.model_previews[&model].object, Side::Right);
-    h.click_rail("Permutations");
+    h.click_rail("Object");
     assert!(shows(&h, "Permutations") && !shows(&h, "Materials"), "{:?}", h.painted);
     h.click_rail("Materials");
     assert!(shows(&h, "Materials") && !shows(&h, "Permutations"), "{:?}", h.painted);
     h.click_rail("Hide the sidebar");
     assert!(folded(&h) && !shows(&h, "Materials"), "{:?}", h.painted);
     // Folded, a tab slides out over the view, and the side stays folded.
-    h.click_rail("Permutations");
+    h.click_rail("Object");
     h.idle(30);
     assert!(folded(&h) && shows(&h, "Permutations"), "{:?}", h.painted);
     // The fold button opens the side for good, on the tab that was out.
@@ -188,7 +188,7 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     assert_eq!(hovered(&h), None, "unlit away from it");
 
     // Another tab shown, its clean shader goes.
-    h.pick_setup_tab("permutations");
+    h.pick_setup_tab("object");
     assert!(!h.app.model.kits[0].parsed_tags.contains_key(&shader), "let go");
     assert!(h.app.model.kits[0].held_documents.is_empty());
 

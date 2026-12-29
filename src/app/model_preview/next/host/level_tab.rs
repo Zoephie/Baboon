@@ -14,6 +14,7 @@ use blam_sim::camera::flying_camera::FlyingCamera;
 use blam_sim::objects::object_placement::ObjectType;
 use blam_sim::render::render_view::View;
 use blam_sim::scenario::scenario::ZoneSet;
+use blam_sim::scenario::scenario_subjects::SubjectRef;
 use blam_sim::scenario::scenario_zone_sets::BspSelection;
 use blam_sim::scenario::scenario_zone_state::LoadedLevel;
 use eframe::egui;
@@ -116,6 +117,8 @@ pub(super) struct PageState {
     pub(super) hidden: Arc<[ObjectType]>,
     /// The slots the view keeps with the hierarchy's hidden folders taken out, and what they were made from.
     pub(super) folder_only: Option<FolderOnly>,
+    /// The placements in the hierarchy's hidden folders, and the level and folders they came from.
+    pub(super) folder_hidden: Option<FolderHidden>,
     /// What the cards say of the selection, and the generation of the level and the selection it was made of.
     pub(super) facts: Option<(u64, Selection, Arc<SelectionFacts>)>,
     /// The tab's snapshot (`PreviewTab::snapshot`), here only while the toolbar draws, for its View menu, and what that menu has to say in the app's
@@ -124,6 +127,13 @@ pub(super) struct PageState {
     pub(super) status: Option<Status>,
     /// Edits were waiting in the queue when the page was last drawn.
     pub(super) queued: bool,
+}
+
+/// [`PageState::folder_hidden`]: the placements, and the level and folders they came from.
+pub(super) struct FolderHidden {
+    pub(super) generation: u64,
+    pub(super) folders: std::collections::BTreeSet<String>,
+    pub(super) subjects: Arc<std::collections::HashSet<SubjectRef>>,
 }
 
 /// [`PageState::folder_only`]: the slots, and the level, folders, hidden types and Only Selected slots they came from.

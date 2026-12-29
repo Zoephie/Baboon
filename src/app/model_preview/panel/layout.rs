@@ -122,13 +122,16 @@ fn draw_object_page(ui: &mut Ui, page: Rect, cx: &mut ObjectCardCx<'_, '_>) {
         }
         return;
     }
-    let absent = sidebar::absent_cards(OBJECT_REGISTRY, cx);
+    let loading = cx.tab.object.shown().is_none();
+    // Until the object is read, no card can tell whether it has anything to
+    // show: hold the room for every one, so the sidebar doesn't jump in.
+    let absent = if loading { Vec::new() } else { sidebar::absent_cards(OBJECT_REGISTRY, cx) };
     // Wide enough for a shader's grid while the Materials card shows one.
     let editing = cx.tab.object.material_editor.as_ref().is_some_and(|editor| editor.selected.is_some());
     let least_widths = if editing { &[(MATERIALS.id, MATERIALS_SETUP_WIDTH)][..] } else { &[] };
     let cards = Cards { registry: OBJECT_REGISTRY, spec: &OBJECT_SIDEBAR, game: cx.game, absent: &absent, least_widths };
+    sidebar::start_layout(&mut cx.tab.object.sidebar, ui.ctx(), cards);
     let rects = panel_rects(&mut cx.tab.object.sidebar, page, cx.prefs.setup_width, cards);
-    let loading = cx.tab.object.shown().is_none();
     draw_in_menu_strip(ui, rects.menus, "model_preview_menus", |ui| {
         if !loading {
             sidebar::draw_layout_picker(ui, &mut cx.tab.object.sidebar, LayoutKind::Model, false);
@@ -161,15 +164,29 @@ fn draw_object_page(ui: &mut Ui, page: Rect, cx: &mut ObjectCardCx<'_, '_>) {
     in_rect(ui, rects.animation, "model_preview_animation_card", |ui| draw_animation_card(ui, cx));
 }
 
-/// The object's sidebar: the decorator set's cards share a tab, every other
-/// card has its own, all in the column right of the view to start.
+/// The object's sidebar: related cards share a tab (Object, Behavior and the
+/// decorator set's), all in the column right of the view to start.
 pub(in crate::app::model_preview) const OBJECT_SIDEBAR: SidebarSpec = SidebarSpec { groups: OBJECT_GROUPS, grid: SETUP_GRID, kind: LayoutKind::Model };
 
-/// The object's tabs of several cards.
+/// The object's tabs of several cards: what it is made of and holds
+/// (Object), how it moves, sounds and plays (Behavior), and the decorator
+/// set's. Notes keeps a tab of its own.
 ///
 /// Materials is a tab of one card for its icon: the shader tag's, as the
 /// tab had before cards named only button icons.
 const OBJECT_GROUPS: &[TabGroup] = &[
+    TabGroup {
+        id: "object",
+        title: "Object",
+        icon: RailIcon::Button(ButtonIcon::Model),
+        cards: &[super::variants::PERMUTATIONS.id, super::weapons::WEAPONS.id],
+    },
+    TabGroup {
+        id: "behavior",
+        title: "Behavior",
+        icon: RailIcon::Button(ButtonIcon::Function),
+        cards: &[super::functions::OBJECT_FUNCTIONS.id, super::functions::EFFECTS.id, super::vehicle::SIMULATION.id, super::cards::SCENE_SOUND.id],
+    },
     TabGroup {
         id: "decorators",
         title: "Decorators",
@@ -226,6 +243,9 @@ pub(in crate::app::model_preview) fn panel_rects(
     let above = Rect::from_min_max(page.min, egui::pos2(page.right(), bottom));
     if !state.layout_pick.is_saved() {
         state.grid.set_width(Side::Right, setup_width + TAB_RAIL_WIDTH);
+        // Standard's width is the one every object page shares, so another
+        // page's resizing changes nothing here.
+        state.layout_pick.follow_shared_width(Side::Right, setup_width + TAB_RAIL_WIDTH);
     }
     PanelRects { setup: sidebar::layout(state, above, cards), animation, menus }
 }

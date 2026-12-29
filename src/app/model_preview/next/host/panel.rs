@@ -30,6 +30,7 @@
 //! sidebar's card column scrolls.
 
 use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use blam_render::render::render_debug_commands::FrameOverlay;
@@ -55,7 +56,7 @@ use eframe::egui;
 use super::clock::{PreviewClock, WorldMoments};
 use super::gizmo::{self, GizmoCx, GizmoOutput, SnapTargets, SubjectTransform};
 use super::input::{Action, HistoryStep, InputTable, Intent, MenuTarget, Probe, ViewInputCx, ViewportState, view_input};
-use super::level_tab::{Asked, FolderOnly, LevelPageCx, LevelTab, Retry};
+use super::level_tab::{Asked, FolderHidden, FolderOnly, LevelPageCx, LevelTab, Retry};
 use super::sidebar::hierarchy::HierarchyState;
 use super::present::{draw_failure, draw_loading_card, draw_reload_ring, problem_text};
 use super::readouts::{StripValues, draw_status_strip};
@@ -76,7 +77,7 @@ use crate::app::model_preview::next::editor::edit::EditRequests;
 use crate::app::model_preview::next::editor::facts::why_not_moved;
 use crate::app::model_preview::next::editor::selection::{EditorTabState, ScreenRect, Selection, box_select};
 use crate::app::model_preview::next::editor::sync::{LiveStep, LiveSync, ShownLevel};
-use crate::app::model_preview::next::editor::{band_candidates, edit, subject_box};
+use crate::app::model_preview::next::editor::{band_candidates, catalog, edit, subject_box};
 use crate::app::model_preview::next::level::picking::{SubjectPick, pick_subject};
 use crate::app::model_preview::next::overlay::ai::{AREAS, AREAS_AERIAL, AREAS_GROUND, AREAS_VEHICLE, area_at, toggle_encounter_labels};
 use crate::app::model_preview::next::overlay::labels::{MAX_LABEL_DISTANCE, draw_labels};
@@ -288,6 +289,7 @@ impl<'e> LevelPage<'_, 'e> {
             self.take_load(&ctx, now, host.as_deref());
             self.follow_documents(&ctx, now);
         }
+        sidebar::start_layout(&mut self.level.sidebar, ui.ctx(), sidebar::Cards::level(self.tag.game));
         let rects = page_rects(&mut self.level.sidebar, self.tag.game, area);
         self.draw_cards(ui, &rects);
         // A card that asked for this pass to be drawn again hides the rest of
@@ -466,6 +468,7 @@ impl<'e> LevelPage<'_, 'e> {
         let nothing = Selection::new();
         let named = live.rows_ready();
         let mut view = camera.view(pane.size, rules, self.prefs);
+        let folder_hidden = hidden_folder_subjects(&mut page.folder_hidden, hierarchy, &level);
         let markers = analytic_subjects(overlays, &OverlayCx {
             ctx: &ctx,
             game,
@@ -476,6 +479,7 @@ impl<'e> LevelPage<'_, 'e> {
             selection: if named { &editor.selection } else { &nothing },
             hover: editor.hover.filter(|_| named),
             hidden: hierarchy,
+            folder_hidden: &folder_hidden,
             view_id: pane.id,
             view: &view,
             pointer: input.pointer_world,
@@ -554,7 +558,13 @@ impl<'e> LevelPage<'_, 'e> {
                     }
                     Intent::BoxSelect { rect: band, op, finished: true } => {
                         let band = ScreenRect::from_corners(pixel_of(pane, band.min), pixel_of(pane, band.max));
-                        let inside = box_select(&view, band, band_candidates(&level, world, &markers));
+                        // What the hierarchy hides, by its node or its folder, isn't picked.
+                        let shown = |subject: &SubjectRef| {
+                            !folder_hidden.contains(subject)
+                                && !catalog::row_of_subject(game, subject).is_some_and(|row| hierarchy.is_hidden(game, row.key))
+                        };
+                        let candidates = band_candidates(&level, world, &markers).filter(|(subject, _)| shown(subject));
+                        let inside = box_select(&view, band, candidates);
                         editor.apply_box(&inside, op);
                     }
                     Intent::History(HistoryStep::Back) => {
@@ -607,6 +617,7 @@ impl<'e> LevelPage<'_, 'e> {
             selection: if named { &editor.selection } else { &nothing },
             hover: editor.hover.filter(|_| named),
             hidden: hierarchy,
+            folder_hidden: &folder_hidden,
             view_id: pane.id,
             view: &view,
             pointer: input.pointer_world,
@@ -621,7 +632,7 @@ impl<'e> LevelPage<'_, 'e> {
         if *page.hidden != *hidden {
             page.hidden = hidden.into();
         }
-        let only = without_hidden_folders(&mut page.folder_only, only_selected(overlays, &overlay_cx), hierarchy, &level, &page.hidden);
+        let only = without_hidden_folders(&mut page.folder_only, only_selected(overlays, &overlay_cx), (hierarchy, &folder_hidden), &level, &page.hidden);
         let asked = Asked {
             pane: pane.id,
             view,
@@ -950,10 +961,26 @@ fn with_gizmo<R>(ctx: &egui::Context, aim: &Aim<'_>, eye: Eye<'_>, keyboard: boo
 /// The slots the view draws, with the Hierarchy's hidden folders taken out:
 /// from what Only Selected leaves, or else from every placement the hidden
 /// types leave. Kept in `kept` while what it is made from stays the same.
+/// The placements in `hierarchy`'s hidden folders (or folders under them),
+/// worked out once while the level and the hidden folders stay the same.
+fn hidden_folder_subjects(kept: &mut Option<FolderHidden>, hierarchy: &HierarchyState, level: &ShownLevel) -> Arc<HashSet<SubjectRef>> {
+    if hierarchy.hidden_folders.is_empty() {
+        *kept = None;
+        static NONE: std::sync::OnceLock<Arc<HashSet<SubjectRef>>> = std::sync::OnceLock::new();
+        return Arc::clone(NONE.get_or_init(Default::default));
+    }
+    if let Some(kept) = kept.as_ref().filter(|kept| kept.generation == level.generation && kept.folders == hierarchy.hidden_folders) {
+        return Arc::clone(&kept.subjects);
+    }
+    let subjects: Arc<HashSet<SubjectRef>> = Arc::new(hierarchy.hidden_subjects(&level.level.scenario).into_iter().collect());
+    *kept = Some(FolderHidden { generation: level.generation, folders: hierarchy.hidden_folders.clone(), subjects: Arc::clone(&subjects) });
+    subjects
+}
+
 fn without_hidden_folders(
     kept: &mut Option<FolderOnly>,
     only: Option<Arc<[u32]>>,
-    hierarchy: &HierarchyState,
+    (hierarchy, folder_hidden): (&HierarchyState, &HashSet<SubjectRef>),
     level: &ShownLevel,
     types: &Arc<[ObjectType]>,
 ) -> Option<Arc<[u32]>> {
@@ -972,8 +999,7 @@ fn without_hidden_folders(
         return Some(Arc::clone(&kept.slots));
     }
     let model = &level.level.scenario;
-    let out: std::collections::HashSet<u32> =
-        hierarchy.hidden_subjects(model).iter().flat_map(|subject| level.index.instances_of(subject)).copied().collect();
+    let out: HashSet<u32> = folder_hidden.iter().flat_map(|subject| level.index.instances_of(subject)).copied().collect();
     let mut slots: Vec<u32> = match &only {
         Some(only) => only.iter().copied().filter(|slot| !out.contains(slot)).collect(),
         None => model

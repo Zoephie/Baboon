@@ -247,6 +247,21 @@ impl GridState {
         })
     }
 
+    /// Puts `tab`, which no pane holds yet, at the end of pane `pane` of
+    /// column `column` (0 the left), or below the column's panes in one of
+    /// its own `share` tall when it has fewer: where a saved layout put a
+    /// tab that arrived after the layout was applied.
+    pub(in crate::app) fn put(&mut self, tab: &'static str, column: usize, pane: usize, share: f32) {
+        if self.place(tab).is_some() {
+            return;
+        }
+        let Some(column) = self.columns.get_mut(column) else { return };
+        match column.panes.get_mut(pane) {
+            Some(held) => held.tabs.push(tab),
+            None => column.panes.push(Pane { tabs: vec![tab], current: Some(tab), share }),
+        }
+    }
+
     /// Gives each of `tabs` with no place yet one in its home column, before
     /// those that follow it in `tabs`.
     fn settle(&mut self, tabs: &[GridTab]) {
@@ -370,7 +385,8 @@ impl GridState {
     /// Whether the panes are as `saved` has them, its hidden cards aside. A
     /// tab `saved` doesn't name (one the page gained since, such as a
     /// biped's Weapons once its HUD is read) doesn't count, nor does a pane
-    /// holding only such tabs.
+    /// holding only such tabs. Which tab a pane shows doesn't count either:
+    /// picking one is using the layout, not changing it.
     pub(in crate::app) fn matches(&self, saved: &Arrangement) -> bool {
         let named = |id: &str| saved.columns.iter().flat_map(|column| &column.panes).any(|pane| pane.tabs.iter().any(|tab| tab == id));
         // Nor does a tab `saved` names that the page lacks (another game's,
@@ -383,7 +399,6 @@ impl GridState {
                 && saved.panes.iter().filter(|saved| saved.tabs.iter().any(|tab| held(tab))).all(|saved| {
                     panes.next().is_some_and(|pane| {
                         pane.share == saved.share
-                            && pane.current.is_none_or(|current| !named(current) || Some(current) == saved.current.as_deref())
                             && pane.tabs.iter().copied().filter(|tab| named(tab)).eq(saved.tabs.iter().map(String::as_str).filter(|tab| held(tab)))
                     })
                 })

@@ -469,15 +469,7 @@ fn app_shots_of_the_compare_view() {
     h.shoot(&dir.join("app_compare_nested_blocks.png"));
 }
 
-/// A screenshot of Halo 2's brute on its Model Preview tab in light
-/// mode, as `model_light.png` in `BABOON_APP_SHOTS`, with
-/// `BLAM_TEST_H2EK` naming the kit's tags. With `BABOON_SHOT_CLICK` as
-/// `x,y`, it then clicks there (the Other menu, say) and saves
-/// `model_light_clicked.png`.
-/// `BABOON_SHOT_DRAG` (`x,y,x,y`, several
-/// split by `;`) drags first, as a setup tab to another pane, and saves
-/// `model_light_dragged.png`.
-/// `BABOON_APP_SHOTS` shot of the AI Objectives page of `BABOON_SHOT_TAG`
+/// A `BABOON_APP_SHOTS` shot of the AI Objectives page of `BABOON_SHOT_TAG`
 /// (a `.scenario` under `BLAM_TEST_H2EK`'s tags, in `BABOON_SHOT_GAME`'s
 /// kit), as `objectives_{theme}.png`; with `BABOON_SHOT_CLICK` (`x,y`, several
 /// split by `;`), `objectives_{theme}_clicked.png` after them.
@@ -615,6 +607,14 @@ fn app_shots_of_a_bitmap_preview() {
     h.shoot(&dir.join(format!("bitmap_{theme}_clicked.png")));
 }
 
+/// A screenshot of Halo 2's brute on its Model Preview tab in light
+/// mode, as `model_light.png` in `BABOON_APP_SHOTS`, with
+/// `BLAM_TEST_H2EK` naming the kit's tags. With `BABOON_SHOT_CLICK` as
+/// `x,y`, it then clicks there (the Other menu, say) and saves
+/// `model_light_clicked.png`.
+/// `BABOON_SHOT_DRAG` (`x,y,x,y`, several
+/// split by `;`) drags first, as a setup tab to another pane, and saves
+/// `model_light_dragged.png`.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]

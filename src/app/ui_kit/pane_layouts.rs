@@ -19,6 +19,7 @@ use eframe::egui::Ui;
 use serde_json::{Value, json};
 
 use super::ButtonIcon;
+use super::pane_grid::Side;
 use super::button_icons::{
     button_icon_image, chevron_room, close_menu, fixed_width_icon_text_menu_button, icon_dropdown_button, icon_text_button, menu_config,
 };
@@ -389,6 +390,15 @@ pub(in crate::app) struct LayoutPick {
 }
 
 impl LayoutPick {
+    /// On Standard, `side`'s column as wide as `width` in what the page was
+    /// laid out as: for a width every page of a kind shares, which another
+    /// page's resizing changes without changing this page's layout.
+    pub(in crate::app) fn follow_shared_width(&mut self, side: Side, width: f32) {
+        if let Some(applied) = self.applied.as_mut().filter(|_| self.name.is_none()) {
+            applied.columns[side as usize].width = width;
+        }
+    }
+
     /// Whether the page shows a saved layout (changed or not), rather than
     /// Standard.
     pub(in crate::app) fn is_saved(&self) -> bool {

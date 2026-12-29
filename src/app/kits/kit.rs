@@ -1047,6 +1047,20 @@ impl Model {
         self.kits[self.active].source.as_ref()
     }
 
+    /// The open level resources of scenario `key` in `kit` with unsaved
+    /// changes (see [`crate::app::editor::objectives::unsaved_objective_users`]).
+    pub(in crate::app) fn unsaved_level_resources(&self, kit: usize, key: &str) -> Vec<String> {
+        let state = &self.kits[kit];
+        let Some(blam_tags::tag_file_backends::TagSource::LooseFolder { root, .. }) = state.source.as_ref().map(|source| &source.source) else {
+            return Vec::new();
+        };
+        let Some(document) = state.parsed_tags.get(key) else { return Vec::new() };
+        let open = crate::app::editor::shader::OpenDocuments { documents: &state.parsed_tags, root };
+        crate::app::editor::objectives::unsaved_objective_users(document.tag(), &open, |key| {
+            state.parsed_tags.get(key).is_some_and(|document| document.dirty.is_set())
+        })
+    }
+
     /// The active kit's game, if its source says.
     pub(in crate::app) fn source_game(&self) -> Option<GameId> {
         self.source().and_then(|source| source.game)
