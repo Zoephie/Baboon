@@ -117,6 +117,7 @@ pub(super) fn draw_shader_reference_cell(
             ui,
             edit.names,
             edit.tags_root,
+            edit.game,
             cell.group_tag,
             &open_ref,
         );

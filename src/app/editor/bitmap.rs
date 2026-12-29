@@ -481,7 +481,7 @@ fn read_page_level(
 /// The first face, layer or slice of `level`, which is what the canvas shows.
 fn first_picture(level: StoredLevel) -> StoredLevel {
     match &level.encoding {
-        PixelEncoding::Plain => {
+        PixelEncoding::Plain | PixelEncoding::BigEndian(_) => {
             let one = level.format.level_bytes(level.width, level.height) as usize;
             let at = level.at.part(0..one.min(level.at.len()));
             StoredLevel { at, depth: 1, layers: 1, ..level }
@@ -497,6 +497,7 @@ fn first_picture(level: StoredLevel) -> StoredLevel {
 fn level_shape(level: &StoredLevel, as_stored: bool) -> String {
     let encoding = match &level.encoding {
         PixelEncoding::Plain => "plain".to_owned(),
+        PixelEncoding::BigEndian(swap) => format!("big-endian {swap:?}"),
         PixelEncoding::Tiled(tiling) => format!("{:?} {:?}", tiling.surface, tiling.pair),
         PixelEncoding::Plate { sheet, layout } => format!("{sheet:?} {layout:?}"),
     };

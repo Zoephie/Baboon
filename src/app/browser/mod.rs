@@ -204,7 +204,7 @@ pub(in crate::app) fn browser_game_is_campaign_evolved(ui: &Ui) -> bool {
 /// `source data` field instead, empty in all 11161 stock Halo 3 bitmaps, so
 /// there is nothing to recover there.
 pub(in crate::app) fn bitmaps_keep_source_images(game: GameId) -> bool {
-    game.is_classic()
+    matches!(game, GameId::HaloCe | GameId::Halo2)
 }
 
 /// [`bitmaps_keep_source_images`] for the game the browser is drawing.

@@ -593,7 +593,7 @@ mod tests {
                 | GameId::HaloReach
                 | GameId::Halo4
                 | GameId::CampaignEvolved
-                | GameId::Halo5 => (*b"mode", "render_model"),
+                | GameId::Halo5 | GameId::HaloCeSpeartest => (*b"mode", "render_model"),
             };
             let Some((tags, models)) = crate::app::browser::thumbnails::kit_tags(game, group, extension, 25) else {
                 continue;

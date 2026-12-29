@@ -8,6 +8,7 @@ use super::*;
 use super::new_tag::WHOLE_ROW;
 use crate::app::mods::container_write::remake_reader;
 use crate::core::created_tags::{CreatedTagOrigin, package_id_for};
+use crate::core::group_folders::TagNaming;
 use crate::core::source::{KitTagRow, row_of, store};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,10 +61,11 @@ struct ContainerDuplicateWorkerInput {
 /// all writes share the same Windows-safe, case-insensitive naming contract.
 pub(in crate::app) fn validate_duplicate_leaf_name<'a>(
     raw: &str,
+    naming: TagNaming,
     destination_display: &str,
     existing_display_paths: impl IntoIterator<Item = &'a str>,
 ) -> Result<String, String> {
-    let name = validate_leaf_characters(raw, "Tag names", "Enter a new tag name")?;
+    let name = validate_leaf(raw, naming, "Tag names", "Enter a new tag name")?;
     let name = name.as_str();
     // Compared in place, without case: the source can list some 24,000 paths,
     // and lowering a copy of each was an allocation apiece per duplicate.
@@ -90,6 +92,18 @@ pub(in crate::app) fn validate_leaf_characters(
     noun: &str,
     empty_message: &str,
 ) -> Result<String, String> {
+    validate_leaf(raw, TagNaming::Extension, noun, empty_message)
+}
+
+/// [`validate_leaf_characters`] for a tag `naming` names: a 1999 tag's name
+/// may hold a dot, there being no extension to mistake it for, and has to fit
+/// its file header.
+pub(in crate::app) fn validate_leaf(
+    raw: &str,
+    naming: TagNaming,
+    noun: &str,
+    empty_message: &str,
+) -> Result<String, String> {
     if raw.chars().any(|character| character.is_ascii_control()) {
         return Err(format!("{noun} cannot contain control characters"));
     }
@@ -106,7 +120,7 @@ pub(in crate::app) fn validate_leaf_characters(
     if tag_path::from_input(name).contains(tag_path::SEPARATOR) {
         return Err("Names cannot contain / or \\. Use Move to choose another folder.".to_owned());
     }
-    if name.contains('.') {
+    if naming == TagNaming::Extension && name.contains('.') {
         return Err(format!("{noun} cannot contain a dot or extension"));
     }
     // The separators were refused above, with their own reason.
@@ -116,16 +130,18 @@ pub(in crate::app) fn validate_leaf_characters(
     if is_windows_reserved_name(name) {
         return Err("That name is reserved by Windows".to_owned());
     }
+    if naming == TagNaming::GroupFolder {
+        crate::core::group_folders::check_name(name)?;
+    }
     Ok(name.to_owned())
 }
 
-pub(in crate::app) fn duplicate_display_path(source_display: &str, leaf: &str) -> String {
-    let (stem, extension) = tag_path::split_extension(source_display).unwrap_or((source_display, ""));
+pub(in crate::app) fn duplicate_display_path(source_display: &str, leaf: &str, naming: TagNaming) -> String {
+    let (stem, extension) = naming.split(source_display);
     let parent = tag_path::parent(stem).unwrap_or("");
-    let file = if extension.is_empty() {
-        leaf.to_owned()
-    } else {
-        format!("{leaf}.{extension}")
+    let file = match extension {
+        Some(extension) => format!("{leaf}.{extension}"),
+        None => leaf.to_owned(),
     };
     tag_path::join(parent, &file)
 }
@@ -137,9 +153,9 @@ pub(in crate::app) struct DuplicateDialogParts {
     pub(in crate::app) extension: String,
 }
 
-pub(in crate::app) fn duplicate_dialog_parts(display: &str) -> DuplicateDialogParts {
-    let (stem, extension) = tag_path::split_extension(display).unwrap_or((display, ""));
-    let extension = extension.to_owned();
+pub(in crate::app) fn duplicate_dialog_parts(display: &str, naming: TagNaming) -> DuplicateDialogParts {
+    let (stem, extension) = naming.split(display);
+    let extension = extension.unwrap_or_default().to_owned();
     let leaf = tag_path::name(stem);
     let fixed_parent = tag_path::parent(stem).unwrap_or_default().to_owned();
     DuplicateDialogParts {
@@ -386,7 +402,7 @@ fn container_duplicate_paths(
         // the duplicate reads the same now as after the next reload, and exact
         // display-path comparisons find it. The container paths above keep
         // the user's case, which the pak's index needs.
-        display: duplicate_display_path(source_display, &destination_leaf.to_ascii_lowercase()),
+        display: duplicate_display_path(source_display, &destination_leaf.to_ascii_lowercase(), TagNaming::Extension),
     })
 }
 
@@ -446,12 +462,14 @@ impl DuplicateBody {
     }
 }
 
-fn loose_duplicate_destination(source_path: &Path, new_leaf: &str) -> Result<PathBuf, String> {
+fn loose_duplicate_destination(source_path: &Path, new_leaf: &str, naming: TagNaming) -> Result<PathBuf, String> {
     let parent = source_path
         .parent()
         .ok_or("Source tag has no parent directory")?;
     let mut filename = std::ffi::OsString::from(new_leaf);
-    if let Some(extension) = source_path.extension() {
+    if naming == TagNaming::Extension
+        && let Some(extension) = source_path.extension()
+    {
         filename.push(".");
         filename.push(extension);
     }
@@ -473,7 +491,7 @@ fn loose_duplicate_entry(
         }
         TagSource::SingleFile { .. } => Ok(TagEntry {
             key: file_entry_key(destination),
-            display_path: duplicate_display_path(&source_entry.display_path, new_leaf),
+            display_path: duplicate_display_path(&source_entry.display_path, new_leaf, TagNaming::of(source.game())),
             group_tag: source_entry.group_tag,
             group_name: source_entry.group_name.clone(),
             location: TagEntryLocation::LooseFile(destination.to_path_buf()),
@@ -663,6 +681,7 @@ fn run_loose_duplicate(job: LooseDuplicateJob) -> Result<LooseDuplicate, String>
     write_create_new(&destination, &bytes)?;
     let read_back = || -> Result<(TagEntry, TagHandle), String> {
         let entry = loose_duplicate_entry(&source, &original, &names, &destination, &new_leaf)?;
+        super::refactor::take_file_name(&source, &entry, &original_file)?;
         let written =
             read_entry_handle(&source, &entry).map_err(|error| format!("Could not read the copy back: {error:#}"))?;
         Ok((entry, written))
@@ -694,10 +713,12 @@ impl Baboon {
             self.model.warning("Tag is no longer in the source");
             return;
         };
-        let destination_display = duplicate_display_path(&old_display, raw_name.trim());
+        let naming = TagNaming::of(self.model.source_game());
+        let destination_display = duplicate_display_path(&old_display, raw_name.trim(), naming);
         let new_leaf =
             match validate_duplicate_leaf_name(
                 &raw_name,
+                naming,
                 &destination_display,
                 source_entries_display_paths(self.model.source()),
             ) {
@@ -733,9 +754,9 @@ impl Baboon {
         let TagEntryLocation::LooseFile(original_file) = &entry.location else {
             return Err("Only loose-file tags can use the loose duplicate path".to_owned());
         };
-        let destination = loose_duplicate_destination(original_file, new_leaf)?;
         let kit = &self.model.kits[self.model.active];
         let source = kit.source.as_ref().ok_or("No tag source is loaded")?;
+        let destination = loose_duplicate_destination(original_file, new_leaf, TagNaming::of(source.game))?;
         let job = LooseDuplicateJob {
             source: source.source.clone(),
             session: kit.source_session,
@@ -830,6 +851,7 @@ impl Baboon {
         };
         if let Err(error) = validate_duplicate_leaf_name(
             destination_leaf,
+            TagNaming::Extension,
             &paths.display,
             source_entries_display_paths(self.model.source()),
         ) {
@@ -1599,12 +1621,12 @@ mod tests {
             "foo\t", "CON", "com1", "LPT9",
         ] {
             assert!(
-                validate_duplicate_leaf_name(invalid, "objects\\new.model", existing.iter().map(String::as_str)).is_err(),
+                validate_duplicate_leaf_name(invalid, TagNaming::Extension, "objects\\new.model", existing.iter().map(String::as_str)).is_err(),
                 "{invalid:?} should be rejected"
             );
         }
         assert_eq!(
-            validate_duplicate_leaf_name(" new", "objects\\new.model", existing.iter().map(String::as_str)).unwrap(),
+            validate_duplicate_leaf_name(" new", TagNaming::Extension, "objects\\new.model", existing.iter().map(String::as_str)).unwrap(),
             "new"
         );
     }
@@ -1616,15 +1638,15 @@ mod tests {
             "objects\\existing.model".to_owned(),
         ];
         assert!(
-            validate_duplicate_leaf_name("existing", "OBJECTS\\EXISTING.model", existing.iter().map(String::as_str)).is_err()
+            validate_duplicate_leaf_name("existing", TagNaming::Extension, "OBJECTS\\EXISTING.model", existing.iter().map(String::as_str)).is_err()
         );
-        assert!(validate_duplicate_leaf_name("Source", "objects\\Source.model", existing.iter().map(String::as_str)).is_err());
+        assert!(validate_duplicate_leaf_name("Source", TagNaming::Extension, "objects\\Source.model", existing.iter().map(String::as_str)).is_err());
     }
 
     #[test]
     fn duplicate_dialog_prefills_copy_and_keeps_parent_and_extension_fixed() {
         assert_eq!(
-            duplicate_dialog_parts("Objects\\Old-Biped.BIPED"),
+            duplicate_dialog_parts("Objects\\Old-Biped.BIPED", TagNaming::Extension),
             DuplicateDialogParts {
                 prefill: "Old-Biped_copy".to_owned(),
                 fixed_parent: "Objects".to_owned(),
@@ -1662,7 +1684,7 @@ mod tests {
         let parent = root.join("Objects");
         fs::create_dir_all(&parent).unwrap();
         let source = parent.join("Old.BIPED");
-        let destination = loose_duplicate_destination(&source, "New_copy").unwrap();
+        let destination = loose_duplicate_destination(&source, "New_copy", TagNaming::Extension).unwrap();
         assert_eq!(destination, parent.join("New_copy.BIPED"));
 
         let existing = b"keep this destination";
@@ -2026,14 +2048,14 @@ mod tests {
     #[test]
     fn a_dot_in_a_folder_is_not_taken_for_the_duplicate_s_extension() {
         assert_eq!(
-            duplicate_display_path("levels\\a10.old\\crate", "copy"),
+            duplicate_display_path("levels\\a10.old\\crate", "copy", TagNaming::Extension),
             "levels\\a10.old\\copy"
         );
         assert_eq!(
-            duplicate_display_path("levels\\a10.old\\crate.biped", "copy"),
+            duplicate_display_path("levels\\a10.old\\crate.biped", "copy", TagNaming::Extension),
             "levels\\a10.old\\copy.biped"
         );
-        let parts = duplicate_dialog_parts("levels\\a10.old\\crate");
+        let parts = duplicate_dialog_parts("levels\\a10.old\\crate", TagNaming::Extension);
         assert_eq!(parts.fixed_parent, "levels\\a10.old");
         assert_eq!(parts.prefill, "crate_copy");
         assert_eq!(parts.extension, "");

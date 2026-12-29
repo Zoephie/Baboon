@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::core::folder_merge::{self as disk, Choice, Transaction, Undoable};
+use crate::core::group_folders::TagNaming;
 use crate::core::kit_import::{
     self, Clash, Incoming, ReferenceCheck, SourceLayout, SourceTag,
 };
@@ -615,6 +616,11 @@ impl TagImportDialog {
     /// folder the window was opened on, keeping the source's name; or, opened
     /// from the menu, the same path it has in its own kit.
     pub(in crate::app) fn copy_seed(&self, layout: &SourceLayout, is_folder: bool) -> String {
+        let naming = TagNaming::of(Some(self.target_game));
+        // A 1999 tag goes in its group's folder, whichever one was open.
+        if naming == TagNaming::GroupFolder {
+            return layout.picked_rel();
+        }
         if !self.destination_base.is_empty() {
             return seeded_destination(&self.destination_base, &layout.picked, is_folder);
         }
@@ -856,7 +862,7 @@ impl Baboon {
             return;
         }
         let root = dialog.target_tags_root.clone();
-        let planned = match kit_import::plan(&review.items, &review.choices, &root) {
+        let planned = match kit_import::plan(&review.items, &review.choices, TagNaming::of(Some(dialog.target_game)), &root) {
             Ok(planned) => planned,
             Err(error) => {
                 if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
@@ -1202,7 +1208,7 @@ impl Baboon {
         let Some(index) = self.model.kit_index(kit) else {
             return;
         };
-        if self.refuse_read_only_edit(index) {
+        if self.refuse_read_only_edit(index) || self.refuse_fixing_name_references(index) {
             return;
         }
         // The window's own kit, which needn't be the focused one.
@@ -1444,6 +1450,7 @@ fn check_copy_import_job(
         left_missing,
     } = request;
     let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
+    let naming = TagNaming::of(game);
     let layout = kit_import::source_layout(picked, known_roots);
     if path_within(&layout.picked, kit_root) || path_within(kit_root, &layout.picked) {
         return Err("These tags are already in this kit. Use Copy or Move to put them somewhere else in it.".into());
@@ -1530,7 +1537,7 @@ fn check_copy_import_job(
     let from = if is_folder {
         layout.picked_rel()
     } else {
-        tag_path::without_extension(&layout.picked_rel()).to_owned()
+        naming.split(&layout.picked_rel()).0.to_owned()
     };
     if !is_folder && destination.is_empty() {
         return Err("Enter a destination path for the ported tag".into());
@@ -1555,6 +1562,7 @@ fn check_copy_import_job(
     let found = referenced(&items, &references);
     let mut check = kit_import::check_references(
         &mut items,
+        naming,
         &found,
         extension,
         |path| exists(kit_root, path),
@@ -1618,7 +1626,7 @@ fn check_copy_import_job(
                 let Some(ext) = extension(*group) else {
                     continue;
                 };
-                let wanted = format!("{path}.{ext}");
+                let wanted = naming.tag_path(path, &ext);
                 if !seen.contains(&key_identity(&wanted))
                     && !exists(kit_root, &wanted)
                     && exists(&layout.tags_root, &wanted)
@@ -1648,7 +1656,7 @@ fn check_copy_import_job(
         if !extra.is_empty() {
             // Beside the ported tags: the folder they came from, and where
             // it lands.
-            let beside = (place == IncludePlace::Alongside).then(|| {
+            let beside = (place == IncludePlace::Alongside && naming == TagNaming::Extension).then(|| {
                 if is_folder {
                     (from.clone(), destination.to_owned())
                 } else {
@@ -1667,6 +1675,7 @@ fn check_copy_import_job(
             let found = referenced(&with, &references);
             let with_check = kit_import::check_references(
                 &mut with,
+                naming,
                 &found,
                 extension,
                 |path| exists(kit_root, path),
@@ -1711,6 +1720,9 @@ fn check_copy_import_job(
                 check = with_check;
             }
         }
+    }
+    for item in &items {
+        naming.check_file(&item.target_rel, item.group_tag)?;
     }
     // A set lifted out of its tree (its tags expect to live under a folder
     // it doesn't have) has no tree around it to bring references from: what
@@ -1868,6 +1880,7 @@ fn apply_copy_import(
     progress: &dyn Fn(String, f32),
 ) -> Result<CopyImportDone, String> {
     let CopyTarget { root, game, names, recovery } = target;
+    let naming = TagNaming::of(game);
     for (path, info) in reviewed {
         if !disk::fingerprint(path).is_ok_and(|now| now.same_contents(info)) {
             return Err(format!(
@@ -1882,8 +1895,8 @@ fn apply_copy_import(
         .landed
         .iter()
         .filter_map(|(group, from, to)| {
-            let from = tag_path::without_extension(from);
-            let to = tag_path::without_extension(to);
+            let from = naming.reference(from);
+            let to = naming.reference(to);
             (key_identity(from) != key_identity(to))
                 .then(|| ((*group, from.to_ascii_lowercase()), to.to_owned()))
         })
@@ -1959,30 +1972,42 @@ fn apply_copy_import(
             &copy_cancelled,
         )?;
         report(false, total);
-        if needles.is_empty() {
-            return Ok(());
-        }
         // The copies are read as the kit reads its own tags.
         let kit = TagSource::LooseFolder {
             root: root.to_path_buf(),
             game,
             definitions_root,
         };
-        for (done, file) in planned.plan.files.iter().enumerate() {
-            report(true, done);
-            if cancelled() {
-                return Err("Cancelled".to_owned());
-            }
-            let Some(group) = groups.get(&file.source).copied() else {
-                continue;
-            };
+        let copy_of = |file: &disk::PlannedFile| {
+            let group = groups.get(&file.source).copied()?;
             let relative = file.target.strip_prefix(root).unwrap_or(&file.target);
-            let copy = TagEntry {
+            Some(TagEntry {
                 key: file_entry_key(&file.target),
                 display_path: tag_path::relative_tag_path(relative),
                 group_tag: group,
                 group_name: crate::core::source::indexed_group_name(names, group),
                 location: TagEntryLocation::LooseFile(file.target.clone()),
+            })
+        };
+        for file in &planned.plan.files {
+            if naming == TagNaming::GroupFolder
+                && file.source.file_name() != file.target.file_name()
+                && let Some(copy) = copy_of(file)
+            {
+                transaction.will_modify(&file.target)?;
+                crate::app::tag_ops::refactor::take_file_name(&kit, &copy, &file.source)?;
+            }
+        }
+        if needles.is_empty() {
+            return Ok(());
+        }
+        for (done, file) in planned.plan.files.iter().enumerate() {
+            report(true, done);
+            if cancelled() {
+                return Err("Cancelled".to_owned());
+            }
+            let Some(copy) = copy_of(file) else {
+                continue;
             };
             let Some(mut tag) = read_entry_if_it_names(&kit, &copy, &needles)
                 .map_err(|e| format!("Could not read {}: {e:#}", file.target.display()))?
@@ -2300,7 +2325,7 @@ mod tests {
         .unwrap()
         .items;
         let choices = vec![None; items.len()];
-        let planned = kit_import::plan(&items, &choices, &destination.root).unwrap();
+        let planned = kit_import::plan(&items, &choices, TagNaming::Extension, &destination.root).unwrap();
         let groups = items.iter().map(|item| (item.source.clone(), item.group_tag)).collect();
         let heard = std::cell::RefCell::new(Vec::new());
         apply_copy_import(
@@ -2530,7 +2555,7 @@ mod tests {
         .unwrap()
         .items;
         let choices = vec![None; items.len()];
-        let planned = kit_import::plan(&items, &choices, &destination.root).unwrap();
+        let planned = kit_import::plan(&items, &choices, TagNaming::Extension, &destination.root).unwrap();
         let groups = items.iter().map(|item| (item.source.clone(), item.group_tag)).collect();
         let calls = std::cell::Cell::new(0);
         let error = apply_copy_import(

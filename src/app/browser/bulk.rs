@@ -567,6 +567,7 @@ fn run_files(
     let mut roots = Vec::new();
     let mut names_seen = HashSet::new();
     let mut reserved = HashSet::new();
+    let naming = crate::core::group_folders::TagNaming::of(game);
     // Resolved once: it is a file-system call, and the same for every item.
     let resolved_root = recovery::resolved_path(root)?;
     for (_, path) in paths {
@@ -591,7 +592,7 @@ fn run_files(
                 if moving {
                     continue;
                 }
-                target = disk::unused_name(&target, path.is_dir(), &reserved)?;
+                target = disk::unused_name(&target, path.is_dir(), naming, &reserved)?;
             } else if resolved_target.starts_with(&resolved) {
                 return Err("Cannot move/copy a folder into itself".into());
             }

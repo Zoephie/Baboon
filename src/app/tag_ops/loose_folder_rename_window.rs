@@ -21,7 +21,7 @@ impl Dialog for LooseFolderRenameState {
             notes.push(crate::app::ui_kit::review_rows::folder_tags_note(self.tag_count, "the renamed folder"));
         }
         let rows = match &self.outside_referrers {
-            Some(paths) => source.map(|source| referrer_rows(paths, &source.names)).unwrap_or_default(),
+            Some(paths) => source.map(|source| referrer_rows(paths, &source.names, game)).unwrap_or_default(),
             None => {
                 notes.push("Reference index unavailable. Tags elsewhere that reference this folder's tags are still found and fixed when renaming.".to_owned());
                 Vec::new()
@@ -58,6 +58,7 @@ impl Dialog for LooseFolderRenameState {
                     current: &self.old_name,
                     location: tag_path::join(&self.parent_display, &self.old_name).into(),
                     extension: None,
+                    naming: crate::core::group_folders::TagNaming::Extension,
                     icon: RowIcon::Folder,
                     game,
                     noun: "Folder names",

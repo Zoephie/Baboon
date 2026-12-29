@@ -41,17 +41,32 @@ pub(crate) fn bundled_group_hierarchy(
     use std::sync::{Arc, OnceLock};
     static GAMES: [OnceLock<Arc<TagGroupTable>>; GameId::ALL.len()] =
         [const { OnceLock::new() }; GameId::ALL.len()];
+    static SPEARTEST: OnceLock<Arc<TagGroupTable>> = OnceLock::new();
     let Some(game) = game else {
         return Arc::default();
     };
-    let Some(slot) = GameId::ALL.iter().position(|known| *known == game) else {
-        return Arc::default();
+    let cell = match GameId::ALL.iter().position(|known| *known == game) {
+        Some(slot) => &GAMES[slot],
+        None if game == GameId::HaloCeSpeartest => &SPEARTEST,
+        None => return Arc::default(),
     };
-    GAMES[slot]
-        .get_or_init(|| {
+    cell.get_or_init(|| {
             group_hierarchy(Some(crate::core::game_cache::bundled_definitions_root()), Some(game))
         })
         .clone()
+}
+
+/// Whether nothing in the tag at `entry` can be a reference, by its group's
+/// definition in `game` (a bitmap's, say).
+pub(crate) fn never_references(game: Option<GameId>, entry: &crate::core::source::TagEntry) -> bool {
+    use crate::core::group_folders::TagNaming;
+
+    let groups = bundled_group_hierarchy(game);
+    let group = match TagNaming::of_listed(&entry.display_path, entry.group_name.as_deref()) {
+        TagNaming::GroupFolder => Some(entry.group_tag),
+        TagNaming::Extension => TagNaming::Extension.group_name(&entry.display_path).and_then(|name| groups.group_named(name)),
+    };
+    group.is_some_and(|group| groups.never_references(group))
 }
 
 #[cfg(test)]

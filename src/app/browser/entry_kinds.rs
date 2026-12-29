@@ -9,9 +9,19 @@ pub(in crate::app) fn entry_reference_input(entry: &TagEntry) -> String {
     format_tag_reference_input(entry.group_tag, &entry_rel_path(entry))
 }
 
-/// An entry's tag path without its group extension: `objects\props\crate`.
+/// An entry's tag path without its group extension: `objects\props\crate`,
+/// or its name alone in a 1999 group folder (`cyborg` of `models\cyborg`).
 pub(in crate::app) fn entry_rel_path(entry: &TagEntry) -> String {
+    if let Some(name) = entry_group_folder_name(entry) {
+        return name.to_owned();
+    }
     tag_path::without_extension(&entry.display_path).to_owned()
+}
+
+/// The name of a tag kept in its group's folder, as references hold it;
+/// `None` for every other game's tags.
+pub(in crate::app) fn entry_group_folder_name(entry: &TagEntry) -> Option<&str> {
+    crate::core::group_folders::name_in_group_folder(&entry.display_path, entry.group_name.as_deref()?)
 }
 
 /// A path on disk as this host spells it. A root the user typed can mix
@@ -176,6 +186,7 @@ pub(in crate::app) fn entry_group_in(entry: &TagEntry, groups: &[GameGroup]) -> 
 pub(in crate::app) const RENDER_GEOMETRY_GROUPS: &[GameGroup] = &[
     (b"mode", "render_model"),
     (b"mode", "model"),
+    (b"mode", "models"),
     (b"mod2", "gbxmodel"),
 ];
 
@@ -226,6 +237,7 @@ pub(in crate::app) fn supports_animation_extraction(entry: &TagEntry, game: Opti
             (b"jmad", "model_animation_graph"),
             MODEL_GROUP,
             (b"antr", "model_animations"),
+            (b"antr", "models.animations"),
         ],
     ) || crate::app::editor::is_object_family_group(entry.group_tag, game)
 }

@@ -49,7 +49,7 @@ pub fn engines(game: GameId) -> &'static [GameEngine] {
         GameId::Halo2 => &[E::Ctf, E::Slayer, E::Oddball, E::King, E::Juggernaut, E::Territories, E::Assault, E::Medic, E::Vip, E::Infection, E::Headhunter],
         GameId::Halo3 | GameId::Halo3Odst => &[E::Ctf, E::Slayer, E::Oddball, E::King, E::Juggernaut, E::Territories, E::Assault, E::Vip, E::Infection, E::Forge],
         GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp => &[E::Forge, E::Megalo, E::Campaign, E::Firefight],
-        GameId::CampaignEvolved | GameId::Halo5 => &[],
+        GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest => &[],
     }
 }
 

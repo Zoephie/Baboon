@@ -1,8 +1,9 @@
 //! Preview names first, then apply the reviewed batch through the shared refactor job.
 use super::*;
 use crate::app::shell::{FolderRefactorUiState, WorkerMessage};
-use crate::app::tag_ops::{duplicate::validate_leaf_characters, folder_merge_ops};
+use crate::app::tag_ops::{duplicate::validate_leaf, folder_merge_ops};
 use crate::app::ui_kit::review_rows::*;
+use crate::core::group_folders::{GROUP_FOLDER_MESSAGE, TagNaming};
 
 #[derive(Clone)]
 pub(super) struct RenameItem {
@@ -11,6 +12,15 @@ pub(super) struct RenameItem {
     pub extension: Option<std::ffi::OsString>,
     /// The tag's group, for its icon. `None` for folders.
     pub group_tag: Option<u32>,
+    /// How the tag's game names its file, which decides what a name may be.
+    pub naming: TagNaming,
+}
+impl RenameItem {
+    /// A folder, rather than a tag of the 1999 tools, which has no extension
+    /// either.
+    fn is_folder(&self) -> bool {
+        self.extension.is_none() && self.naming == TagNaming::Extension
+    }
 }
 #[derive(Clone, PartialEq, Eq)]
 /// One Find and Replace covers every rename: `{name}` stands for the current
@@ -114,7 +124,7 @@ fn preview(
             if name == item.stem {
                 return Ok(item.path.clone());
             }
-            let name = validate_leaf_characters(&name, "Names", "Enter a name")?;
+            let name = validate_leaf(&name, item.naming, "Names", "Enter a name")?;
             let mut leaf = std::ffi::OsString::from(name);
             if let Some(extension) = &item.extension {
                 leaf.push(".");
@@ -383,7 +393,7 @@ impl RenameReferences {
                 continue;
             }
             for &item in &selected {
-                if items[item].extension.is_none() {
+                if items[item].is_folder() {
                     inside[item] += 1;
                 }
             }
@@ -902,7 +912,7 @@ impl Dialog for BulkRenameDialog {
                                                         } else {
                                                             subtle_dark()
                                                         };
-                                                        let icon = if item.extension.is_none() {
+                                                        let icon = if item.is_folder() {
                                                             RowIcon::Folder
                                                         } else {
                                                             RowIcon::Tag(item.group_tag)
@@ -937,7 +947,7 @@ impl Dialog for BulkRenameDialog {
                                         .filter(|(row, item)| {
                                             row.changed
                                                 && row.error.is_none()
-                                                && item.extension.is_none() == folders
+                                                && item.is_folder() == folders
                                         })
                                         .count()
                                 };
@@ -1013,9 +1023,15 @@ impl Baboon {
             let TagSource::LooseFolder { root, game, .. } = &source.source else {
                 return Err("Bulk rename requires loose tags and folders".into());
             };
+            let naming = TagNaming::of(*game);
             let mut items = Vec::new();
             for key in &request.keys {
                 let folder = key.strip_prefix(FOLDER_PANE_PREFIX);
+                if folder.is_some() && naming == TagNaming::GroupFolder {
+                    return Err(GROUP_FOLDER_MESSAGE.into());
+                }
+                // Nothing to split off either name.
+                let whole = folder.is_some() || naming == TagNaming::GroupFolder;
                 let (path, group_tag) = if let Some(path) = folder {
                     (root.join(tag_path::to_relative(path)), None)
                 } else {
@@ -1032,7 +1048,7 @@ impl Baboon {
                 if path == *root || !path.starts_with(root) || !path.exists() {
                     return Err("A selected path is invalid or missing".into());
                 }
-                let stem = if folder.is_some() {
+                let stem = if whole {
                     path.file_name()
                 } else {
                     path.file_stem()
@@ -1040,7 +1056,7 @@ impl Baboon {
                 .ok_or("A selected item has no name")?
                 .to_string_lossy()
                 .into_owned();
-                let extension = if folder.is_some() {
+                let extension = if whole {
                     None
                 } else {
                     path.extension().map(std::ffi::OsStr::to_os_string)
@@ -1050,6 +1066,7 @@ impl Baboon {
                     stem,
                     extension,
                     group_tag,
+                    naming,
                 });
             }
             if items.is_empty() {
@@ -1211,6 +1228,7 @@ impl BulkRenameDialog {
                     stem: path.file_stem().unwrap().to_string_lossy().into_owned(),
                     extension: path.extension().map(std::ffi::OsStr::to_os_string),
                     group_tag: None,
+                    naming: TagNaming::Extension,
                     path,
                 }
             })
@@ -1398,6 +1416,7 @@ mod tests {
             stem: path.file_stem().unwrap().to_string_lossy().into_owned(),
             extension: path.extension().map(std::ffi::OsStr::to_os_string),
             group_tag: None,
+            naming: TagNaming::Extension,
             path,
         }
     }
@@ -1421,6 +1440,29 @@ mod tests {
         dialog.preview_cache = None;
         let refused = dialog.preview_rows();
         assert!(refused[0].error.is_some());
+    }
+    /// A 1999 tag's file has no extension: a dot is part of its name, which
+    /// has to fit its header.
+    #[test]
+    fn a_1999_tags_whole_file_name_is_renamed() {
+        let items = ["st.marcus", "h warthog pickup"].map(|name| RenameItem {
+            path: Path::new("models").join(name),
+            stem: name.to_owned(),
+            extension: None,
+            group_tag: Some(u32::from_be_bytes(*b"mode")),
+            naming: TagNaming::GroupFolder,
+        });
+        assert!(items.iter().all(|item| !item.is_folder()));
+        let named = |replacement: &str| {
+            let options = RenameOptions { replacement: replacement.into(), ..Default::default() };
+            preview(&items, &options, &HashSet::new())
+        };
+        let rows = named("new.{name}");
+        assert!(rows.iter().all(|row| row.changed && row.error.is_none()));
+        assert_eq!(rows[0].target, Path::new("models").join("new.st.marcus"));
+        let rows = named("{name}, which is longer");
+        assert!(rows[0].error.is_none(), "26 bytes");
+        assert!(rows[1].error.as_deref().is_some_and(|error| error.contains("at most 31 bytes")), "33 bytes");
     }
     #[test]
     fn shared_stems_keep_extensions_and_parent_folders() {
@@ -1611,6 +1653,7 @@ mod tests {
                 stem: "group".into(),
                 extension: None,
                 group_tag: None,
+                naming: TagNaming::Extension,
             },
             item(kit.path("b.render_model")),
         ];

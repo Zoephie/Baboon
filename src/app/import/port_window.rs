@@ -20,6 +20,7 @@ use crate::app::import::copy_import::{ConflictPolicy, IncludePlace, PortTab};
 use crate::app::import::into_kit::{KitTarget, OtherKit, kit_holding, kits_of_game, port_source_kits};
 use crate::core::folder_merge::Choice;
 use crate::core::game::GameFacts;
+use crate::core::group_folders::TagNaming;
 use crate::core::kit_import::Clash;
 use crate::core::tag_path_completion::Wanted;
 use crate::core::tag_key::path_identity;
@@ -806,7 +807,14 @@ fn compatibility(dialog: &TagImportDialog) -> (Look, &'static str, String) {
         EngineGap::Unsupported => (
             Look::Error,
             "No Tag Conversion",
-            format!("These are {source} tags, and Baboon can't convert those to {target} yet."),
+            if [dialog.source_game, dialog.target_game].contains(&GameId::HaloCeSpeartest) {
+                format!(
+                    "These are {source} tags. Baboon has no conversion between the 1999 tag layouts and \
+                     another game's, so they can't go into {target}."
+                )
+            } else {
+                format!("These are {source} tags, and Baboon can't convert those to {target} yet.")
+            },
         ),
     };
     if let Some(line) = routed_line(dialog) {
@@ -1306,7 +1314,7 @@ fn all_tags_box(
     let ticked = ticks.iter().filter(|ticked| **ticked).count();
     let lookups = review.lookups();
     let group = |path: &str| {
-        tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension))
+        TagNaming::of(game).group_name(path).and_then(|name| names.group_tag_for(name))
     };
     list_box(
         ui,
@@ -1683,7 +1691,7 @@ fn missing_box(
     let to_convert = staged.is_some_and(|staged| staged.included.is_none());
     let greyed = chain.iter().filter(|row| !row.direct).count();
     let group = |path: &str| {
-        tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension))
+        TagNaming::of(game).group_name(path).and_then(|name| names.group_tag_for(name))
     };
     let target_name = game.map_or("this kit's game", GameId::display_name);
     // Where each included tag lands, by the identity of its source path:
@@ -1931,7 +1939,7 @@ fn note_footer(ui: &mut Ui, hint: &str) {
 /// `model` is `mode`, Halo 3's is `hlmt`).
 fn path_icon(game: Option<GameId>, path: &str) -> RowIcon {
     let groups = crate::app::help::bundled_group_hierarchy(game);
-    RowIcon::Tag(tag_path::split_extension(path).and_then(|(_, extension)| groups.group_named(extension)))
+    RowIcon::Tag(TagNaming::of(game).group_name(path).and_then(|name| groups.group_named(name)))
 }
 
 /// The tags a conversion leaves out: the source's tags that don't convert,

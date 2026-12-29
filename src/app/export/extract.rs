@@ -947,6 +947,9 @@ pub(in crate::app) fn loose_sound_extract_request(
 /// spelled as on disk, since the folders of what is extracted from it are
 /// made from this path.
 fn loose_reference_path(entry: &TagEntry, file: &Path, layout: &KitLayout) -> String {
+    if let Some(name) = crate::app::browser::entry_group_folder_name(entry) {
+        return name.to_owned();
+    }
     let path = crate::core::tag_key::rel_within(file, &layout.tags).unwrap_or_else(|| entry.display_path.clone());
     let extension = entry.group_name.as_deref().or_else(|| group_tag_to_extension(entry.group_tag));
     extension

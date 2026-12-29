@@ -389,6 +389,9 @@ fn model_skeleton(tags: &Tags, model: &TagFile) -> Option<ModelSkeleton> {
 /// group's friendly extension, which truncates the handful of authoring names
 /// that contain a literal dot.
 pub(in crate::app) fn entry_reference_path(source: &TagSource, entry: &TagEntry) -> Option<String> {
+    if let Some(name) = crate::app::browser::entry_group_folder_name(entry) {
+        return Some(name.to_owned());
+    }
     let extension = entry
         .group_name
         .as_deref()
@@ -666,7 +669,7 @@ pub(in crate::app) fn load_referenced_tag_from_source(
     let group_tag = u32::from_be_bytes(group_tag);
     match source {
         TagSource::LooseFolder { root, .. } => {
-            let path = resolve_tag_path(root, reference, extension);
+            let path = crate::core::group_folders::reference_file(root, source.game(), group_tag, reference, extension);
             let entry = TagEntry {
                 key: file_entry_key(&path),
                 display_path: format!("{reference}.{extension}"),

@@ -31,7 +31,7 @@ impl Baboon {
     /// [`Self::handle_dependencies_fixed`] takes the result in, unless the
     /// tag was edited meanwhile.
     pub(in crate::app) fn fix_current_tag_dependencies(&mut self) {
-        if self.refuse_read_only_edit(self.model.active) {
+        if self.refuse_read_only_edit(self.model.active) || self.refuse_fixing_name_references(self.model.active) {
             return;
         }
         let Some(key) = self.model.kits[self.model.active].selected_key.clone() else {
@@ -674,12 +674,7 @@ pub(in crate::app) fn read_entry_dependencies(
     });
     // A group whose definition has no tag reference field (a bitmap, say)
     // references nothing; reading it, often in full, would only find that out.
-    if let (Some(game), Some((_, group))) = (source.game(), tag_path::split_extension(&entry.display_path))
-        && {
-            let groups = crate::core::group_hierarchy::bundled_group_hierarchy(Some(game));
-            groups.group_named(group).is_some_and(|tag| groups.never_references(tag))
-        }
-    {
+    if crate::core::group_hierarchy::never_references(source.game(), entry) {
         return Ok(Vec::new());
     }
     match &entry.location {
@@ -728,7 +723,13 @@ pub(in crate::app) fn reference_path_from_rel_file(
     group_tag: u32,
     names: &TagNameIndex,
 ) -> Option<String> {
-    Some(reference_path_without_group_extension(&tag_path::relative_tag_path(rel_file), group_tag, names))
+    let path = tag_path::relative_tag_path(rel_file);
+    if let Some(group) = names.name_for(group_tag)
+        && let Some(name) = crate::core::group_folders::name_in_group_folder(&path, group)
+    {
+        return Some(name.to_owned());
+    }
+    Some(reference_path_without_group_extension(&path, group_tag, names))
 }
 
 impl Model {

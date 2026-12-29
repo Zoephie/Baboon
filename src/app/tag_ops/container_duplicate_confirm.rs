@@ -20,6 +20,7 @@ impl Dialog for ContainerDuplicateConfirm {
                 let destination_display = super::duplicate::duplicate_display_path(
                     &entry.display_path,
                     &destination_leaf,
+                    crate::core::group_folders::TagNaming::Extension,
                 );
                 let (label, is_mod) = cx.model.container_label_for_tag(index, &key)?;
                 let utoc = match &entry.location {

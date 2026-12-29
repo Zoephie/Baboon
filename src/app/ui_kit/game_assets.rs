@@ -19,7 +19,7 @@ pub(in crate::app) fn get_game_banner_bytes(game: Option<GameId>) -> &'static [u
         GameId::CampaignEvolved => {
             include_root_bytes!("assets/Game Icons/campaignevolved.png")
         }
-        GameId::Halo5 => include_root_bytes!("assets/Game Icons/ce.png"),
+        GameId::Halo5 | GameId::HaloCeSpeartest => include_root_bytes!("assets/Game Icons/ce.png"),
     }
 }
 
@@ -40,7 +40,7 @@ pub(in crate::app) fn tiny_game_icon(
         GameId::Halo3Odst => ("odst", include_root_str!("assets/Game Icons/tiny/ODST.svg")),
         GameId::HaloReach => ("reach", include_root_str!("assets/Game Icons/tiny/Reach.svg")),
         GameId::Halo4 => ("h4", include_root_str!("assets/Game Icons/tiny/Halo 4.svg")),
-        GameId::CampaignEvolved | GameId::Halo5 => return None,
+        GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest => return None,
     };
     // fixed: light themes draw a white disc, a different picture chosen by appearance
     let dark = super::style::is_dark_mode();
@@ -74,7 +74,7 @@ pub(in crate::app) fn game_display_name(game: &str) -> &'static str {
 
 /// Platform/edition suffix shown after the game name (e.g. "MCC", "PC").
 pub(in crate::app) fn game_platform_label(game: GameId) -> &'static str {
-    if game.is_campaign_evolved() {
+    if game.is_campaign_evolved() || game == GameId::HaloCeSpeartest {
         "PC"
     } else {
         "MCC"

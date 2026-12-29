@@ -9,6 +9,7 @@
 //! names the same tag in the source and in the kit.
 
 use crate::core::folder_merge::{self as disk, Choice, Fingerprint, Plan, PlannedFile};
+use crate::core::group_folders::{TagNaming, check_name, speartest_tags_folder};
 use crate::core::tag_key::{key_identity, rel_within};
 use crate::core::tag_path;
 use std::collections::HashSet;
@@ -46,6 +47,8 @@ impl SourceLayout {
 ///   a whole kit) brings in that `tags` folder;
 /// - inside one of `kit_tags_roots` (the configured kits), that kit's
 ///   `tags` folder;
+/// - a tag, group folder or tags folder of the 1999 Halo CE tools, whose
+///   kits needn't be called `tags`: the folder the group folders are in;
 /// - inside any folder called `tags`, the closest one;
 /// - otherwise the picked item's own parent, so a folder keeps its name, as
 ///   it would being copied anywhere else.
@@ -78,6 +81,13 @@ pub(crate) fn source_layout(picked: &Path, kit_tags_roots: &[PathBuf]) -> Source
             .ancestors()
             .find(|folder| comparable(folder) == root_key)
             .map_or_else(|| root.clone(), Path::to_path_buf);
+        return SourceLayout {
+            tags_root,
+            picked: picked.to_owned(),
+            data: None,
+        };
+    }
+    if let Some(tags_root) = speartest_tags_folder(picked) {
         return SourceLayout {
             tags_root,
             picked: picked.to_owned(),
@@ -285,24 +295,29 @@ pub(crate) struct ReferenceCheck {
 /// Sort every reference the incoming tags make into supplied by the set,
 /// already in the kit, or missing, and find where the set expects to live.
 ///
+/// `naming` is how the game names its files and what a reference holds.
 /// `references[i]` are `items[i]`'s references as (group, path without
 /// extension). `extension` names a group's files; `in_kit` and `in_source`
 /// say whether a tag path (with its extension) exists in the kit and in the
 /// source's tags folder.
 pub(crate) fn check_references(
     items: &mut [Incoming],
+    naming: TagNaming,
     references: &[Vec<(u32, String)>],
     extension: impl Fn(u32) -> Option<String>,
     in_kit: impl Fn(&str) -> bool,
     in_source: impl Fn(&str) -> bool,
 ) -> ReferenceCheck {
-    let stem_key = |group: u32, rel: &str| (group, key_identity(tag_path::without_extension(rel)));
+    let stem_key = |group: u32, rel: &str| (group, key_identity(naming.reference(rel)));
     let supplied = |items: &[Incoming]| -> HashSet<(u32, String)> {
         items.iter().map(|item| stem_key(item.group_tag, &item.rel)).collect()
     };
     let mut set = supplied(items);
     let all = || references.iter().flatten();
-    let expected_prefix = if all().any(|(group, path)| set.contains(&(*group, key_identity(path)))) {
+    // A reference that holds a name alone says nothing of a folder.
+    let expected_prefix = if naming == TagNaming::GroupFolder
+        || all().any(|(group, path)| set.contains(&(*group, key_identity(path))))
+    {
         None
     } else {
         expected_prefix(items, all().filter(|(group, path)| {
@@ -327,7 +342,7 @@ pub(crate) fn check_references(
             let Some(ext) = extension(*group) else {
                 continue;
             };
-            let expected = format!("{path}.{ext}");
+            let expected = naming.tag_path(path, &ext);
             if in_kit(&expected) {
                 continue;
             }
@@ -411,6 +426,7 @@ pub(crate) struct ImportPlan {
 pub(crate) fn plan(
     items: &[Incoming],
     choices: &[Option<Choice>],
+    naming: TagNaming,
     kit_tags_root: &Path,
 ) -> Result<ImportPlan, String> {
     if items.len() != choices.len() {
@@ -476,7 +492,7 @@ pub(crate) fn plan(
                 ));
             }
             (_, Some(Choice::KeepBoth)) => {
-                let rel = keep_both_name(&item.target_rel, kit_tags_root, &reserved)?;
+                let rel = keep_both_name(&item.target_rel, naming, kit_tags_root, &reserved)?;
                 reserved.insert(key_identity(&rel));
                 files.push(PlannedFile {
                     source: item.source.clone(),
@@ -501,13 +517,11 @@ pub(crate) fn plan(
 /// in the kit (letter case aside) and none `reserved` by the import.
 pub(crate) fn keep_both_name(
     rel: &str,
+    naming: TagNaming,
     kit_tags_root: &Path,
     reserved: &HashSet<String>,
 ) -> Result<String, String> {
-    let (stem, extension) = match tag_path::split_extension(rel) {
-        Some((stem, extension)) => (stem, Some(extension)),
-        None => (rel, None),
-    };
+    let (stem, extension) = naming.split(rel);
     for n in 2..10_000 {
         let candidate = match extension {
             Some(extension) => format!("{stem}_{n}.{extension}"),
@@ -518,6 +532,9 @@ pub(crate) fn keep_both_name(
         }
         let path = kit_tags_root.join(tag_path::to_relative(&candidate));
         if disk::matching_path(&path)?.is_none() {
+            if naming == TagNaming::GroupFolder {
+                check_name(naming.reference(&candidate))?;
+            }
             return Ok(candidate);
         }
     }
@@ -539,7 +556,7 @@ mod tests {
             clash: Clash::None,
         };
         let items = [item("a", r"objects\a.weapon"), item("b", r"Objects\A.weapon")];
-        let error = plan(&items, &[None, None], Path::new("kit")).unwrap_err();
+        let error = plan(&items, &[None, None], TagNaming::Extension, Path::new("kit")).unwrap_err();
         assert!(error.contains("both be copied"), "{error}");
     }
 
@@ -656,7 +673,7 @@ mod tests {
             group_tag: 1,
             clash: Clash::None,
         };
-        assert!(plan(&[escaping], &[None], &kit).is_err());
+        assert!(plan(&[escaping], &[None], TagNaming::Extension, &kit).is_err());
         assert!(!folders.at("kit\\evil").exists() && !folders.at("evil").exists());
     }
 
@@ -732,10 +749,10 @@ mod tests {
         let mut choices: Vec<_> = items.iter().map(|item| choice_for(&item.target_rel)).collect();
         let unanswered = items.iter().position(|item| item.target_rel == "a\\skip.weapon").unwrap();
         let answer = choices[unanswered].take();
-        assert!(plan(&items, &choices, &kit).is_err(), "an unanswered clash blocks the plan");
+        assert!(plan(&items, &choices, TagNaming::Extension, &kit).is_err(), "an unanswered clash blocks the plan");
         choices[unanswered] = answer;
 
-        let planned = plan(&items, &choices, &kit).unwrap();
+        let planned = plan(&items, &choices, TagNaming::Extension, &kit).unwrap();
         let targets: Vec<_> = planned
             .plan
             .files
@@ -794,6 +811,7 @@ mod tests {
         ];
         let check = check_references(
             &mut items,
+            TagNaming::Extension,
             &references,
             extension,
             |path| path == "objects\\stock\\stock.bitmap",
@@ -834,7 +852,7 @@ mod tests {
             ],
             vec![],
         ];
-        let check = check_references(&mut items, &references, extension, |_| false, |_| false);
+        let check = check_references(&mut items, TagNaming::Extension, &references, extension, |_| false, |_| false);
         assert_eq!(check.expected_prefix.as_deref(), Some("objects\\weapons"));
         assert_eq!(items[0].rel, "objects\\weapons\\rifle\\rifle.weapon");
         // The set's own reference now resolves to it; the skin is missing.
@@ -855,6 +873,7 @@ mod tests {
         ];
         let check = check_references(
             &mut items,
+            TagNaming::Extension,
             &[references, vec![]],
             extension,
             |path| path == "objects\\weapons\\rifle\\rifle.render_model",
@@ -871,7 +890,7 @@ mod tests {
         fs::create_dir_all(&kit).unwrap();
         let reserved = HashSet::from([key_identity("a\\rifle_2.weapon")]);
         assert_eq!(
-            keep_both_name("a\\rifle.weapon", &kit, &reserved).unwrap(),
+            keep_both_name("a\\rifle.weapon", TagNaming::Extension, &kit, &reserved).unwrap(),
             "a\\rifle_3.weapon"
         );
     }

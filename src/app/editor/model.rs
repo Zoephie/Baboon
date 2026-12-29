@@ -16,6 +16,14 @@ pub(in crate::app) fn is_object_family_group(group_tag: u32, game: Option<GameId
 }
 
 
+/// Whether a tag of the group is shown as an object: one of its family, or, in
+/// the 1999 Halo CE, one of the tags an object is made of (a biped, a weapon),
+/// which there are no objects themselves.
+pub(in crate::app) fn shows_an_object(group_tag: u32, game: Option<GameId>) -> bool {
+    is_object_family_group(group_tag, game)
+        || (game == Some(GameId::HaloCeSpeartest) && blam_sim::objects::object_definitions_speartest::is_part_group(group_tag))
+}
+
 pub(in crate::app) fn is_model_group(group_tag: u32, names: &TagNameIndex) -> bool {
     // By FOURCC and the kit's game's name for it: Halo CE names its legacy
     // render geometry `mode` "model" too, and that is not a model wrapper.
@@ -79,7 +87,7 @@ pub(in crate::app) fn is_previewable_geometry_group_for_game(
     source_game: Option<GameId>,
 ) -> bool {
     is_previewable_geometry_group(group_tag, names)
-        || (source_game.is_some() && is_object_family_group(group_tag, source_game))
+        || (source_game.is_some() && shows_an_object(group_tag, source_game))
 }
 
 pub(in crate::app) fn format_reference_path(

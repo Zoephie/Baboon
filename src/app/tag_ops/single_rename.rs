@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::app::browser::bulk_rename::template;
+use crate::core::group_folders::TagNaming;
 use crate::app::ui_kit::review_rows::{
     RowIcon, ScriptRows, draw_references_box, padded_body, references_box_height,
     RenameCells, references_to_fix_title, rename_table_header, rename_table_row,
@@ -28,6 +29,8 @@ pub(in crate::app) struct SingleRename<'a> {
     pub location: std::borrow::Cow<'a, str>,
     /// The tag's extension, shown after the name in the table; none for a folder.
     pub extension: Option<&'a str>,
+    /// How the game names the file, which decides what a name may be.
+    pub naming: TagNaming,
     pub icon: RowIcon,
     pub game: Option<GameId>,
     /// "Tag names" or "Folder names", for validation messages.
@@ -49,9 +52,9 @@ pub(in crate::app) struct SingleRename<'a> {
 
 /// The name typed, with `{name}` standing for the current name, checked as
 /// a valid name.
-fn resolve_name(input: &str, current: &str, noun: &str) -> Result<String, String> {
+fn resolve_name(input: &str, current: &str, noun: &str, naming: TagNaming) -> Result<String, String> {
     template(input.trim(), current)
-        .and_then(|name| duplicate::validate_leaf_characters(&name, noun, "Enter a name"))
+        .and_then(|name| duplicate::validate_leaf(&name, naming, noun, "Enter a name"))
 }
 
 /// What the window asked for this frame.
@@ -128,7 +131,7 @@ pub(in crate::app) fn draw_single_rename(
         let entered =
             lost_focus_once(&response) && ui.input(|input| input.key_pressed(egui::Key::Enter));
 
-        let expanded = resolve_name(rename.input, rename.current, rename.noun);
+        let expanded = resolve_name(rename.input, rename.current, rename.noun, rename.naming);
         let new_name = expanded
             .as_ref()
             .ok()
@@ -232,19 +235,19 @@ mod tests {
     #[test]
     fn the_current_name_token_expands_and_the_result_is_validated() {
         assert_eq!(
-            resolve_name("drone", "bugger", "Tag names").as_deref(),
+            resolve_name("drone", "bugger", "Tag names", TagNaming::Extension).as_deref(),
             Ok("drone")
         );
         assert_eq!(
-            resolve_name("{name}_v2", "bugger", "Tag names").as_deref(),
+            resolve_name("{name}_v2", "bugger", "Tag names", TagNaming::Extension).as_deref(),
             Ok("bugger_v2")
         );
         assert_eq!(
-            resolve_name(" {name} ", "bugger", "Tag names").as_deref(),
+            resolve_name(" {name} ", "bugger", "Tag names", TagNaming::Extension).as_deref(),
             Ok("bugger")
         );
-        assert!(resolve_name("{typo}", "bugger", "Tag names").is_err());
-        assert!(resolve_name("", "bugger", "Tag names").is_err());
-        assert!(resolve_name("a/b", "bugger", "Tag names").is_err());
+        assert!(resolve_name("{typo}", "bugger", "Tag names", TagNaming::Extension).is_err());
+        assert!(resolve_name("", "bugger", "Tag names", TagNaming::Extension).is_err());
+        assert!(resolve_name("a/b", "bugger", "Tag names", TagNaming::Extension).is_err());
     }
 }

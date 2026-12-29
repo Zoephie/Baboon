@@ -141,6 +141,11 @@ fn entry_name(root: &Path, entry: &TagEntry) -> TagFileName {
     match &entry.location {
         TagEntryLocation::LooseFile(path) => {
             let relative = path_in_tags(root, path);
+            if let Some(group) = entry.group_name.as_deref()
+                && let Some(name) = crate::core::group_folders::name_in_group_folder(&tag_path::relative_tag_path(&relative), group)
+            {
+                return TagFileName::new(entry.group_tag, group, name);
+            }
             // The file's own extension, so that name and extension together
             // spell the file again, whatever its group is called.
             let extension = relative.extension().and_then(|extension| extension.to_str()).map_or_else(group_name, str::to_owned);

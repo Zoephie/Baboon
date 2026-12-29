@@ -318,7 +318,7 @@ pub fn speed_steps(game: Option<GameId>) -> &'static [f32] {
         Some(GameId::Halo3 | GameId::Halo3Odst) => H3,
         // H2AMP's Sapien is Halo 4's recompiled. Halo 5 has
         // no Sapien: it takes its parent engine's.
-        Some(GameId::Halo4 | GameId::Halo2Amp | GameId::Halo5) => H4,
+        Some(GameId::Halo4 | GameId::Halo2Amp | GameId::Halo5 | GameId::HaloCeSpeartest) => H4,
         // Campaign Evolved has no Sapien; its tags are Reach's.
         Some(GameId::Halo2 | GameId::HaloReach | GameId::CampaignEvolved) | None => H2_REACH,
     }

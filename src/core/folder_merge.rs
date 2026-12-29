@@ -1,6 +1,7 @@
 //! Filesystem planning and rollback for recursive folder merges. Planning never
 //! writes; callers supply review decisions and recovery-copy destinations.
 use sha2::{Digest, Sha256};
+use crate::core::group_folders::TagNaming;
 use blam_tags::io::atomic::{self, Commit};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -150,6 +151,8 @@ impl Conflict {
 #[derive(Clone, Debug)]
 pub(crate) struct Inventory {
     roots: Vec<(PathBuf, PathBuf)>,
+    /// How the kit names its tag files, which Keep Both follows.
+    naming: TagNaming,
     pub source_items: BTreeMap<PathBuf, Fingerprint>,
     destination_items: BTreeMap<PathBuf, Fingerprint>,
     children: BTreeMap<PathBuf, Vec<PathBuf>>,
@@ -290,10 +293,11 @@ impl Inventory {
         destination: &Path,
         cancelled: &impl Fn() -> bool,
     ) -> Result<Self, String> {
-        Self::scan_many(&[(source.to_owned(), destination.to_owned())], cancelled)
+        Self::scan_many(&[(source.to_owned(), destination.to_owned())], TagNaming::Extension, cancelled)
     }
     pub fn scan_many(
         roots: &[(PathBuf, PathBuf)],
+        naming: TagNaming,
         cancelled: &impl Fn() -> bool,
     ) -> Result<Self, String> {
         let mut source_items = BTreeMap::new();
@@ -311,13 +315,14 @@ impl Inventory {
         }
         Ok(Self {
             roots: roots.to_vec(),
+            naming,
             source_items,
             destination_items,
             children,
         })
     }
     pub fn unchanged(&self, cancelled: &impl Fn() -> bool) -> Result<bool, String> {
-        let current = Self::scan_many(&self.roots, cancelled)?;
+        let current = Self::scan_many(&self.roots, self.naming, cancelled)?;
         Ok(self.source_items == current.source_items
             && self.destination_items == current.destination_items)
     }
@@ -418,14 +423,14 @@ impl Inventory {
                     Choice::KeepBoth => {
                         let also = also_occupied();
                         let taken = |key: &str| reserved.contains(key) || also.contains(key);
-                        target = unused_name_in(requested, info.directory, &taken, listings)?
+                        target = unused_name_in(requested, info.directory, self.naming, &taken, listings)?
                     }
                 }
             }
         } else if reserved.contains(&path_key(&target)) {
             let also = also_occupied();
             let taken = |key: &str| reserved.contains(key) || also.contains(key);
-            target = unused_name_in(&target, info.directory, &taken, listings)?;
+            target = unused_name_in(&target, info.directory, self.naming, &taken, listings)?;
         }
         reserved.insert(path_key(&target));
         if info.directory {
@@ -479,20 +484,22 @@ pub(crate) fn snapshot(
 pub(crate) fn unused_name(
     path: &Path,
     directory: bool,
+    naming: TagNaming,
     reserved: &HashSet<String>,
 ) -> Result<PathBuf, String> {
-    unused_name_in(path, directory, &|key| reserved.contains(key), &mut FolderListings::default())
+    unused_name_in(path, directory, naming, &|key| reserved.contains(key), &mut FolderListings::default())
 }
 
 /// [`unused_name`], probing candidates through `listings`.
 fn unused_name_in(
     path: &Path,
     directory: bool,
+    naming: TagNaming,
     taken: &dyn Fn(&str) -> bool,
     listings: &mut FolderListings,
 ) -> Result<PathBuf, String> {
     let leaf = path.file_name().ok_or("Path has no leaf")?;
-    let (stem, extension) = if directory {
+    let (stem, extension) = if directory || naming == TagNaming::GroupFolder {
         (leaf, None)
     } else {
         (path.file_stem().unwrap_or(leaf), path.extension())

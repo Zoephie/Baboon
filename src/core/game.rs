@@ -54,6 +54,7 @@ impl GameFacts for GameId {
             GameId::Halo4 => "Halo 4",
             GameId::CampaignEvolved => "Halo: Campaign Evolved",
             GameId::Halo5 => "Halo 5: Guardians",
+            GameId::HaloCeSpeartest => "Halo: Combat Evolved 1999",
         }
     }
 
@@ -66,7 +67,7 @@ impl GameFacts for GameId {
             GameId::Halo3Odst => "H3ODSTEK",
             GameId::HaloReach => "HREK",
             GameId::Halo4 => "H4EK",
-            GameId::CampaignEvolved | GameId::Halo5 => return None,
+            GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest => return None,
         })
     }
 
@@ -79,7 +80,7 @@ impl GameFacts for GameId {
             GameId::Halo3Odst => "atlas_tag_test.exe",
             GameId::HaloReach => "reach_tag_test.exe",
             GameId::Halo4 => "halo4_tag_test.exe",
-            GameId::CampaignEvolved | GameId::Halo5 => return None,
+            GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest => return None,
         })
     }
 
@@ -121,16 +122,16 @@ impl GameFacts for GameId {
                 "monitor-strings",
             ],
             GameId::Halo4 => &["monitor-bitmaps", "monitor-strings"],
-            GameId::HaloCe | GameId::Halo2Amp | GameId::CampaignEvolved | GameId::Halo5 => &[],
+            GameId::HaloCe | GameId::Halo2Amp | GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest => &[],
         }
     }
 
     fn has_script_docs(self) -> bool {
-        !matches!(self, GameId::CampaignEvolved | GameId::Halo5)
+        !matches!(self, GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest)
     }
 
     fn tools_take_folder_arguments(self) -> bool {
-        self.is_classic()
+        matches!(self, GameId::HaloCe | GameId::Halo2)
     }
 
     fn engine_family(self) -> Option<u8> {
@@ -139,7 +140,7 @@ impl GameFacts for GameId {
             GameId::Halo2 => Some(1),
             GameId::Halo3 | GameId::Halo3Odst => Some(2),
             GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp => Some(3),
-            GameId::CampaignEvolved | GameId::Halo5 => None,
+            GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest => None,
         }
     }
 }

@@ -103,7 +103,7 @@ fn check_biped(fixture: &BipedFixture) {
             assert!(!is_listed(gun_path), "Recon cannot hold the Banshee gun");
         }
         GameId::Halo2 | GameId::Halo2Amp | GameId::Halo3 | GameId::HaloReach
-        | GameId::Halo4 | GameId::Halo5 | GameId::CampaignEvolved => {}
+        | GameId::Halo4 | GameId::Halo5 | GameId::HaloCeSpeartest | GameId::CampaignEvolved => {}
     }
 }
 

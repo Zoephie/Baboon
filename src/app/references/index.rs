@@ -189,6 +189,9 @@ pub(in crate::app) fn dependency_entry_reference_path(
     entry: &TagEntry,
     names: &TagNameIndex,
 ) -> String {
+    if let Some(name) = crate::app::browser::entry_group_folder_name(entry) {
+        return name.to_owned();
+    }
     reference_path_without_group_extension(&entry.display_path, entry.group_tag, names)
 }
 

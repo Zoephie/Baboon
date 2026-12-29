@@ -106,7 +106,7 @@ pub fn columns(game: GameId) -> &'static [Column] {
         GameId::Halo3 | GameId::Halo3Odst => &[C::Task, C::Conditions, C::Filter, C::Style, C::Bodies, C::MinStrength],
         GameId::HaloReach => &[C::Task, C::Conditions, C::Filter, C::Attitude, C::Bodies, C::Life, C::MinStrength, C::Kungfu, C::FiringPositions],
         GameId::Halo4 | GameId::Halo2Amp => &[C::Task, C::Conditions, C::Attitude, C::Bodies, C::Life, C::MinStrength, C::Kungfu],
-        GameId::HaloCe | GameId::Halo2 | GameId::CampaignEvolved | GameId::Halo5 => &[],
+        GameId::HaloCe | GameId::Halo2 | GameId::CampaignEvolved | GameId::Halo5 | GameId::HaloCeSpeartest => &[],
     }
 }
 

@@ -377,7 +377,7 @@ impl Baboon {
         // Tolerate a path that already carries its extension (e.g. a shader
         // bitmap ref), so we don't double-append.
         let rel = strip_extension_ignore_ascii_case(rel_path, ext).to_owned();
-        let abs = blam_tags::paths::resolve_tag_path(&root, &rel, ext);
+        let abs = crate::core::group_folders::reference_file(&root, source.game, group_tag, &rel, ext);
         if !abs.exists() {
             return Err(format!(
                 "Referenced tag not found: {} (group {})",

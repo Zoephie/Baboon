@@ -14,7 +14,7 @@ pub(crate) fn resolve_folder_root(
     aliases: &[EkFolderAlias],
 ) -> Result<FolderRootInfo> {
     let ek_root = detect_ek_root_with_aliases(selected_root, aliases);
-    let game = ek_root.as_ref().map(|(_, game)| *game);
+    let kit_game = ek_root.as_ref().map(|(_, game)| *game);
     let scan_root = if is_tags_folder(selected_root) {
         selected_root.to_path_buf()
     } else if let Some(tags) = ek_root
@@ -35,6 +35,9 @@ pub(crate) fn resolve_folder_root(
     } else {
         find_tags_folder(selected_root).unwrap_or_else(|| selected_root.to_path_buf())
     };
+    // Told by what is in it: the 1999 tools' tags come in no named kit.
+    let game = kit_game
+        .or_else(|| crate::core::group_folders::folder_holds_speartest_tags(&scan_root).then_some(GameId::HaloCeSpeartest));
     let label = folder_source_label(selected_root, &scan_root, game);
     Ok(FolderRootInfo {
         scan_root,

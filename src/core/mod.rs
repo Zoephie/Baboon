@@ -15,6 +15,7 @@ pub(crate) mod folder_merge;
 pub(crate) mod fs_probe;
 pub(crate) mod game;
 pub(crate) mod game_cache;
+pub(crate) mod group_folders;
 pub(crate) mod group_hierarchy;
 pub(crate) mod index_targets;
 pub(crate) mod local_time;

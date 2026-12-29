@@ -5,6 +5,7 @@ use super::*;
 use crate::app::shell::LockKind;
 use crate::core::{
     folder_merge::{self as disk, Choice, Inventory, Transaction},
+    group_folders::TagNaming,
     recovery::{self, RecoveryOrigin},
     source::read_entry_if_it_names,
 };
@@ -465,6 +466,8 @@ fn run_batch(
     {
         return Err("Every selected item and its destination must be inside the tags folder".into());
     }
+    let naming = TagNaming::of(game);
+    naming.check_moves(root, roots.iter().map(|(source, target)| (source.as_path(), target.as_path())))?;
     let batch = Batch {
         root,
         names,
@@ -500,7 +503,7 @@ fn run_batch(
             validate_rename_roots(root, roots, same_folder)?;
         }
         send_folder_refactor_progress(tx, kind, label, "Scanning folders and checking references", None);
-        let inventory = Inventory::scan_many(roots, &cancelled)?;
+        let inventory = Inventory::scan_many(roots, naming, &cancelled)?;
         let (all_before, mut index, index_changes) =
             refactor::prepare_refactor_index(
                 &batch.source_kind,
@@ -537,6 +540,8 @@ fn run_batch(
             reference_fingerprints(&all_before, &referrers, report, &cancelled)?
         };
         let plan = batch.review(&inventory, &all_before, &index, &referrers, rebuilt.take())?;
+        // Keep Both picks names of its own, which have to fit too.
+        naming.check_moves(root, plan.files.iter().map(|file| (file.source.as_path(), file.target.as_path())))?;
         let check = batch.revalidate(&inventory, &plan, &all_before, &reference_files)?;
         if let Some(reason) = check.reason {
             rebuilds += 1;
@@ -808,7 +813,7 @@ impl Batch<'_> {
                 TagEntry {
                     key: file_entry_key(target),
                     display_path: super::refactor::moved_display_path(
-                        &old.display_path,
+                        old,
                         &tag_path::relative_tag_path(inside_root(root, target)),
                     ),
                     location: TagEntryLocation::LooseFile(target.clone()),
@@ -896,6 +901,12 @@ impl Batch<'_> {
                 recovery_paths.push(saved);
                 Ok(())
             })?;
+            for (old, new) in old_entries.iter().zip(&new_entries) {
+                if let (TagEntryLocation::LooseFile(from), TagEntryLocation::LooseFile(to)) = (&old.location, &new.location) {
+                    transaction.will_modify(to)?;
+                    refactor::take_file_name(source_kind, new, from)?;
+                }
+            }
             let rewritten = rewrite_transactional(
                 source_kind,
                 &rewrite_entries,
